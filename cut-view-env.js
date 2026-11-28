@@ -85,6 +85,7 @@ if (!window.DraftCutViewEnv) {
         ...(Array.isArray(wall?.finishBands) && wall.finishBands.length
           ? { finishBands: wall.finishBands } : {}),
         ...(wall?.gableFinish ? { gableFinish: wall.gableFinish } : {}),
+        ...(wall?.heelFinish ? { heelFinish: wall.heelFinish } : {}),
         ...(Array.isArray(wall?.finishSpecials) && wall.finishSpecials.length
           ? { finishSpecials: wall.finishSpecials } : {}),
         // WHICH FACE THE LINE IS. cut-view.js's section stands a wall's band
@@ -268,6 +269,8 @@ if (!window.DraftCutViewEnv) {
       columns: () => columns,
       beams: () => beams,
       fenestrations: () => fenestrations,
+      // MAIN WINDOWS / MAIN DOORS (drawing-format.js openingLook).
+      openingLook: () => (format.openingLook ? format.openingLook(saved.openingLook) : undefined),
       garageOutlines: levelId => outlines.filter(outline =>
         outline.levelId === levelId && outline.garage && outline.points.length >= 3),
       // THE PAINTER'S OWN RULE, not a copy of it. This read the outline and

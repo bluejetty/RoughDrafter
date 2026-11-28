@@ -1,4 +1,4 @@
-// MODEL.html's page script, part 15 of 17: the FIXTURE panel, WALL / FLOOR / LINE properties, GABLE END, fixture properties and OBJ / PROP, the ROOF panel, hand DIMENSIONS, the BEAM panel, AUTO PILES.
+// MODEL.html's page script, part 15 of 22: the FIXTURE panel, WALL / FLOOR / LINE properties, GABLE END, fixture properties and OBJ / PROP, the ROOF panel, hand DIMENSIONS, the BEAM panel, AUTO PILES.
 //
 // Stage 2 of the split (Movie, 24 Oct: "how can we reduce the MODEL.html
 // size in a nice organized way"): the one script the page carried, cut
@@ -1424,6 +1424,7 @@
     walls.forEach(wall => {
       WT.finishesOnWall(wall).forEach(id => ids.push(id));
       if (wall.gableFinish) ids.push(wall.gableFinish);
+      if (wall.heelFinish) ids.push(wall.heelFinish);
     });
     return [P.node({
       ids,
@@ -1643,7 +1644,146 @@
         applyToOpenings(openings, () => ({ headHeight: feet }));
         return null;
       }, showSelectionProps, { inches: true }));
+    const looks = openingLookNode(openings);
+    if (looks) box.append(looks);
     return box;
+  };
+
+  // ── FRAME, MULLION AND COLOUR: MAIN WINDOWS / MAIN DOORS + SPECIAL ─────
+  //
+  // jb, 28 Nov 2026: "an option for windows and doors to change the FRAME
+  // material/color/thickness and also the MULLION material/color", and
+  // "change all windows as one, all doors as one, and then also un'connect'
+  // a 'special' door that needs different colors or specs". The walls' and
+  // roofs' MAIN / SPECIAL CASE idea (wallMainNode): the drawing holds MAIN
+  // WINDOWS and MAIN DOORS (drawing.openingLook), and SPECIAL gives the
+  // picked opening(s) a whole record of their own (opening.look) that MAIN
+  // no longer reaches; MAIN takes it away again. Garage doors are DOORS.
+  // The 3D viewer and the elevations read it (drawing-format.js
+  // resolveOpeningLook).
+  const openingLookNode = openings => {
+    const DF = window.DraftDrawingFormat;
+    if (!DF || !DF.resolveOpeningLook || !drawing || !openings.length) return null;
+    const kind = agreedOn(openings, o => (o.type === 'door' ? 'door' : 'window'));
+    if (!kind) return null;
+    const WORD = kind === 'door' ? 'DOORS' : 'WINDOWS';
+    const all = (Array.isArray(drawing.fenestrations) ? drawing.fenestrations : [])
+      .filter(o => (o.type === 'door' ? 'door' : 'window') === kind);
+    const isSpecial = o => !!(o.look && typeof o.look === 'object');
+    const mode = agreedOn(openings, o => (isSpecial(o) ? 'special' : 'main'));
+    const wrap = document.createElement('div');
+    wrap.dataset.openingLook = kind;
+    const followers = all.filter(o => !isSpecial(o)).length;
+    wrap.append(wallSectionHead(`FRAME & COLOUR — ${WORD}`, 'opening-look'));
+
+    // MAIN OR SPECIAL: one undo for the switch.
+    const undoOpenings = (list, change) => {
+      const edits = list.map(item => ({ item, before: { ...item } }));
+      list.forEach(change);
+      undoStack.push({ kind: 'props', edits });
+      markDirty(); showSelectionProps(); paint();
+    };
+    const linkRow = propRow('USES', [['main', `MAIN ${WORD}`], ['special', 'SPECIAL']], mode, id => {
+      if (id === 'main') {
+        undoOpenings(openings.filter(isSpecial), o => { delete o.look; });
+        return;
+      }
+      // Disconnected AS IT LOOKS NOW: a copy of MAIN, which it then keeps.
+      const main = DF.openingLookRecord(drawing.openingLook?.[kind], kind) || {};
+      undoOpenings(openings.filter(o => !isSpecial(o)), o => { o.look = { ...main }; });
+    });
+    linkRow.dataset.propRow = 'opening look link';
+    wrap.append(linkRow);
+    if (mode == null) {
+      const note = document.createElement('div');
+      note.className = 'sel-help';
+      note.textContent = `Some picked ${WORD.toLowerCase()} are SPECIAL and some follow MAIN. Pick MAIN or SPECIAL for all of them first.`;
+      wrap.append(note);
+      return wrap;
+    }
+    const note = document.createElement('div');
+    note.className = 'sel-help';
+    note.dataset.openingLookSays = mode;
+    note.textContent = mode === 'main'
+      ? `MAIN ${WORD}: a change here changes all ${followers} that follow MAIN.`
+      : `SPECIAL: a change here changes only the ${openings.length} picked.`;
+    wrap.append(note);
+
+    // THE RECORD BEING EDITED: MAIN's, or each picked opening's own.
+    const recordOf = o => (mode === 'main'
+      ? (DF.openingLookRecord(drawing.openingLook?.[kind], kind) || {})
+      : (DF.openingLookRecord(o.look, kind) || {}));
+    const shownOf = key => agreedOn(openings, o => recordOf(o)[key] ?? null);
+    const resolved = agreedOn(openings, o => JSON.stringify(DF.resolveOpeningLook(drawing.openingLook, o)));
+    const look = resolved ? JSON.parse(resolved) : DF.resolveOpeningLook(drawing.openingLook, openings[0]);
+    // key -> value (null clears it back to the default).
+    const write = (key, v) => {
+      const put = rec => {
+        const next = { ...rec };
+        if (v == null) delete next[key]; else next[key] = v;
+        return next;
+      };
+      if (mode === 'main') {
+        if (!drawing.openingLook || typeof drawing.openingLook !== 'object') drawing.openingLook = {};
+        const item = drawing.openingLook;
+        const before = { ...item };
+        const next = put(DF.openingLookRecord(item[kind], kind) || {});
+        if (Object.keys(next).length) item[kind] = next; else delete item[kind];
+        undoStack.push({ kind: 'props', edits: [{ item, before }] });
+        markDirty(); showSelectionProps(); paint();
+        return;
+      }
+      undoOpenings(openings, o => { o.look = put(DF.openingLookRecord(o.look, kind) || {}); });
+    };
+    const UPPER = id => id.toUpperCase();
+    wrap.append(propRow('FRAME', DF.OPENING_MATERIALS.map(id => [id, UPPER(id)]),
+      agreedOn(openings, o => DF.resolveOpeningLook(drawing.openingLook, o).frameMaterial),
+      id => write('frameMaterial', id)));
+    wrap.append(colourRow('FRAME COLOUR', 'frameColor', shownOf('frameColor'), look.frameColour,
+      [['material', 'MATERIAL']], write));
+    // THE FRAME'S WIDTH, in inches as it reads from outside: 1" to 6".
+    // A bare number is inches here, as in a wall's Custom Width.
+    const frameField = wallWidthField('FRAME WIDTH',
+      agreedOn(openings, o => DF.resolveOpeningLook(drawing.openingLook, o).frameIn), inches => {
+        if (!(inches >= DF.OPENING_FRAME_IN.min - 1e-6 && inches <= DF.OPENING_FRAME_IN.max + 1e-6)) {
+          return `A frame is ${DF.OPENING_FRAME_IN.min}" to ${DF.OPENING_FRAME_IN.max}" wide.`;
+        }
+        write('frameIn', Math.round(inches * 8) / 8);
+        return null;
+      });
+    frameField.dataset.propRow = 'frame width';
+    wrap.append(frameField);
+    if (kind === 'window') {
+      wrap.append(propRow('MULLION', [['same', 'SAME AS FRAME'], ...DF.OPENING_MATERIALS.map(id => [id, UPPER(id)])],
+        agreedOn(openings, o => recordOf(o).mullionMaterial || 'same'), id => write('mullionMaterial', id === 'same' ? null : id)));
+      wrap.append(colourRow('MULLION COLOUR', 'mullionColor', shownOf('mullionColor'), look.mullionColour,
+        [['material', 'SAME']], write));
+    } else {
+      wrap.append(colourRow('DOOR COLOUR', 'slabColor', shownOf('slabColor'), look.slabColour,
+        [['material', 'STANDARD']], write));
+    }
+    return wrap;
+  };
+  // A colour: the default chip (null), the five stock colours, and a picker
+  // for anything else. `now` is the stored hex or null; `shows` what is in
+  // force, for the picker.
+  const colourRow = (label, key, now, shows, defaults, write) => {
+    const DF = window.DraftDrawingFormat;
+    const stock = DF.OPENING_COLOURS;
+    const current = now == null ? 'material' : (stock.find(([, hex]) => hex === now)?.[0] || 'custom');
+    const row = propRow(label, [...defaults, ...stock.map(([id]) => [id, id.toUpperCase()])], current, id => {
+      if (id === 'material') write(key, null);
+      else write(key, stock.find(([sid]) => sid === id)[1]);
+    });
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.dataset.openingColour = key;
+    pick.title = `${label}: any colour`;
+    pick.value = /^#[0-9a-f]{6}$/i.test(String(shows || '')) ? shows : '#ffffff';
+    pick.setAttribute('aria-pressed', String(current === 'custom'));
+    pick.addEventListener('change', () => write(key, pick.value.toLowerCase()));
+    row.querySelector('.chip-row').append(pick);
+    return row;
   };
 
   // PER ITEM, because two of these edits are not one patch: a width clamps to
@@ -3294,7 +3434,7 @@
   // special still lands on the next one put back to MAIN. Every piece still
   // carries its values in its own record, so nothing that paints a roof
   // has to know about either.
-  const ROOF_OWN_KEYS = ['pitch', 'fascia', 'overhang'];
+  const ROOF_OWN_KEYS = ['pitch', 'fascia', 'overhang', 'heel'];
   const roofOwns = (roof, key) => Array.isArray(roof?.own) && roof.own.includes(key);
   const setRoofOwn = (roof, key, on) => {
     const list = (Array.isArray(roof.own) ? roof.own : []).filter(k => k !== key && [...ROOF_OWN_KEYS, 'fasciaFinish'].includes(k));
@@ -3308,7 +3448,46 @@
     const list = roofOverhangs(roof).filter((_, i) => roofOutsideEdge(roof, i));
     return list.length && list.every(v => Math.abs(v - list[0]) < 1e-9) ? list[0] : null;
   };
+  // ── RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026) ─────────────────
+  //
+  // "in ROOF can i have a spot to adjust the ROOF HEEL for OBJ PROP" -- "i
+  // need a higher heel for this roof - more air flow coming in from under
+  // the 6" eaves". jb chose the AMOUNT ADDED: 0 is the roof as it stands
+  // ("leave the bottom of soffit / top of ceiling the default HEEL / 0"),
+  // plus lifts the whole roof, minus drops it ("no you can go below 0"),
+  // never under the standard 5 1/2" heel at the wall line -- so the bottom is
+  // the rise over the overhang, and 0 with none (drawing-format
+  // roofHeelDropLimitIn). `roof.heelIn`; cut-view roofEaveElev carries it to
+  // every painter. The per-edge RAISE HEEL (`edgeHeelIn`) still adds on top.
+  const FMTD = () => window.DraftDrawingFormat;
+  const roofRaiseOf = roof => (Number.isFinite(Number(roof?.heelIn)) ? Number(roof.heelIn) : 0);
+  const ROOF_HEEL_MAX_IN = 48;
+  const roofHeelRange = roofs => ({
+    lo: -Math.min(...roofs.map(r => FMTD().roofHeelDropLimitIn(r))),
+    hi: ROOF_HEEL_MAX_IN,
+  });
+  const inchText = v => (v < 0 ? '-' : '') + window.DraftFormatters.formatInchesOnly(Math.abs(v));
+  const roofHeelHint = roofs => {
+    const { lo, hi } = roofHeelRange(roofs);
+    const hint = document.createElement('div');
+    hint.className = 'sel-help';
+    hint.dataset.roofHeelRange = '';
+    hint.textContent = `${inchText(lo)} TO ${inchText(hi)} (0 = AS DRAWN; THE HEEL STAYS 5 1/2" OR MORE AT THE WALL)`;
+    return hint;
+  };
+  const setRoofRaise = (roof, inches) => {
+    const v = FMTD().clampRoofHeelIn(roof, inches);
+    if (Math.abs(v - inches) > 1e-9) {
+      return `This roof's heel goes from ${inchText(-FMTD().roofHeelDropLimitIn(roof))} to ${inchText(ROOF_HEEL_MAX_IN)}: lower and the top chord would meet the ceiling.`;
+    }
+    if (Math.abs(v) > 1e-9) roof.heelIn = v; else delete roof.heelIn;
+    return null;
+  };
   const ROOF_SETTING = {
+    heel: {
+      read: roofRaiseOf,
+      write: setRoofRaise,
+    },
     pitch: {
       read: roof => Number(roof.pitch) || 0,
       write: (roof, v) => { roof.pitch = v; roof.follows = 'none'; return null; },
@@ -3703,13 +3882,27 @@
     const overRow = propField('OVERHANG, ALL EDGES', roofMainValue(group, kin, 'overhang'),
       ft => setRoofMain(group, kin, 'overhang', ft), again);
     overRow.firstChild.textContent += tail('overhang');
-    wrap.append(pitchRow, fasciaRow, overRow);
+    const mainKin = kin.filter(roof => !roofOwns(roof, 'heel'));
+    const mainRange = roofHeelRange(mainKin.length ? mainKin : kin);
+    const heelRow = numberField('RAISE HEEL, IN', roofMainValue(group, kin, 'heel'), mainRange.lo, mainRange.hi, 0.25, v => {
+      if (v === null) {
+        sayOnStrip(`RAISE HEEL here runs from ${inchText(mainRange.lo)} to ${inchText(mainRange.hi)}.`);
+        return roofMainValue(group, kin, 'heel');
+      }
+      say(setRoofMain(group, kin, 'heel', v));
+      again();
+      return roofMainValue(group, kin, 'heel');
+    }, { fractions: true });
+    heelRow.dataset.roofRaiseHeel = 'main';
+    heelRow.firstChild.textContent += tail('heel');
+    wrap.append(pitchRow, fasciaRow, overRow, heelRow, roofHeelHint(mainKin.length ? mainKin : kin));
     if (!lone) return wrap;
     wrap.append(roofSectionHead('THIS PIECE (SPECIAL CASE)', 'special'));
     const showOf = {
       pitch: v => String(v),
       fascia: v => String(v),
       overhang: v => (v == null ? '' : F.formatArchitecturalInches(v * 12)),
+      heel: v => inchText(v).replace(/"$/, ''),
     };
     const parseOf = {
       pitch: text => {
@@ -3725,8 +3918,13 @@
         const parsed = F.parseArchitecturalLength(text);
         return parsed.ok ? { v: parsed.inches / 12 } : { error: parsed.error };
       },
+      heel: text => {
+        const parsed = F.parseInches ? F.parseInches(text) : null;
+        const v = parsed && parsed.ok ? parsed.inches : Number(text);
+        return Number.isFinite(v) ? { v } : { error: 'Type the heel raise in inches, minus to drop it.' };
+      },
     };
-    [['pitch', 'PITCH'], ['fascia', 'FASCIA, IN'], ['overhang', 'OVERHANG, ALL EDGES']].forEach(([key, label]) => {
+    [['pitch', 'PITCH'], ['fascia', 'FASCIA, IN'], ['overhang', 'OVERHANG, ALL EDGES'], ['heel', 'RAISE HEEL, IN']].forEach(([key, label]) => {
       const row = document.createElement('div');
       row.dataset.propRow = `special ${label.toLowerCase()}`;
       const name = document.createElement('div');
@@ -3849,6 +4047,23 @@
         again();
         return window.DraftDrawingFormat.roofFasciaIn(items[0].fascia);
       }, { fractions: true }));
+      // RAISE HEEL, the whole roof (jb, 28 Nov 2026): + lifts, - drops.
+      const loneRange = roofHeelRange(items);
+      const raiseRow = numberField('RAISE HEEL, IN', roofRaiseOf(items[0]), loneRange.lo, loneRange.hi, 0.25, v => {
+        if (v === null) {
+          sayOnStrip(`RAISE HEEL here runs from ${inchText(loneRange.lo)} to ${inchText(loneRange.hi)}: lower and the top chord would meet the ceiling.`);
+          return roofRaiseOf(items[0]);
+        }
+        if (Math.abs(v - roofRaiseOf(items[0])) > 1e-9) {
+          const refusal = editRoofs(items, roof => setRoofRaise(roof, v));
+          if (refusal) sayOnStrip(refusal);
+          else sayOnStrip(v > 0 ? `ROOF raised ${inchText(v)}.` : v < 0 ? `ROOF dropped ${inchText(-v)}.` : 'ROOF back as drawn.');
+        }
+        again();
+        return roofRaiseOf(items[0]);
+      }, { fractions: true });
+      raiseRow.dataset.roofRaiseHeel = 'lone';
+      box.append(raiseRow, roofHeelHint(items));
     }
     // SITS ON (Movie, 27 Oct: "cut the roof how it is now and drop it down to
     // match the one beside it" -- "we shouldn't drop it automatically but
@@ -3942,7 +4157,7 @@
               ? lone.edgeHeelIn : null;
             return list ? Number(list[index]) || 0 : 0;
           };
-          box.append(numberField('RAISE HEEL, IN', heelNow(), 0, 48, 0.25, v => {
+          box.append(numberField('RAISE HEEL, THIS EDGE, IN', heelNow(), 0, 48, 0.25, v => {
             if (v === null) {
               sayOnStrip('A raised heel runs from 0" to 48".');
               return heelNow();

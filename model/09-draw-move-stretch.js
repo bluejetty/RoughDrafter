@@ -1,4 +1,4 @@
-// MODEL.html's page script, part 9 of 17: the draw gesture, ROTATE / FLIP, RESCALE, WALL OFF, the selection move, STRETCH, BREAK ROOF, TOY's grain.
+// MODEL.html's page script, part 9 of 22: the draw gesture, ROTATE / FLIP, RESCALE, WALL OFF, the selection move, STRETCH, BREAK ROOF, TOY's grain.
 //
 // Stage 2 of the split (Movie, 24 Oct: "how can we reduce the MODEL.html
 // size in a nice organized way"): the one script the page carried, cut
@@ -856,9 +856,12 @@
       const before = [...(drawing.outlines || []), ...(drawing.boneyardOutlines || [])]
         .map(o => ({ o, points: (o.points || []).map(pt => ({ ...pt })) }));
       const tail = breakBoneAt(item, at.p);
-      undoStack.pop();
+      // What rode the wall past the break went onto the new piece; UNDO
+      // brings it back before the piece goes.
+      const handOver = undoStack.pop()?.handOver;
       breakState.pieces.push({ type: 'wall', item: tail });
       undoStack.push({ kind: 'node', undo: () => {
+        if (typeof handOver === 'function') handOver();
         const k = drawing.walls.indexOf(tail);
         if (k >= 0) drawing.walls.splice(k, 1);
         item.end = end;

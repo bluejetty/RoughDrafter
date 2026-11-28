@@ -254,6 +254,12 @@
   //
   // A face turned so its normal points along `outward` (any vector), its
   // seams kept on the same edges when the corners are turned round.
+  // '#rrggbb' to [r, g, b], or null.
+  function rgbOf(hex) {
+    const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ''));
+    return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+  }
+
   function facing(pts, outward, kind, colour, seams, out, twoSided) {
     let p = pts, sm = seams || null;
     const n = normalOf(p);
@@ -386,15 +392,48 @@
       }
       // Glass in a window, a slab in a door: one sheet down the middle of
       // the wall, seen from both sides.
+      const slab = h.look && h.look.slabColour ? rgbOf(h.look.slabColour) : null;
       const fill = h.type === 'window' ? ['glass', COLOURS.glass]
-        : h.type === 'overhead' ? ['overhead', COLOURS.overhead] : ['door', COLOURS.door];
-      const pane = [at(h.t0, mid, h.y0), at(h.t1, mid, h.y0), at(h.t1, mid, h.y1), at(h.t0, mid, h.y1)];
-      // A finish skin (finishSkin) has the hole and its reveals, not a
-      // second pane: the wall behind it already glazed the opening.
-      if (!frame.noFill) out.push({ pts: pane, kind: fill[0], colour: fill[1], twoSided: true });
+        : h.type === 'overhead' ? ['overhead', slab || COLOURS.overhead] : ['door', slab || COLOURS.door];
       if (counts) {
         if (h.type === 'window') counts.windows += 1; else counts.doors += 1;
       }
+      // A finish skin (finishSkin) has the hole and its reveals, not a
+      // second pane: the wall behind it already glazed the opening.
+      if (frame.noFill) return;
+      // THE FRAME (jb, 28 Nov 2026): a ring of its own width and colour
+      // round the glass or the leaf, 3" deep at the middle of the wall (no
+      // sill piece under a door), and a 2" MULLION between the panes of a
+      // DOUBLE or TRIPLE. The glass or leaf fills what the frame leaves.
+      const L = h.look;
+      let g0 = h.t0, g1 = h.t1, gy0 = h.y0, gy1 = h.y1;
+      if (L) {
+        const w = h.t1 - h.t0, ht = h.y1 - h.y0;
+        const fw = Math.min(L.frameIn / 12, w * 0.3, ht * 0.3);
+        const half = Math.min(1.5 / 12, Math.max(0.5 / 12, (hi - lo) / 2 - 0.25 / 12));
+        const f0 = mid - half, f1 = mid + half;
+        const fc = rgbOf(L.frameColour) || COLOURS.fascia;
+        const bar = (a, b, y0, y1, kind, col) => {
+          if (b - a > 1e-4 && y1 - y0 > 1e-4) wallBox(at, frame.u, frame.n, [a, b, a, b], f0, f1, y0, y1, kind, col, out);
+        };
+        const sill = h.type === 'window';
+        bar(h.t0, h.t0 + fw, h.y0, h.y1, 'frame', fc);
+        bar(h.t1 - fw, h.t1, h.y0, h.y1, 'frame', fc);
+        bar(h.t0 + fw, h.t1 - fw, h.y1 - fw, h.y1, 'frame', fc);
+        if (sill) bar(h.t0 + fw, h.t1 - fw, h.y0, h.y0 + fw, 'frame', fc);
+        g0 = h.t0 + fw; g1 = h.t1 - fw; gy1 = h.y1 - fw; if (sill) gy0 = h.y0 + fw;
+        const panes = h.panes || 1;
+        if (h.type === 'window' && panes > 1) {
+          const mw = Math.min(2 / 12, (g1 - g0) / panes / 3);
+          const mc = rgbOf(L.mullionColour) || fc;
+          for (let k = 1; k < panes; k += 1) {
+            const c = h.t0 + (h.t1 - h.t0) * k / panes;
+            bar(c - mw / 2, c + mw / 2, gy0, gy1, 'mullion', mc);
+          }
+        }
+      }
+      const pane = [at(g0, mid, gy0), at(g1, mid, gy0), at(g1, mid, gy1), at(g0, mid, gy1)];
+      out.push({ pts: pane, kind: fill[0], colour: fill[1], twoSided: true });
     });
   }
 
@@ -503,6 +542,7 @@
     const HEAD_FT = 6 + 10 / 12, SILL_FT = 3;
     const THRESHOLD_FT = ((CV.STANDARDS && CV.STANDARDS.DOOR_THRESHOLD_IN) || 0.5) / 12;
     const fenByWall = new Map();
+    const mainLook = env.openingLook ? env.openingLook() : undefined;
     (env.fenestrations ? env.fenestrations() : []).forEach(f => {
       if (!f || f.wallId == null) return;
       const key = String(f.wallId);
@@ -527,7 +567,10 @@
       }
       const c = num(f.offset);
       return { t0: c - width / 2, t1: c + width / 2, y0, y1: Math.min(floor + head, top),
-        type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window' };
+        type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
+        // Its frame, mullions and colours (drawing-format resolveOpeningLook).
+        look: format.resolveOpeningLook ? format.resolveOpeningLook(mainLook, f) : null,
+        panes: (G.CASEMENT_PANES && G.CASEMENT_PANES[f.casement]) || 1 };
     }).filter(Boolean);
     // A garage's lowest storey, where its walls bear on the garage's own
     // foundation (cut-view.js bearsOnGarage).
@@ -591,8 +634,15 @@
       let outLo = !inLo, outHi = !inHi;
       if (outLo === outHi) { outLo = given || outLo; outHi = given || outHi; }
       const lines = { sill: bottom, plate, head: top };
-      const outside = y => { const f = WT.finishAtFt(wall, y, lines); return finishColour(f.id, f.color); };
-      const cuts = [];
+      // THE HEEL BAND (jb, 28 Nov 2026): a wall climbed to a raised soffit
+      // wears its `heelFinish` from the plate up, when it has one.
+      const heelId = heelFinishOf(wall);
+      const inHeel = y => !!heelId && top > plate + 0.01 && y >= plate - 1e-6;
+      const outside = y => {
+        if (inHeel(y)) return finishColour(heelId, null);
+        const f = WT.finishAtFt(wall, y, lines); return finishColour(f.id, f.color);
+      };
+      const cuts = heelId && top > plate + 0.01 ? [plate] : [];
       (wall.finishBands || []).forEach(band => {
         const r = WT.bandRange ? WT.bandRange(band, lines) : null;
         if (r) cuts.push(r.lo, r.hi);
@@ -619,6 +669,10 @@
     // At an inside corner it stops at the face; the neighbour's skin closes
     // it.
     const SKIN_MIN_FT = 1 / 96;   // an eighth of an inch: below it, no skin
+    function heelFinishOf(wall) {
+      const id = wall && typeof wall.heelFinish === 'string' ? wall.heelFinish : null;
+      return id && WT && WT.finishById && WT.finishById(id).id === id ? id : null;
+    }
     function finishSkin(wall, frame, bottom, top, paint, holes) {
       if (PRINT || !frame || !paint || !WT || !WT.finishById) return;
       const lines = paint.lines;
@@ -632,7 +686,9 @@
         const outerA = E[side][0] < E[other][0] - 1e-3;
         const outerB = E[side][1] > E[other][1] + 1e-3;
         // The cells: up the wall at every band edge, along it at every inset.
-        const ys = [bottom, top];
+        const heelId = heelFinishOf(wall);
+        const heelOn = !!heelId && top > lines.plate + 0.01;
+        const ys = heelOn ? [bottom, top, lines.plate] : [bottom, top];
         const ts = [ta, tb];
         bands.forEach(band => {
           const r = WT.bandRange ? WT.bandRange(band, lines) : null;
@@ -644,6 +700,7 @@
           .map(v => Math.round(v * 1e4) / 1e4))].sort((a, b) => a - b);
         const Y = clean(ys, bottom, top), T = clean(ts, ta, tb);
         const finishAt = (t, y) => {
+          if (heelOn && y >= lines.plate) return { id: heelId, color: null };
           for (let i = bands.length - 1; i >= 0; i -= 1) {
             const band = bands[i];
             const r = WT.bandRange ? WT.bandRange(band, lines) : null;
@@ -707,12 +764,63 @@
       return peersBy.get(key);
     };
     const joined = wall => joinedFrame(wall, wallThick(wall), peersOf(wall));
+    const raisedEaves = [];
+    env.roofs().forEach(roof => {
+      const pts = (roof && roof.points) || [];
+      const n = pts.length;
+      const heel = Array.isArray(roof && roof.edgeHeelIn) && roof.edgeHeelIn.length === n ? roof.edgeHeelIn : null;
+      // The whole-roof RAISE HEEL (roof.heelIn) lifts every eave; a drop
+      // leaves the wall on its plate, the board hanging past it.
+      const raise = Math.max(0, CV.roofHeelShiftFt ? CV.roofHeelShiftFt(roof) : 0);
+      if ((!heel && !(raise > 0)) || n < 3) return;
+      let base;
+      try { base = CV.roofBaseElev(roof, stack, env); } catch (e) { return; }
+      if (!Number.isFinite(base)) return;
+      pts.forEach((a, i) => {
+        const kind = roof.edges && roof.edges[i];
+        if (kind === 'gable' || kind === 'sloped' || kind === 'joint' || kind === 'flush') return;
+        const lift = (heel ? Math.max(0, Number(heel[i]) || 0) / 12 : 0) + raise;
+        if (!(lift > 0)) return;
+        const over = Array.isArray(roof.edgeOverhang) && Number.isFinite(Number(roof.edgeOverhang[i]))
+          ? Number(roof.edgeOverhang[i]) : Number(roof.overhang) || 0;
+        raisedEaves.push({ a, b: pts[(i + 1) % n], base, lift, reach: over + 1 });
+      });
+    });
     env.walls().forEach(wall => {
       if (!wall || !wall.start || !wall.end || wall.levelId < 0) return;
       const n0 = faces.length;
       wallOne(wall);
       mark(n0, (wall.view || 'plan') === 'foundation' || wall.levelId === 1 ? 'fdn' : `L${wall.levelId}`);
     });
+    // ── A RAISED HEEL: THE WALL UNDER IT CLIMBS TO THE SOFFIT ────────────
+    //
+    // jb, 28 Nov 2026: with every eave raised, the roof and its fascia went
+    // up and left an open slot over the plate. The elevations' own rule
+    // (cut-view.js heelTopAt; Movie, 29 Oct: "the lower wall extends up
+    // until it hits the soffit / fascia"): a wall along a raised eave, inside
+    // it by no more than its overhang and a foot, on the plate that roof
+    // bears on, stands up by the lift -- its own finish all the way, the
+    // fascia's foot landing on its top.
+    function heelTopFor(wall, top) {
+      if (!raisedEaves.length) return top;
+      const wx = wall.end.x - wall.start.x, wz = wall.end.z - wall.start.z;
+      const wLen = Math.hypot(wx, wz);
+      if (!(wLen > 1e-6)) return top;
+      const mid = { x: (wall.start.x + wall.end.x) / 2, z: (wall.start.z + wall.end.z) / 2 };
+      let out = top;
+      raisedEaves.forEach(({ a, b, base, lift, reach }) => {
+        if (Math.abs(base - top) > 0.6) return;
+        const gx = b.x - a.x, gz = b.z - a.z;
+        const gLen = Math.hypot(gx, gz);
+        if (!(gLen > 1e-6)) return;
+        if (Math.abs(wx * gz - wz * gx) / (wLen * gLen) > 0.2) return;
+        const along = ((mid.x - a.x) * gx + (mid.z - a.z) * gz) / gLen;
+        const off = Math.abs((mid.x - a.x) * gz - (mid.z - a.z) * gx) / gLen;
+        if (along < 0 || along > gLen || off > reach) return;
+        out = Math.max(out, base + lift);
+      });
+      return out;
+    }
     function wallOne(wall) {
       const view = wall.view || 'plan';
       if (view === 'foundation') {
@@ -774,9 +882,11 @@
       if (garage && bearsOnGarage(garage, storey)) {
         try { const b = CV.garageBearing(env, fdn, garage); if (Number.isFinite(b)) floor = b; } catch (e) { /* keep the storey's */ }
       }
+      const plateTop = top;
+      if (!garage) top = heelTopFor(wall, top);
       const frame = joined(wall);
       const holes = holesFor(wall, floor, top, garage);
-      const paint = paintFor(wall, frame, bottom, top, Math.min(top, storey.wallTop));
+      const paint = paintFor(wall, frame, bottom, top, Math.min(plateTop, storey.wallTop));
       wallWithOpenings(frame, bottom, top, holes,
         garage ? 'garageWall' : 'wall', garage ? COLOURS.garageWall : COLOURS.wall, faces, counts, paint);
       finishSkin(wall, frame, bottom, top, paint, holes);
@@ -872,7 +982,52 @@
         solved.push({ roof, list, eave, base: CV.roofBaseElev(roof, stack, env) });
       }
     });
-    solved.forEach(item => dressRoof(item, solved, G, faces, counts));
+    // ── WHAT A GABLE WEARS (jb, 28 Nov 2026) ─────────────────────────────
+    // The gable was plain tan. Now it wears the wall it stands on: the
+    // rectangle under a raised heel its HEEL BAND finish, the triangle over
+    // it its GABLE finish, each "the same as the wall" -- what the wall wears
+    // at its plate, a band that reaches the plate carried up as the
+    // elevations carry it -- until it is given its own.
+    const gableWear = (pt, wa, wb, base, roof) => {
+      if (PRINT || !WT || !WT.finishAtFt) return null;
+      const raise = CV.roofHeelShiftFt ? CV.roofHeelShiftFt(roof) : 0;
+      const gx = wb.x - wa.x, gz = wb.z - wa.z;
+      const gLen = Math.hypot(gx, gz);
+      if (!(gLen > 1e-6)) return null;
+      let best = null;
+      env.walls().forEach(wall => {
+        if (!wall || !wall.start || !wall.end || (wall.view || 'plan') !== 'plan') return;
+        const storey = levelById[wall.levelId];
+        if (!storey || Math.abs(storey.wallTop - base) > 0.6) return;
+        const wx = wall.end.x - wall.start.x, wz = wall.end.z - wall.start.z;
+        const wLen = Math.hypot(wx, wz);
+        if (!(wLen > 1e-6) || Math.abs(wx * gz - wz * gx) / (wLen * gLen) > 0.05) return;
+        const along = ((pt.x - wall.start.x) * wx + (pt.z - wall.start.z) * wz) / wLen;
+        const off = Math.abs((pt.x - wall.start.x) * wz - (pt.z - wall.start.z) * wx) / wLen;
+        if (along < -0.5 || along > wLen + 0.5 || off > 1) return;
+        if (!best || off < best.off) best = { wall, storey, off };
+      });
+      if (!best) return null;
+      const { wall, storey } = best;
+      let sill = storey.floorBottom;
+      try { sill = CV.faceSillFt(env, { level: storey, garage: null }, stack); } catch (e) { /* the floor's underside */ }
+      const plate = storey.wallTop;
+      const lines = { sill, plate, head: plate };
+      const bands = (Array.isArray(wall.finishBands) ? wall.finishBands : []).map(band => {
+        if (!band || band.toTop || !WT.bandRange) return band;
+        const r = WT.bandRange(band, lines);
+        return r && r.lo < plate - 0.5 && r.hi >= plate - 0.5 ? { ...band, toTop: true } : band;
+      });
+      const atPlate = WT.finishAtFt({ ...wall, finishBands: bands }, plate - 0.01, lines);
+      const own = id => (id && WT.finishById(id).id === id ? id : null);
+      const lowId = own(wall.heelFinish), highId = own(wall.gableFinish);
+      return {
+        cut: base + Math.max(0, raise),
+        low: { id: lowId || atPlate.id, colour: lowId ? finishColour(lowId, null) : finishColour(atPlate.id, atPlate.color) },
+        high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, null) : finishColour(atPlate.id, atPlate.color) },
+      };
+    };
+    solved.forEach(item => dressRoof(item, solved, G, faces, counts, gableWear));
     mark(roofFrom, 'roof');
 
     // ── BEAMS AND POSTS ──────────────────────────────────────────────────
@@ -1584,6 +1739,29 @@
     }
   }
 
+  // A flat polygon cut by the level y = c: the part under it, the part over.
+  function splitAtY(poly, c) {
+    const clip = keepUnder => {
+      const out = [];
+      for (let i = 0; i < poly.length; i += 1) {
+        const p = poly[i], q = poly[(i + 1) % poly.length];
+        const pin = keepUnder ? p.y <= c : p.y >= c;
+        const qin = keepUnder ? q.y <= c : q.y >= c;
+        if (pin) out.push(p);
+        if (pin !== qin && Math.abs(q.y - p.y) > 1e-9) {
+          const t = (c - p.y) / (q.y - p.y);
+          out.push({ x: p.x + (q.x - p.x) * t, y: c, z: p.z + (q.z - p.z) * t });
+        }
+      }
+      return out.filter((p, i, a) => {
+        const q = a[(i + 1) % a.length];
+        return Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) > 1e-6;
+      });
+    };
+    if (!(c > Math.min(...poly.map(p => p.y)) + 0.01)) return [[], poly];
+    return [clip(true), clip(false)];
+  }
+
   // Stations {t, top, foot} along a line, cut into the stretches where the
   // top stands above the foot. Both are straight between stations, so a
   // stretch starts and ends at the exact crossing, not the nearest station.
@@ -1628,7 +1806,7 @@
     return pts;
   }
 
-  function dressRoof(item, solved, G, out, counts) {
+  function dressRoof(item, solved, G, out, counts, gableWear) {
     const { roof, list, eave, base } = item;
     const pts = roof.points;
     const n = pts.length;
@@ -1702,7 +1880,20 @@
         const st = whole.map(s => ({ t: s.t, top: s.y - 1 / 12, foot: Math.max(base, otherTopAt(wa, wb, s.t, 1 / 12)) }));
         openPieces(st).forEach(run => {
           if (!run.some(s => s.top > s.foot + 0.6)) return;   // nothing to fill under a near-flat run
-          slab(tidyRing(ringOf(run), len).map(q => wat(q.t, q.y)), inward, GABLE_THICK_FT, 'gable', COLOURS.gable, out);
+          const ring = tidyRing(ringOf(run), len).map(q => wat(q.t, q.y));
+          const wear = gableWear
+            ? gableWear(wat((run[0].t + run[run.length - 1].t) / 2, base), wa, wb, base, roof) : null;
+          if (!wear) slab(ring, inward, GABLE_THICK_FT, 'gable', COLOURS.gable, out);
+          else {
+            // Split at the top of the heel band: the rectangle, the triangle.
+            const [lo, hi] = splitAtY(ring, wear.cut);
+            [[lo, wear.low], [hi, wear.high]].forEach(([poly, w]) => {
+              if (poly.length < 3) return;
+              const n0 = out.length;
+              slab(poly, inward, GABLE_THICK_FT, 'gable', w.colour, out);
+              for (let k = n0; k < out.length; k += 1) out[k].wears = w.id;
+            });
+          }
           counts.gables = (counts.gables || 0) + 1;
         });
       });

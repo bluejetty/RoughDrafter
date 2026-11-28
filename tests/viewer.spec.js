@@ -373,17 +373,21 @@ test('every door and window is cut through its wall at the elevation heights', a
   expect(r.counts.windows).toBe(21);
   expect(r.counts.doors).toBe(3);
   expect(r.status).toContain('21 windows, 3 doors');
-  // MAIN FL window: sill 2'-10", head 7'-0", 4' wide, glass in it.
+  // MAIN FL window: sill 2'-10", head 7'-0", 4' wide, glass in it -- inside
+  // its standard 2" frame (jb, 28 Nov 2026), so the glass is the opening
+  // less the frame all round.
+  const FR = 2 / 12;
   expect(r.win7.kind).toBe('glass');
-  expect(r.win7.y0).toBeCloseTo(r.levels[3] + 2.8333, 3);
-  expect(r.win7.y1).toBeCloseTo(r.levels[3] + 7, 3);
-  expect(r.win7.wide).toBeCloseTo(4, 2);
+  expect(r.win7.y0).toBeCloseTo(r.levels[3] + 2.8333 + FR, 3);
+  expect(r.win7.y1).toBeCloseTo(r.levels[3] + 7 - FR, 3);
+  expect(r.win7.wide).toBeCloseTo(4 - 2 * FR, 2);
   // 2ND FL window stands on the 2ND FL.
-  expect(r.win20.y0).toBeCloseTo(r.levels[5] + 2.8333, 3);
-  // A house door on its 1/2" threshold, up to its 6'-8" head.
+  expect(r.win20.y0).toBeCloseTo(r.levels[5] + 2.8333 + FR, 3);
+  // A house door on its 1/2" threshold (no frame under a door), up to its
+  // 6'-8" head less the frame over it.
   expect(r.door6.kind).toBe('door');
   expect(r.door6.y0).toBeCloseTo(r.levels[3] + 0.5 / 12, 3);
-  expect(r.door6.y1).toBeCloseTo(r.levels[3] + 6.6667, 3);
+  expect(r.door6.y1).toBeCloseTo(r.levels[3] + 6.6667 - FR, 3);
   // The overhead door seals to the garage slab: well under the house floor.
   expect(r.garage36.kind).toBe('overhead');
   expect(r.garage36.y0).toBeLessThan(r.levels[3] - 0.5);
@@ -476,18 +480,16 @@ test('the drafter\'s own colour wins over the finish\'s', async ({ page: p }) =>
   expect(n).toBeGreaterThan(10);
 });
 
-test('a level chip takes that level out of the picture and puts it back', async ({ page: p }) => {
+// NO LEVELS CHIPS (jb, 28 Nov 2026: "take out levels because the user can cut
+// from top to bottom and do the same thing but its more confusing with more
+// buttons"): the whole house shows, and SECTION's PLAN cut takes floors off.
+test('there are no LEVELS chips: every level shows, and the PLAN cut takes the floors above off', async ({ page: p }) => {
   await build3(p);
-  await expect(p.locator('#levels [data-level]')).toHaveText(['FOUNDATION', 'MAIN FL', '2ND FL', 'ROOF', 'GROUND']);
-  const all = Number(await p.evaluate(() => document.body.dataset.shown));
-  const roofs = await p.evaluate(() => DraftViewer.state.faces.filter(f => f.group === 'roof').length);
-  expect(roofs).toBeGreaterThan(10);
-  await p.locator('[data-level="roof"]').click();
-  await expect(p.locator('[data-level="roof"]')).not.toHaveClass(/lit/);
-  expect(Number(await p.evaluate(() => document.body.dataset.shown))).toBe(all - roofs);
+  await expect(p.locator('#levels, [data-level]')).toHaveCount(0);
+  expect(await p.evaluate(() => DraftViewer.state.shown.length)).toBe(await p.evaluate(() => DraftViewer.state.faces.length));
+  await p.locator('[data-cut="y"]').click();
   expect(await p.evaluate(() => DraftViewer.state.shown.some(f => f.kind === 'roof'))).toBe(false);
-  await p.locator('[data-level="roof"]').click();
-  expect(Number(await p.evaluate(() => document.body.dataset.shown))).toBe(all);
+  await p.locator('[data-cut="off"]').click();
 });
 
 test('a SECTION keeps one side of the cut, and FLIP the other', async ({ page: p }) => {
@@ -810,10 +812,11 @@ test('PRINT MODEL lists the lift-off pieces at the scale, writes a 3MF a slicer 
   await expect(p.locator('[data-print-fit]')).toContainText('bigger than a 250 mm bed');
   await expect(p.locator('[data-print-fit]')).toHaveClass(/warn/);
   await p.locator('[data-scale="96"]').click();
-  // A level switched off does not print.
-  await p.locator('[data-level="roof"]').click();
+  // A level left out does not print (no chips on the page now: by code).
+  const roofOff = on => p.evaluate(on => { if (on) DraftViewer.state.hidden.add('roof'); else DraftViewer.state.hidden.delete('roof'); DraftViewer.applyView(); }, on);
+  await roofOff(true);
   await expect(p.locator('[data-piece]')).toHaveCount(3);
-  await p.locator('[data-level="roof"]').click();
+  await roofOff(false);
   await expect(p.locator('[data-piece]')).toHaveCount(4);
   // Save: the bone goes once the file is written.
   const blob = p.evaluate(() => new Promise(res => {
@@ -1012,5 +1015,41 @@ test('glass reflects trees low down and sky up high, faintly', async ({ page: p 
   // Faint: never more than half the pane.
   expect(r.reflect).toBeGreaterThan(0);
   expect(r.reflect).toBeLessThanOrEqual(0.5);
+  expect(run.errors).toEqual([]);
+});
+
+// FRAMES AND MULLIONS (jb, 28 Nov 2026): every window and door stands in a
+// frame of MAIN's width and colour, a DOUBLE or TRIPLE has its mullions, a
+// SPECIAL wears its own, and PRINT MODEL leaves the openings open.
+test('windows and doors have frames and mullions in MAIN or their own colours', async ({ page: p }) => {
+  const run = await openViewer(p, 'plain');
+  const saved = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  const r = await p.evaluate(s => {
+    const wins = (s.fenestrations || []).filter(f => f.type === 'window');
+    wins[0].casement = 'triple';
+    wins[1].look = { frameMaterial: 'wood', frameColor: '#5b4a3a' };
+    s.openingLook = { window: { frameMaterial: 'aluminum', frameColor: '#26282a', frameIn: 3, mullionColor: '#f4f3ee' },
+      door: { slabColor: '#8a2a2a' } };
+    const built = DraftHouseMesh.build(s);
+    const of = kind => built.faces.filter(f => f.kind === kind && !f.hologram);
+    const colours = list => [...new Set(list.map(f => f.colour.join(',')))].sort();
+    const printed = DraftHouseMesh.build(s, { print: { minFt: 0.05 } });
+    return {
+      frames: of('frame').length, frameColours: colours(of('frame')),
+      mullions: of('mullion').length, mullionColours: colours(of('mullion')),
+      doors: colours(of('door')), glass: of('glass').length,
+      printKinds: [...new Set(printed.faces.map(f => f.kind))],
+    };
+  }, saved);
+  expect(r.frames).toBeGreaterThan(0);
+  expect(r.frameColours).toContain('38,40,42');     // MAIN: black
+  expect(r.frameColours).toContain('91,74,58');     // the SPECIAL: bronze
+  // A triple has two mullions, each a 6-sided bar, in MAIN's mullion colour.
+  expect(r.mullions).toBeGreaterThanOrEqual(12);
+  expect(r.mullionColours).toEqual(['244,243,238']);
+  expect(r.doors).toEqual(['138,42,42']);
+  expect(r.glass).toBe(21);
+  expect(r.printKinds).not.toContain('frame');
+  expect(r.printKinds).not.toContain('mullion');
   expect(run.errors).toEqual([]);
 });

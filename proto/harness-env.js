@@ -312,6 +312,7 @@ function buildEnv(win, saved) {
       ...(Array.isArray(wall?.finishBands) && wall.finishBands.length
         ? { finishBands: wall.finishBands } : {}),
       ...(wall?.gableFinish ? { gableFinish: wall.gableFinish } : {}),
+      ...(wall?.heelFinish ? { heelFinish: wall.heelFinish } : {}),
       ...(Array.isArray(wall?.finishSpecials) && wall.finishSpecials.length
         ? { finishSpecials: wall.finishSpecials } : {}),
       // AND WHICH FACE THE LINE IS, for the same reason cut-view-env.js
@@ -423,6 +424,7 @@ function buildEnv(win, saved) {
       .filter(o => o.hostType === 'floor' && String(o.hostId) === String(floorId)),
     columns: () => columns,
     fenestrations: () => fenestrations,
+    openingLook: () => (format.openingLook ? format.openingLook(saved.openingLook) : undefined),
     garageOutlines: id => outlines.filter(o => o.levelId === id && o.garage && o.points.length >= 3),
     // THE PAINTER'S RULE, so the bench answers what MODEL answers: this copy
     // never asked the section table, which is where the build files the kind.

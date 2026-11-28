@@ -391,6 +391,83 @@ if (!window.DraftDrawingFormat) {
   // need a TRIPLE option"), the double's natural next step.
   const CASEMENT_TYPES = Object.freeze(['single', 'double', 'triple']);
 
+  // ── WHAT A WINDOW OR DOOR IS MADE OF (jb, 28 Nov 2026) ──────────────────
+  //
+  // "an option for windows and doors to change the FRAME material/color/
+  // thickness and also the MULLION material/color", and "change all windows
+  // as one, all doors as one, and then also un'connect' a 'special' door that
+  // needs different colors or specs".
+  //
+  // So the drawing carries MAIN WINDOWS and MAIN DOORS (`openingLook`:
+  // { window, door }), the walls' and roofs' MAIN idea, and an opening that
+  // has been disconnected carries its own whole record (`look`) and answers
+  // to nothing else. Garage overhead doors are DOORS. Every key is optional:
+  // a file with none of this reads as white vinyl with a 2" frame, mullions
+  // the same as the frame, and each door the colour it has always been.
+  //
+  //   frameMaterial  one of OPENING_MATERIALS
+  //   frameColor     '#rrggbb', or absent for the material's own colour
+  //   frameIn        how wide the frame reads from outside, 1" to 6"
+  //   mullionMaterial  'same' (as the frame) or one of OPENING_MATERIALS
+  //   mullionColor     '#rrggbb', or absent: the frame's colour when the
+  //                    material is the same, else that material's own
+  //   slabColor      a door's leaf, '#rrggbb'; absent keeps its standard
+  const OPENING_MATERIALS = Object.freeze(['vinyl', 'aluminum', 'wood', 'fibreglass', 'steel']);
+  const OPENING_MATERIAL_COLOURS = Object.freeze({
+    vinyl: '#f4f3ee', aluminum: '#b9bdc1', wood: '#94653c', fibreglass: '#e9e4d6', steel: '#55595d',
+  });
+  const OPENING_COLOURS = Object.freeze([
+    ['white', '#f4f3ee'], ['black', '#26282a'], ['bronze', '#5b4a3a'], ['almond', '#e6dcc4'], ['grey', '#8d9196'],
+  ]);
+  const OPENING_FRAME_IN = Object.freeze({ standard: 2, min: 1, max: 6 });
+  const OPENING_LOOK_DEFAULTS = Object.freeze({ frameMaterial: 'vinyl', frameIn: 2, mullionMaterial: 'same' });
+  const LOOK_HEX = /^#[0-9a-f]{6}$/i;
+  // One record, its unknown or broken keys left out (absent = default).
+  const openingLookRecord = (raw, kind) => {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    if (OPENING_MATERIALS.includes(raw.frameMaterial)) out.frameMaterial = raw.frameMaterial;
+    if (LOOK_HEX.test(String(raw.frameColor ?? ''))) out.frameColor = String(raw.frameColor).toLowerCase();
+    const inches = Number(raw.frameIn);
+    if (Number.isFinite(inches) && inches > 0) {
+      out.frameIn = Math.min(OPENING_FRAME_IN.max, Math.max(OPENING_FRAME_IN.min, inches));
+    }
+    if (kind !== 'door') {
+      if (raw.mullionMaterial === 'same' || OPENING_MATERIALS.includes(raw.mullionMaterial)) out.mullionMaterial = raw.mullionMaterial;
+      if (LOOK_HEX.test(String(raw.mullionColor ?? ''))) out.mullionColor = String(raw.mullionColor).toLowerCase();
+    }
+    if (kind === 'door' && LOOK_HEX.test(String(raw.slabColor ?? ''))) out.slabColor = String(raw.slabColor).toLowerCase();
+    return out;
+  };
+  // The drawing's MAIN WINDOWS / MAIN DOORS, or undefined when it has none.
+  const openingLook = raw => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const out = {};
+    ['window', 'door'].forEach(kind => {
+      const rec = openingLookRecord(raw[kind], kind);
+      if (rec && Object.keys(rec).length) out[kind] = rec;
+    });
+    return Object.keys(out).length ? out : undefined;
+  };
+  // WHAT THIS OPENING WEARS: its own record when it is SPECIAL, else its
+  // kind's MAIN, over the defaults -- with every colour worked out.
+  const resolveOpeningLook = (main, opening) => {
+    const kind = opening?.type === 'door' ? 'door' : 'window';
+    const own = opening?.look && typeof opening.look === 'object' ? openingLookRecord(opening.look, kind) : null;
+    const base = own || openingLookRecord(main?.[kind], kind) || {};
+    const r = { ...OPENING_LOOK_DEFAULTS, ...base };
+    const frameColour = r.frameColor || OPENING_MATERIAL_COLOURS[r.frameMaterial];
+    const sameMullion = !r.mullionMaterial || r.mullionMaterial === 'same';
+    const mullionMaterial = sameMullion ? r.frameMaterial : r.mullionMaterial;
+    const mullionColour = r.mullionColor || (sameMullion ? frameColour : OPENING_MATERIAL_COLOURS[mullionMaterial]);
+    return {
+      kind, special: !!own,
+      frameMaterial: r.frameMaterial, frameColour, frameIn: r.frameIn,
+      mullionMaterial, mullionColour,
+      slabColour: kind === 'door' ? (r.slabColor || null) : null,
+    };
+  };
+
   // ── WHAT KIND OF DOOR, AND WHICH WAY IT OPENS ───────────────────────────
   //
   // Movie, 1 Oct: TYPE, STYLE and SIZE -- "GARAGE DOOR (TYPE) OVERHEAD
@@ -484,6 +561,10 @@ if (!window.DraftDrawingFormat) {
         // re-deal knows which are still its to replace. Old drawings have
         // no flag and validate unchanged as the drafter's.
         auto: opening?.auto === true,
+        // ITS OWN FRAME, MULLION AND COLOURS, when it has been made SPECIAL
+        // (see OPENING_MATERIALS). Absent: it wears MAIN WINDOWS / DOORS.
+        ...(opening?.look && typeof opening.look === 'object'
+          ? { look: openingLookRecord(opening.look, type) } : {}),
       };
     }).filter(Boolean);
 
@@ -794,6 +875,12 @@ if (!window.DraftDrawingFormat) {
     // wall's plate as a separate area. Absent = the wall carries on up.
     const askedGable = legacy[wall?.gableFinish] || wall?.gableFinish;
     const gable = ids.includes(askedGable) ? askedGable : null;
+    // THE HEEL BAND'S OWN FINISH (jb, 28 Nov 2026): under a raised heel, the
+    // strip from the plate (ceiling line) up to the soffit -- on an eave wall
+    // the band under the fascia, on a gable wall the rectangle under the
+    // triangle. Absent = the same as the wall.
+    const askedHeel = legacy[wall?.heelFinish] || wall?.heelFinish;
+    const heel = ids.includes(askedHeel) ? askedHeel : null;
     // SPECIAL SHAPES (jb, 27 Nov 2026): a shape of finish drawn on the wall
     // in EXT. FINISH, riding with the wall -- each point `s` feet along it
     // from its start and `h` feet above its floor. Any finish on the wall
@@ -813,6 +900,7 @@ if (!window.DraftDrawingFormat) {
       ...(color ? { finishColor: color } : {}),
       ...(bands.length ? { finishBands: bands } : {}),
       ...(gable ? { gableFinish: gable } : {}),
+      ...(heel ? { heelFinish: heel } : {}),
       ...(specials.length ? { finishSpecials: specials } : {}),
     };
   };
@@ -1119,6 +1207,31 @@ if (!window.DraftDrawingFormat) {
     return Number.isFinite(n) && n >= ROOF_FASCIA_MIN_IN && n <= ROOF_FASCIA_MAX_IN ? n : ROOF_FASCIA_IN;
   };
   const roofHeelIn = (fasciaIn, overhangFt, pitch) => fasciaIn + overhangFt * pitch;
+  // RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026): `roof.heelIn`, inches,
+  // lifts (+) or drops (-) the whole roof. Up to 48". Down only as far as
+  // keeps the standard 5 1/2" heel at the wall line on every eave: the rise
+  // over the smallest eave overhang (jb: "at 0 overhang / 5.5" roof heel -
+  // 0 might be the bottom"; with an 8 ft eave "the user can adjust down
+  // alot before the top chord would hit the ceiling").
+  const ROOF_HEEL_RAISE_MAX_IN = 48;
+  const roofHeelDropLimitIn = roof => {
+    const pts = Array.isArray(roof?.points) ? roof.points : [];
+    const pitch = Math.max(0, Number(roof?.pitch) || 0);
+    let least = Infinity;
+    pts.forEach((_, i) => {
+      const kind = roof?.edges?.[i];
+      if (kind === 'gable' || kind === 'sloped' || kind === 'joint' || kind === 'flush') return;
+      const own = Array.isArray(roof?.edgeOverhang) ? Number(roof.edgeOverhang[i]) : NaN;
+      const over = Number.isFinite(own) ? own : (Number.isFinite(Number(roof?.overhang)) ? Number(roof.overhang) : 0);
+      least = Math.min(least, Math.max(0, over) * pitch);
+    });
+    return Number.isFinite(least) ? least : 0;
+  };
+  const clampRoofHeelIn = (roof, value) => {
+    const v = Number(value);
+    if (!Number.isFinite(v)) return 0;
+    return Math.min(ROOF_HEEL_RAISE_MAX_IN, Math.max(-roofHeelDropLimitIn(roof), v));
+  };
 
   // ── WHAT A ROOF WEARS, AND HOW ITS GABLE ENDS ──────────────────────────
   //
@@ -1200,6 +1313,13 @@ if (!window.DraftDrawingFormat) {
             ? roof.edgeHeelIn.map(value => Math.min(48, Math.max(0, number(value, 0)))) : null;
           return heel && heel.some(v => v > 0) ? { edgeHeelIn: heel } : {};
         })()),
+        // RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026), inches, + or -.
+        // Kept only when it moves the roof, clamped to what the roof allows.
+        ...((() => {
+          if (roof?.heelIn == null) return {};
+          const v = clampRoofHeelIn({ ...roof, points }, roof.heelIn);
+          return Math.abs(v) > 1e-9 ? { heelIn: v } : {};
+        })()),
         // THE WALL LINE THE EAVES HANG FROM, one point per roof point, kept
         // once a drafter types an edge's overhang (Movie, 18 Oct). Every
         // overhang is worked out from this, never from the eave: bringing the
@@ -1257,8 +1377,8 @@ if (!window.DraftDrawingFormat) {
         // THE SETTINGS A PIECE KEEPS FOR ITSELF (jb, 15 Nov 2026: MAIN ROOF
         // and the SPECIAL CASE, model/15). Absent, the piece follows its
         // assembly's MAIN ROOF; the values themselves are on the record.
-        ...(Array.isArray(roof?.own) && roof.own.some(k => ['pitch', 'fascia', 'overhang', 'fasciaFinish'].includes(k))
-          ? { own: [...new Set(roof.own.filter(k => ['pitch', 'fascia', 'overhang', 'fasciaFinish'].includes(k)))] } : {}),
+        ...(Array.isArray(roof?.own) && roof.own.some(k => ['pitch', 'fascia', 'overhang', 'heel', 'fasciaFinish'].includes(k))
+          ? { own: [...new Set(roof.own.filter(k => ['pitch', 'fascia', 'overhang', 'heel', 'fasciaFinish'].includes(k)))] } : {}),
         // TWO GABLES ON A STEPPED END (jb, 15 Nov 2026; model/15
         // splitJogGable): the small piece names its big one (`jogOf`), and
         // the big one keeps the flush roof it was cut from (`flushOf`) for
@@ -3172,6 +3292,9 @@ if (!window.DraftDrawingFormat) {
     WINDOW_HEAD_FT,
     SUPERSEDED_WINDOW_HEADS_FT,
     roofHeelIn,
+    ROOF_HEEL_RAISE_MAX_IN,
+    roofHeelDropLimitIn,
+    clampRoofHeelIn,
     walls,
     lines,
     floors,
@@ -3213,6 +3336,13 @@ if (!window.DraftDrawingFormat) {
     detailCard,
     BUILD_TYPES,
     CASEMENT_TYPES,
+    OPENING_MATERIALS,
+    OPENING_MATERIAL_COLOURS,
+    OPENING_COLOURS,
+    OPENING_FRAME_IN,
+    openingLookRecord,
+    openingLook,
+    resolveOpeningLook,
     DOOR_TYPES,
     DOOR_STYLES,
     garagePlan,
