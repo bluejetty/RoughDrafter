@@ -40,7 +40,7 @@
     // with a SECTION on, the INSIDE of every solid is drawn flat in the cut
     // colour -- what you see through a cut is the wall's own body, poché,
     // the same rule the plain painter follows.
-    let mesh = null, thin = null, glass = null, back = null, edges = null;
+    let mesh = null, thin = null, glass = null, back = null, edges = null, bare = null;
     // THE TEXTURED FINISHES (finish-texture.js): one mesh per finish, its
     // pattern painted once into a tile and repeated; with TEXTURES off the
     // same mesh wears the plain material.
@@ -48,7 +48,7 @@
     const lambert = side => new THREE.MeshLambertMaterial({
       vertexColors: true, side, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
     });
-    const backMat = new THREE.MeshBasicMaterial({ color: 0x4a4744, side: THREE.BackSide,
+    const backMat = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.BackSide,
       polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 
     // THE GLASS'S REFLECTION as a texture: the glass colour with a little of
@@ -105,14 +105,14 @@
 
     function setFaces(faces) {
       const M = window.DraftHouseMesh;
-      [mesh, thin, glass, back, edges].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
+      [mesh, thin, glass, back, edges, bare].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
       textured.forEach(t => {
         scene.remove(t.mesh, t.back); t.mesh.geometry.dispose();
         if (t.texMat.map) t.texMat.map.dispose();
         t.texMat.dispose(); t.plainMat.dispose();
       });
       textured = [];
-      const solid = { pos: [], col: [] }, sheet = { pos: [], col: [] }, clear = { pos: [], col: [], uv: [], refl: [] }, edgePos = [];
+      const solid = { pos: [], col: [] }, sheet = { pos: [], col: [] }, open = { pos: [], col: [] }, clear = { pos: [], col: [], uv: [], refl: [] }, edgePos = [];
       const WT = window.DraftWallTypes, FT = window.DraftFinishTexture;
       const byFinish = new Map();   // id -> { pos, col, uv, tile }
       faces.forEach(f => {
@@ -133,11 +133,15 @@
             const p = f.pts[i];
             const s = (p.x - tx.ox) * tx.ax.x + (p.z - tx.oz) * tx.ax.z;
             part.pos.push(p.x, p.y, p.z); part.col.push(r, g, b);
-            part.uv.push(s / part.tile.w, p.y / part.tile.h);
+            // A level face (a soffit) reads its second axis across the plan.
+            const y = tx.ay ? (p.x - tx.ox) * tx.ay.x + (p.z - tx.oz) * tx.ay.z : p.y;
+            part.uv.push(s / part.tile.w, y / part.tile.h);
           }));
         } else {
           // Glass is see-through: its own mesh, drawn last, blended.
-          const into = f.kind === 'glass' ? clear : f.twoSided ? sheet : solid;
+          // A face with NO BACK (a ceiling, painted facing down only) is
+          // one-sided and has no body behind it to show in a SECTION.
+          const into = f.kind === 'glass' ? clear : f.twoSided ? sheet : f.noBack ? open : solid;
           tris.forEach(t => t.forEach(i => { const p = f.pts[i]; into.pos.push(p.x, p.y, p.z); into.col.push(r, g, b); }));
           // Glass carries where it sits in the reflected scene
           // (glass-reflection.js), in feet along the wall and up from grade.
@@ -176,9 +180,10 @@
       glassCorners = clear.refl;
       aimedFrom = null;
       glass.renderOrder = 2;
+      bare = new THREE.Mesh(geoOf(open), lambert(THREE.FrontSide));
       back = new THREE.Mesh(mesh.geometry.clone(), backMat);
       back.visible = false;
-      scene.add(mesh, thin, glass, back);
+      scene.add(mesh, thin, glass, back, bare);
       byFinish.forEach(part => {
         if (!part.tile || !part.pos.length) return;   // drawn plain, with the walls
         const geo = geoOf(part);
@@ -249,7 +254,7 @@
     }
 
     function dispose() {
-      [mesh, thin, glass, back, edges].forEach(o => { if (o) o.geometry.dispose(); });
+      [mesh, thin, glass, back, edges, bare].forEach(o => { if (o) o.geometry.dispose(); });
       textured.forEach(t => { t.mesh.geometry.dispose(); if (t.texMat.map) t.texMat.map.dispose(); });
       textured = [];
       renderer.dispose();

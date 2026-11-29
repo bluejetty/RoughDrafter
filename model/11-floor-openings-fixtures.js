@@ -262,6 +262,40 @@
     return tag;
   };
 
+  // A TRAY OR A VAULT IS A SHAPE ON THE CEILING PLAN (jb, 29 Nov 2026:
+  // "FLAT, TRAYS, VAULTS"), carrying its `ceiling` record
+  // (drawing-format.js ceilingOf): a tray RAISED 12", a vault at half the
+  // roof's pitch, jb's defaults -- DROP EDGES and FOLLOW ROOF are on its
+  // panel. Drawn anywhere but the CEILING plan it is refused, since it
+  // would be a ceiling filed to a floor.
+  const commitCeiling = (loop, kind) => {
+    const { levelId } = onActiveLevel();
+    if (Number(levelId) !== 6) {
+      sayOnStrip(`${kind === 'vault' ? 'VAULTS' : 'TRAYS'} go on the CEILING plan — press CEILING to go there.`);
+      return null;
+    }
+    const F = window.DraftDrawingFormat;
+    drawing.shapes = drawing.shapes || [];
+    const shape = addItem(drawing.shapes, {
+      id: newDrawingItemId('shape'),
+      points: loop,
+      levelId,
+      sourceLevelId: null,
+      flooring: null,
+      layer: 'SHAPE',
+      ceiling: F?.ceilingOf ? F.ceilingOf({ kind }) : (kind === 'vault' ? { kind, slope: 'half' } : { kind, edges: 'raise', riseIn: 12 }),
+    });
+    shapeCorners = [];
+    markLoopClosed(loop[0]);
+    selectPlaced('shape', shape);
+    sayOnStrip(kind === 'vault'
+      ? 'VAULT drawn, at half the roof\u2019s pitch. FOLLOW ROOF is on its panel; press for the next one.'
+      : 'TRAY drawn, RAISED 12". DROP EDGES and the heights are on its panel; press for the next one.');
+    markDirty();
+    paint();
+    return shape;
+  };
+
   // THE LOOP MAY BE HANDED IN (19-line-arcs.js: a CIRCLE, or corners whose
   // closing edge was just bent); its corners may carry a `bulge`, the arc
   // leaving each, and the crossing test reads the arcs flattened.
@@ -274,6 +308,7 @@
       return null;
     }
     if (floorChoice === 'flooring') return commitFlooring(loop);
+    if (floorChoice === 'tray' || floorChoice === 'vault') return commitCeiling(loop, floorChoice);
     const { levelId } = onActiveLevel();
     drawing.shapes = drawing.shapes || [];
     const shape = addItem(drawing.shapes, {
@@ -674,6 +709,7 @@
       return {
         doorType: dusting.doorType ?? null,
         doorStyle: dusting.doorStyle || 'single',
+        doorLeaf: dusting.doorLeaf && dusting.doorLeaf !== 'panel' ? dusting.doorLeaf : null,
         ...(dusting.doorStyle === 'garden' ? { gardenWindowWidth: dusting.gardenWindowWidth ?? null } : {}),
         ...(dusting.doorStyle === 'sidelight' ? { sidelightWidth: dusting.sidelightWidth ?? null,
           sidelightSides: dusting.sidelightSides || 'latch' } : {}),
@@ -686,6 +722,8 @@
     return {
       doorType: entry.type,
       doorStyle: entry.style,
+      doorLeaf: entry.leaf || null,
+      ...(entry.look ? { look: { ...entry.look } } : {}),
       ...(entry.style === 'garden' ? { gardenWindowWidth: gardenWindowFt } : {}),
       ...(entry.style === 'sidelight' ? (() => {
         const p = window.DraftGeometry2D.sidelightPanelsFt({ width: openingSizes.door,
@@ -1150,6 +1188,14 @@
       return null;
     }
     fixtureRunStart = null;
+    // A BUILT-IN'S ENDS RUN TO THE SIDE WALLS within a foot of them (jb, 29
+    // Nov 2026): fixture-geometry.js builtInRunEnds.
+    const FGb = window.DraftFixtureGeometry;
+    if (FGb?.isBuiltIn?.(kind.id) && FGb.builtInRunEnds) {
+      const [lo, hi] = FGb.builtInRunEnds(walls(), placement.wall,
+        Math.min(along, start.along), Math.max(along, start.along));
+      return addFixture(kind, placement.wall, { offset: (lo + hi) / 2, width: hi - lo, side: start.side });
+    }
     return addFixture(kind, placement.wall, {
       offset: (along + start.along) / 2, width, side: start.side,
     });
@@ -1887,7 +1933,10 @@
       sayOnStrip(`${kind.label} is not on this page yet — it takes a gesture of its own.`);
       return null;
     }
-    const placement = fixturePlacement(at, kind.run ? 0 : (Number(kind.depthFt) || 0) + 0.5);
+    // A BUILT-IN's run reaches as far as the piece does (jb, 29 Nov 2026):
+    // a shelf is pressed where it will be, a foot or so off the wall.
+    const reachAll = !kind.run || window.DraftFixtureGeometry?.isBuiltIn?.(kind.id);
+    const placement = fixturePlacement(at, reachAll ? (Number(kind.depthFt) || 0) + 0.5 : 0);
     // AWAY FROM EVERY WALL, IT DROPS FREE WHERE IT IS PRESSED (Movie, 24
     // Oct: "i can't place the INDUVIDUAL items of the kitchen items manually
     // yet - like STOVE / CABINET / or FRIDGE etc. i'l like to be able to

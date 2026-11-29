@@ -1893,6 +1893,61 @@ if (!window.DraftRender2D) {
   // same weight read as one line type at plan scale, and a drafter looking for
   // the difference between "buried footing" and "hole overhead" would not find
   // it.
+  // A TRAY OR A VAULT ON A PLAN (jb, 29 Nov 2026: "show the dotted lines
+  // for 'tray ceilings' or 'vaulted ceilings' on the roof plan and the 2nd
+  // floor plan"). Each mark is geometry-2d's ceilingMarksFor: the outline
+  // (dotted on the top floor and ROOF plans, solid on the CEILING plan),
+  // a dropped tray's band dashed outside it, and its two-line tag in the
+  // middle -- TRAY CEILING / RAISED 1'-0", VAULTED CEILING / 3/12 SCISSOR.
+  // The tag holds its printed size on a sheet by `inkScale`, as a shape's
+  // label does.
+  function drawCeilingMarks2D(ctx, toS, marks, options = {}, env = {}) {
+    const list = (marks || []).filter(m => Array.isArray(m?.ring) && m.ring.length >= 3);
+    if (!list.length) return;
+    const ink = Number.isFinite(env.inkScale) && env.inkScale > 0 ? env.inkScale : 1;
+    const colour = env.ceilingColor || env.shapeColor || '#3a3a3a';
+    const ring = pts => {
+      ctx.beginPath();
+      pts.forEach((pt, i) => {
+        const p = toS({ x: pt.x, y: 0, z: pt.z });
+        if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      });
+      ctx.closePath();
+      ctx.stroke();
+    };
+    ctx.save();
+    ctx.strokeStyle = colour;
+    list.forEach(m => {
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash(m.dotted ? [1.5 * ink, 3 * ink] : []);
+      ring(m.ring);
+      if (m.band && m.band.length >= 3) {
+        ctx.lineWidth = 1;
+        ctx.setLineDash([6 * ink, 3 * ink]);
+        ring(m.band);
+      }
+      ctx.setLineDash([]);
+      if (options.tags === false || !Array.isArray(m.lines) || !m.lines.length) return;
+      const c = toS({ x: m.at.x, y: 0, z: m.at.z });
+      const lines = m.lines.map((text, i) => ({ text,
+        font: `${i ? 600 : 700} ${(i ? 10 : 11) * ink}px 'Barlow Condensed', system-ui, sans-serif`,
+        high: (i ? 13 : 14) * ink }));
+      let y = c.y - lines.reduce((t, l) => t + l.high, 0) / 2;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      lines.forEach(line => {
+        ctx.font = line.font;
+        const w = ctx.measureText(line.text).width;
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.fillRect(c.x - w / 2 - 2 * ink, y, w + 4 * ink, line.high);
+        ctx.fillStyle = colour;
+        ctx.fillText(line.text, c.x, y + line.high / 2);
+        y += line.high;
+      });
+    });
+    ctx.restore();
+  }
+
   function drawOpeningAbove2D(ctx, toS, points, options = {}, env) {
     const pts = (points || []).filter(pt => Number.isFinite(pt?.x) && Number.isFinite(pt?.z));
     if (pts.length < 3) return;
@@ -2489,6 +2544,63 @@ if (!window.DraftRender2D) {
   // A PIECE ATTACHED BY ITS SIDE (fixture-geometry's sideGeometry) is drawn
   // by its own axes, so its symbol faces its front and not the wall.
   const asPiece = geo => (geo && geo.piece ? { ...geo, ...geo.piece } : geo);
+  // ── THE BUILT-INS ON PLAN (jb, 28-29 Nov 2026) ───────────────────────
+  //
+  // As jb's mock-up drew them, approved 29 Nov ("sure light wood good"):
+  //   a SHELF     its outline in a thin line and a light wood fill; a shelf
+  //               shallower than the rest a thin line at its own depth
+  //   a SIDE PANEL  the 3/4" board, wood filled, outlined
+  //   a ROD       a LIGHT DASHED line along the wall at its distance off it
+  //               (jb: "rail should be drawn dashed line", "also lighter line")
+  // A PANTRY SHELF says how many shelves it holds, a CLOSET SHELF "SHELF &
+  // ROD", once the plan is near enough to read them.
+  const WOOD_FILL = 'rgba(214, 178, 122, 0.42)';
+  const WOOD_PANEL_FILL = 'rgba(201, 150, 90, 0.85)';
+  function drawBuiltIn2D(ctx, fixture, env, { P, rect, a0, a1, cBack, cFront, pxPerFt }) {
+    const parts = window.DraftFixtureGeometry.builtInParts(fixture);
+    if (!parts) return;
+    const dir = cFront >= cBack ? 1 : -1;
+    const at = off => cBack + dir * off;
+    const seg = (pa, pb) => { ctx.beginPath(); ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y); ctx.stroke(); };
+    ctx.save();
+    ctx.strokeStyle = env.FIXTURE_COLOR;
+    if (parts.kind === 'sidepanel') {
+      rect(a0, a1, cBack, cFront);
+      ctx.fillStyle = WOOD_PANEL_FILL; ctx.fill();
+      ctx.lineWidth = 0.8; ctx.stroke();
+    } else if (parts.shelves.length) {
+      const deepest = Math.max(...parts.shelves.map(sh => sh.d));
+      rect(a0, a1, cBack, at(deepest));
+      ctx.fillStyle = WOOD_FILL; ctx.fill();
+      ctx.lineWidth = 0.8; ctx.stroke();
+      ctx.save();
+      ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.55;
+      [...new Set(parts.shelves.map(sh => sh.d).filter(d => d < deepest - 1e-6))]
+        .forEach(d => seg(P(a0, at(d)), P(a1, at(d))));
+      ctx.restore();
+    }
+    if (parts.rod) {
+      const inset = Math.min(2 / 12, (a1 - a0) / 4);
+      ctx.save();
+      ctx.lineWidth = 0.8; ctx.globalAlpha *= 0.6; ctx.setLineDash([6, 4]);
+      seg(P(a0 + inset, at(parts.rod.off)), P(a1 - inset, at(parts.rod.off)));
+      ctx.restore();
+    }
+    const word = parts.kind === 'pantryshelf'
+      ? `${parts.shelves.length} ${parts.shelves.length === 1 ? "SHELF" : "SHELVES"}`
+      : parts.kind === 'closetshelf' ? (parts.rod ? 'SHELF & ROD' : 'SHELF') : null;
+    if (word && pxPerFt > 14 && (a1 - a0) * pxPerFt > 50) {
+      const depth = parts.shelves.length ? Math.max(...parts.shelves.map(sh => sh.d)) : 0;
+      const off = parts.rod && parts.rod.off < depth ? (parts.rod.off + depth) / 2 : depth / 2;
+      const c = P((a0 + a1) / 2, at(Math.max(off, 0.25)));
+      ctx.fillStyle = env.FIXTURE_COLOR;
+      ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(word, c.x, c.y);
+    }
+    ctx.restore();
+  }
+
   function drawFixture2D(ctx, toS, fixture, options, wall, env) {
     const geo = asPiece(env.fixtureGeometry(fixture, wall));
     if (!geo) return;
@@ -2579,7 +2691,7 @@ if (!window.DraftRender2D) {
       } else rect(a0, a1, cBack, cFront);
       ctx.fill();
       ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; ctx.stroke(); ctx.restore();
-    } else if (kind !== 'toilet' && !PEDESTAL_KINDS.includes(kind) && !joined) {
+    } else if (kind !== 'toilet' && !PEDESTAL_KINDS.includes(kind) && !joined && !window.DraftFixtureGeometry?.isBuiltIn?.(fixture)) {
       // A FIREPLACE SET INTO ITS WALL opens the wall where it passes: the
       // paper, opaque, first, so the wall's faces and hatch stop at its sides.
       if (kind === 'fireplace' && geo.recess > 0 && env.paperColor) {
@@ -2826,6 +2938,8 @@ if (!window.DraftRender2D) {
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillText('PANTRY', c.x, c.y);
       }
+    } else if (window.DraftFixtureGeometry?.isBuiltIn?.(fixture)) {
+      drawBuiltIn2D(ctx, fixture, env, { P, rect, a0, a1, cBack, cFront, pxPerFt });
     } else if (kind === 'closet') {
       // A small room off the host wall: 2x4 side walls (skipped where the run
       // end snugs into an existing crossing wall), a 2x4 front wall carrying a
@@ -5115,6 +5229,7 @@ if (!window.DraftRender2D) {
     drawColumn2D,
     drawPadGroup2D,
     drawOpeningAbove2D,
+    drawCeilingMarks2D,
     drawOpening2D,
   });
 })();

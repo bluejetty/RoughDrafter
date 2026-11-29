@@ -417,6 +417,9 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
           // the lot card and arms nothing, so it is not a tool-key and is
           // named rather than let through as a bare button.
           : el.dataset.sitePlanKey !== undefined ? 'site-plan-key'
+          // CEILING, after FLOOR (jb, 29 Nov 2026): goes to the CEILING plan
+          // and arms SHAPE drawing a tray, so it is named like SITE PLAN.
+          : el.dataset.ceilingKey !== undefined ? 'ceiling-key'
           : el.dataset.selMode !== undefined ? 'sel-mode'
             : el.dataset.selFilter !== undefined ? 'sel-filter'
               : el.dataset.assemblyStart !== undefined ? 'assembly-start'
@@ -1005,11 +1008,19 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // Each arms a tool already in the column (FLOOR, or SHAPE's
             // corners closing into a ROOM TAG), so no absence row moves.
             'FLOOR', 'FLOORING', 'DECK',
+            // THE CEILING KEY'S POP-UP (jb, 29 Nov 2026: "FLAT, TRAYS,
+            // VAULTS"): TRAYS and VAULTS arm SHAPE's corners on the CEILING
+            // plan, FLAT puts a picked one back, so no absence row moves.
+            'FLAT', 'TRAYS', 'VAULTS',
             // THE SINK CHIP'S POP-UP (jb, 27 Nov 2026): "one SINK button but
             // when user scolls over offers the 4 buttons". Each arms the
             // FIXTURE tool with that sink, as the chips they replaced did, so
             // no absence row moves.
             'SINK CABINET', 'SINK APRON', 'SINK LAUNDRY', 'SINK MOP',
+            // THE BUILT-INS CHIP'S POP-UP (jb, 29 Nov 2026), the sinks' way:
+            // each arms the FIXTURE tool with that piece, so no absence row
+            // moves.
+            'CLOSET SHELF', 'PANTRY SHELF', 'SIDE PANEL', 'ROD',
             // THE BONE'S SECOND PRESS (Movie, 19 Sep): "on 2nd always offer
             // choice between drivetrhu or house build". Two answers to one
             // question, like every other card on this page -- and neither
@@ -1300,6 +1311,8 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
           // pressed or typed into, not what can be read.
           toolKinds: ['assembly-anchor', 'assembly-fixed', 'assembly-loose', 'assembly-name',
             'assembly-start', 'assembly-ungroup',
+            // THE CEILING KEY (jb, 29 Nov 2026), see toolKind.
+            'ceiling-key',
             'fixture-kind', 'fixture-pop',
             // KITCHEN L1, one control kind (see toolKind).
             'kitchen',

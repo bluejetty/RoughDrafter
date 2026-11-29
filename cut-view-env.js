@@ -168,7 +168,8 @@ if (!window.DraftCutViewEnv) {
     // SITE and ROOF are whole-level contexts and the FOUNDATION bears no floor
     // of its own — the floor-bearing stack is every other level, lowest first.
     const floorLevels = levels
-      .filter(level => level.id > 0 && level.id !== 1 && level.id !== 7 && level.id !== 8)
+      // CEILING (6, jb 29 Nov 2026) is a plan, not a storey: nothing stacks on it.
+      .filter(level => level.id > 0 && level.id !== 1 && level.id !== 6 && level.id !== 7 && level.id !== 8)
       .slice()
       .reverse();
     const levelWallTopFt = (levelId, view = 'plan') => {
@@ -258,6 +259,13 @@ if (!window.DraftCutViewEnv) {
       })(),
       walls: () => walls,
       roofs: () => roofs,
+      // THE TRAYS AND VAULTS on the CEILING plan (jb, 29 Nov 2026), solved
+      // once: geometry-2d.js ceilingShapes, read by the sections and 3D.
+      ceilings: (() => {
+        let solved = null;
+        return () => solved || (solved = window.DraftGeometry2D?.ceilingShapes
+          ? window.DraftGeometry2D.ceilingShapes(saved, roofs) : []);
+      })(),
       floors: () => floors,
       stairs: () => (Array.isArray(saved.stairs) ? saved.stairs : []),
       fixtures: () => (Array.isArray(saved.fixtures) ? saved.fixtures : []),

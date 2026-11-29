@@ -44,17 +44,6 @@
     // when the pointer leaves the chip and the pop-up both, on Esc, or on a
     // press anywhere else. A press on the chip itself arms the SINK CABINET;
     // a tablet's press does that AND puts the pop-up up.
-    const SINK_IDS = K.SINK_KIND_IDS || [];
-    let sinkChipLaid = false;
-    const sinkPop = document.createElement('div');
-    sinkPop.id = 'sink-pop';
-    sinkPop.dataset.sinkPop = '';
-    sinkPop.setAttribute('role', 'menu');
-    sinkPop.setAttribute('aria-label', 'Sinks');
-    sinkPop.hidden = true;
-    document.body.append(sinkPop);
-    let sinkPopTimer = null;
-    let sinkChipEl = null;
     const armFixtureKind = id => {
       if (selectPicking) { pickKind('fixture', id); return; }
       fixtureKindId = id;
@@ -64,58 +53,97 @@
       setTool('fixture');
       syncFixturePanel();
     };
-    const closeSinkPop = () => { clearTimeout(sinkPopTimer); sinkPop.hidden = true; };
-    const leaveSinkPop = () => { clearTimeout(sinkPopTimer); sinkPopTimer = setTimeout(closeSinkPop, 250); };
-    const openSinkPop = () => {
-      clearTimeout(sinkPopTimer);
-      if (!sinkChipEl || sinkChipEl.disabled || !sinkChipEl.isConnected) return;
-      sinkPop.hidden = false;
-      // BESIDE THE CHIP, toward the drawing, where it covers no other chip.
-      const r = sinkChipEl.getBoundingClientRect();
-      const w = sinkPop.offsetWidth, hh = sinkPop.offsetHeight;
-      const right = r.right + 4 + w <= window.innerWidth - 4;
-      sinkPop.style.left = `${Math.max(4, right ? r.right + 4 : r.left - w - 4)}px`;
-      sinkPop.style.top = `${Math.max(4, Math.min(r.top + r.height / 2 - hh / 2, window.innerHeight - hh - 4))}px`;
-    };
-    SINK_IDS.forEach(id => {
-      const kind = K.kindFor(id);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.fixtureKind = id;
-      btn.setAttribute('role', 'menuitem');
-      btn.textContent = kind.label;
-      btn.title = kind.note;
-      btn.addEventListener('click', () => { closeSinkPop(); armFixtureKind(id); });
-      sinkPop.append(btn);
-    });
-    sinkPop.addEventListener('pointerenter', () => clearTimeout(sinkPopTimer));
-    sinkPop.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leaveSinkPop(); });
-    window.addEventListener('pointerdown', e => {
-      if (sinkPop.hidden || sinkPop.contains(e.target) || (sinkChipEl && sinkChipEl.contains(e.target))) return;
-      closeSinkPop();
-    }, true);
-    window.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && !sinkPop.hidden) { closeSinkPop(); e.stopPropagation(); }
-    }, true);
-    const sinkChip = () => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sel-chip';
-      btn.dataset.fixturePop = 'sink';
-      btn.setAttribute('aria-haspopup', 'menu');
-      btn.textContent = 'SINK';
-      btn.title = `SINK — press for a ${K.kindFor(SINK_IDS[0]).label}, or hover for ${SINK_IDS.map(id => K.kindFor(id).label).join(', ')}`;
-      btn.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') openSinkPop(); });
-      btn.addEventListener('pointerleave', e => {
-        if (e.pointerType === 'touch') return;
-        if (e.relatedTarget instanceof Element && sinkPop.contains(e.relatedTarget)) return;
-        leaveSinkPop();
+    // ONE CHIP, ITS KINDS IN A POP-UP BESIDE IT: the SINK chip's way, kept
+    // for the BUILT-INS chip too (jb, 29 Nov 2026), so the BUILD pane gains
+    // no row. `ids[0]` is what a press on the chip itself arms.
+    const fixturePopChip = ({ ids, popId, popKey, chipText, menuLabel }) => {
+      const pop = document.createElement('div');
+      pop.id = popId;
+      pop.dataset[popKey] = '';
+      pop.setAttribute('role', 'menu');
+      pop.setAttribute('aria-label', menuLabel);
+      pop.hidden = true;
+      document.body.append(pop);
+      let timer = null;
+      let chipEl = null;
+      const close = () => { clearTimeout(timer); pop.hidden = true; };
+      const leave = () => { clearTimeout(timer); timer = setTimeout(close, 250); };
+      const open = () => {
+        clearTimeout(timer);
+        if (!chipEl || chipEl.disabled || !chipEl.isConnected) return;
+        pop.hidden = false;
+        // BESIDE THE CHIP, toward the drawing, where it covers no other chip.
+        const r = chipEl.getBoundingClientRect();
+        const w = pop.offsetWidth, hh = pop.offsetHeight;
+        const right = r.right + 4 + w <= window.innerWidth - 4;
+        pop.style.left = `${Math.max(4, right ? r.right + 4 : r.left - w - 4)}px`;
+        pop.style.top = `${Math.max(4, Math.min(r.top + r.height / 2 - hh / 2, window.innerHeight - hh - 4))}px`;
+      };
+      ids.forEach(id => {
+        const kind = K.kindFor(id);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.fixtureKind = id;
+        btn.setAttribute('role', 'menuitem');
+        btn.textContent = kind.label;
+        btn.title = kind.note;
+        btn.addEventListener('click', () => { close(); armFixtureKind(id); });
+        pop.append(btn);
       });
-      btn.addEventListener('pointerup', e => { if (e.pointerType === 'touch') setTimeout(openSinkPop, 0); });
-      btn.addEventListener('click', () => armFixtureKind(SINK_IDS[0]));
-      sinkChipEl = btn;
-      return btn;
+      pop.addEventListener('pointerenter', () => clearTimeout(timer));
+      pop.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leave(); });
+      window.addEventListener('pointerdown', e => {
+        if (pop.hidden || pop.contains(e.target) || (chipEl && chipEl.contains(e.target))) return;
+        close();
+      }, true);
+      window.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && !pop.hidden) { close(); e.stopPropagation(); }
+      }, true);
+      const chip = () => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sel-chip';
+        btn.dataset.fixturePop = chipText.toLowerCase();
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.textContent = chipText;
+        btn.title = `${chipText} — press for a ${K.kindFor(ids[0]).label}, or hover for ${ids.map(id => K.kindFor(id).label).join(', ')}`;
+        btn.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') open(); });
+        btn.addEventListener('pointerleave', e => {
+          if (e.pointerType === 'touch') return;
+          if (e.relatedTarget instanceof Element && pop.contains(e.relatedTarget)) return;
+          leave();
+        });
+        btn.addEventListener('pointerup', e => { if (e.pointerType === 'touch') setTimeout(open, 0); });
+        btn.addEventListener('click', () => armFixtureKind(ids[0]));
+        chipEl = btn;
+        return btn;
+      };
+      // THE CHIP IS LIT for whichever of its kinds is armed, and so is that
+      // kind in its pop-up.
+      const sync = on => {
+        const armed = activeTool === 'fixture' && !washroomPreset && !kitchenPreset && ids.includes(fixtureKindId);
+        slot.querySelectorAll(`[data-fixture-pop="${chipText.toLowerCase()}"]`).forEach(btn => {
+          btn.setAttribute('aria-pressed', String(armed));
+          btn.disabled = !on;
+        });
+        pop.querySelectorAll('[data-fixture-kind]').forEach(btn => {
+          btn.setAttribute('aria-pressed', String(armed && btn.dataset.fixtureKind === fixtureKindId));
+          btn.classList.toggle('lit', armed && btn.dataset.fixtureKind === fixtureKindId);
+          btn.disabled = !on;
+        });
+        if (!on) close();
+      };
+      return { ids, chip, sync, laid: false };
     };
+    const SINK_IDS = K.SINK_KIND_IDS || [];
+    // THE BUILT-INS (jb, 29 Nov 2026): one BUILT-INS chip on the BEDROOM
+    // row beside CLOSET, its pop-up the CLOSET SHELF (a press on the chip),
+    // PANTRY SHELF, SIDE PANEL and ROD.
+    const POP_CHIPS = [
+      fixturePopChip({ ids: SINK_IDS, popId: 'sink-pop', popKey: 'sinkPop', chipText: 'SINK', menuLabel: 'Sinks' }),
+      fixturePopChip({ ids: K.BUILT_IN_KIND_IDS || [], popId: 'built-in-pop', popKey: 'builtInPop',
+        chipText: 'BUILT-INS', menuLabel: 'Built-ins' }),
+    ].filter(p => p.ids.length);
 
     K.GROUPS.forEach(group => {
       const box = document.createElement('div');
@@ -145,10 +173,11 @@
       // stays in the shared catalogue, where MODEL.dc.html still builds it;
       // this page only ever answered it with "not on this page yet".
       K.kindsInGroup(group).filter(kind => kind.preset !== true).forEach(kind => {
-        // THE SINKS ARE ONE CHIP: the first sink met lays the SINK chip, the
-        // rest are its pop-up's (sinkChip).
-        if (SINK_IDS.includes(kind.id)) {
-          if (!sinkChipLaid) { sinkChipLaid = true; row.append(sinkChip()); }
+        // THE SINKS ARE ONE CHIP, and so are the BUILT-INS: the first of
+        // them met lays the chip, the rest are its pop-up's.
+        const popChip = POP_CHIPS.find(p => p.ids.includes(kind.id));
+        if (popChip) {
+          if (!popChip.laid) { popChip.laid = true; row.append(popChip.chip()); }
           return;
         }
         const btn = document.createElement('button');
@@ -235,19 +264,8 @@
           String(activeTool === 'fixture' && !washroomPreset && !kitchenPreset && btn.dataset.fixtureKind === fixtureKindId));
         btn.disabled = !on;
       });
-      // THE SINK CHIP IS LIT for whichever sink is armed, and so is that
-      // sink in its pop-up.
-      const sinkArmed = activeTool === 'fixture' && !washroomPreset && !kitchenPreset && SINK_IDS.includes(fixtureKindId);
-      slot.querySelectorAll('[data-fixture-pop="sink"]').forEach(btn => {
-        btn.setAttribute('aria-pressed', String(sinkArmed));
-        btn.disabled = !on;
-      });
-      sinkPop.querySelectorAll('[data-fixture-kind]').forEach(btn => {
-        btn.setAttribute('aria-pressed', String(sinkArmed && btn.dataset.fixtureKind === fixtureKindId));
-        btn.classList.toggle('lit', sinkArmed && btn.dataset.fixtureKind === fixtureKindId);
-        btn.disabled = !on;
-      });
-      if (!on) closeSinkPop();
+      // A POP-UP CHIP IS LIT for whichever of its kinds is armed.
+      POP_CHIPS.forEach(p => p.sync(on));
       slot.querySelectorAll('[data-washroom]').forEach(btn => {
         btn.setAttribute('aria-pressed',
           String(activeTool === 'fixture' && btn.dataset.washroom === washroomPreset));
@@ -1547,13 +1565,22 @@
     // and the head goes with the size.
     if (agreedOn(openings, typeOf) === 'door') {
       const entryOf = o => G.doorCatalogEntry(o)?.id || null;
+      const sameLook = (a, b) => !!a && !!b && JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+      const lookFor = (opening, next) => {
+        if (next.look) return { look: { ...next.look } };
+        const was = G.doorCatalogEntry(opening);
+        return was && was.look && sameLook(opening.look, was.look) ? { look: undefined } : {};
+      };
       const current = agreedOn(openings, entryOf);
       box.append(propSelect('DOOR', G.DOOR_CATALOG.map(e => [e.id, e.label]), current, id => {
         const next = G.DOOR_CATALOG.find(e => e.id === id);
         if (!next) return;
         const kind = opening => (next.type === 'garage'
           ? { garage: true, doorType: 'garage', doorStyle: 'overhead' }
-          : { garage: false, doorType: next.type, doorStyle: next.style,
+          : { garage: false, doorType: next.type, doorStyle: next.style, doorLeaf: next.leaf || null,
+            // A door that comes in its own colours (the SLATE HALF GLASS) wears
+            // them; picked away to one that does not, an untouched copy goes.
+            ...lookFor(opening, next),
             ...(next.style === 'garden' ? { gardenWindowWidth: null } : {}) });
         const typeChanges = openings.some(o => G.doorCatalogEntry(o)?.type !== next.type);
         // INTO A SIDELIGHT, THE LEAF KEEPS ITS WIDTH (jb, 28 Nov 2026: a 3'-0"
@@ -2178,6 +2205,110 @@
   // flooring area that was never told otherwise (the label it has carried
   // since the flooring work, kept so no drawing changes under this).
   const shapeAreaShown = shape => shape.showArea === true || (!!shape.flooring && shape.showArea !== false);
+  // ── A TRAY'S OR A VAULT'S PROPERTIES (jb, 29 Nov 2026) ─────────────────
+  //
+  // FLAT / TRAY / VAULT; a tray RAISED (built into the trusses, its rise)
+  // or with DROP EDGES (a framed-down band round it, its width and drop);
+  // a vault at HALF ROOF PITCH (scissor trusses) or FOLLOW ROOF. The
+  // record is drawing-format.js ceilingOf's, written through it so a typed
+  // figure is kept inside its limits. One undo for every shape picked.
+  const writeCeilings = (list, change) => {
+    const F = window.DraftDrawingFormat;
+    const edits = list.map(shape => ({ item: shape, before: { ...shape } }));
+    list.forEach(shape => {
+      const next = change(shape.ceiling || null);
+      const spec = next && F?.ceilingOf ? F.ceilingOf(next) : next;
+      if (spec) shape.ceiling = spec; else delete shape.ceiling;
+    });
+    undoStack.push({ kind: 'props', edits });
+    markDirty();
+    showSelectionProps();
+    paint();
+  };
+  const ceilingPropsNode = (shapes, title, chip) => {
+    const wrap = document.createElement('div');
+    wrap.dataset.ceilingProps = '';
+    // One answer when every shape picked agrees, else none lit.
+    const same = read => { const first = read(shapes[0]); return shapes.every(s => read(s) === first) ? first : undefined; };
+    const kind = same(s => s.ceiling?.kind || 'flat');
+    wrap.append(title('CEILING'));
+    const kinds = document.createElement('div');
+    kinds.className = 'chip-row';
+    [['flat', 'FLAT'], ['tray', 'TRAY'], ['vault', 'VAULT']].forEach(([id, label]) => {
+      kinds.append(chip({ shapeCeiling: id }, label, kind === id, () => {
+        if (kind === id) return;
+        writeCeilings(shapes, now => (id === 'flat' ? null : now?.kind === id ? now : { kind: id }));
+      }));
+    });
+    wrap.append(kinds);
+    // A FIGURE IN INCHES, written on Enter or on leaving the box.
+    const inchBox = (data, label, value, key) => {
+      const row = document.createElement('label');
+      row.className = 'chip-row';
+      row.style.alignItems = 'center';
+      row.style.gap = '6px';
+      const t = document.createElement('span');
+      t.className = 'props-title';
+      t.textContent = label;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'prop-field';
+      input.style.width = '64px';
+      input.min = '1';
+      input.step = '1';
+      Object.entries(data).forEach(([k, v]) => { input.dataset[k] = v; });
+      input.value = value == null ? '' : String(value);
+      const unit = document.createElement('span');
+      unit.textContent = 'IN';
+      const commit = () => {
+        const n = Number(input.value);
+        if (!Number.isFinite(n) || n <= 0 || n === value) return;
+        writeCeilings(shapes, now => ({ ...now, [key]: n }));
+      };
+      input.addEventListener('change', commit);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); commit(); input.blur(); } });
+      row.append(t, input, unit);
+      return row;
+    };
+    if (kind === 'tray') {
+      const edges = same(s => s.ceiling.edges);
+      const row = document.createElement('div');
+      row.className = 'chip-row';
+      [['raise', 'RAISE'], ['drop', 'DROP EDGES']].forEach(([id, label]) => {
+        row.append(chip({ ceilingEdges: id }, label, edges === id, () => {
+          if (edges !== id) writeCeilings(shapes, now => ({ kind: 'tray', ...(now?.kind === 'tray' ? now : {}), edges: id }));
+        }));
+      });
+      wrap.append(row);
+      if (edges === 'raise') wrap.append(inchBox({ ceilingRise: '' }, 'RAISED', same(s => s.ceiling.riseIn), 'riseIn'));
+      if (edges === 'drop') {
+        wrap.append(inchBox({ ceilingBand: '' }, 'BAND', same(s => s.ceiling.bandIn), 'bandIn'));
+        wrap.append(inchBox({ ceilingDrop: '' }, 'DROPPED', same(s => s.ceiling.dropIn), 'dropIn'));
+      }
+    }
+    if (kind === 'vault') {
+      const slope = same(s => s.ceiling.slope);
+      const row = document.createElement('div');
+      row.className = 'chip-row';
+      [['half', 'HALF ROOF PITCH'], ['follow', 'FOLLOW ROOF']].forEach(([id, label]) => {
+        row.append(chip({ ceilingSlope: id }, label, slope === id, () => {
+          if (slope !== id) writeCeilings(shapes, () => ({ kind: 'vault', slope: id }));
+        }));
+      });
+      wrap.append(row);
+      const G = window.DraftGeometry2D;
+      const solved = one => G?.ceilingShapes ? G.ceilingShapes({ shapes: [one], roofs: drawing?.roofs || [] })[0] : null;
+      const c = shapes.length === 1 ? solved(shapes[0]) : null;
+      if (c && c.pitch) {
+        const note = document.createElement('div');
+        note.className = 'props-title';
+        note.dataset.ceilingPitch = '';
+        note.textContent = `${Math.round(c.pitch * 4) / 4}/12 — ROOF ${Math.round(c.roofPitch * 4) / 4}/12`;
+        wrap.append(note);
+      }
+    }
+    return wrap;
+  };
   const shapePropsNode = shapes => {
     const R = window.DraftRender2D, LS = window.DraftLineStyles;
     const FMT = window.DraftDrawingFormat;
@@ -2207,6 +2338,9 @@
     const sqft = shapes.reduce((sum, shape) => sum + shapeAreaSqFt(shape), 0);
     area.textContent = `${one ? '' : 'TOTAL '}AREA ${Math.round(sqft).toLocaleString('en-US')} SQ FT`;
     box.append(area);
+    // ON THE CEILING PLAN, WHAT THE AREA DOES TO THE CEILING (jb, 29 Nov
+    // 2026: "FLAT, TRAYS, VAULTS").
+    if (shapes.every(s => Number(s.levelId) === 6)) box.append(ceilingPropsNode(shapes, title, chip));
     // MAKE LINES (jb, 11 Nov: "option to turn a closed shape into lines"):
     // one line per edge, one assembly, the shape gone (shapeToLines).
     if (one && typeof shapeToLines === 'function') {
@@ -2746,7 +2880,7 @@
     // CHANGE BOTH FLIGHTS ticked: the same change on every floor's flight
     // of the stack, in the same UNDO (stairEditMatched, model/12).
     const write = patch => {
-      stairEditMatched(stair, () => { writeOne(patch); return true; });
+      stairEditMatched(stair, () => writeOne(patch) !== false);
       if (stair.matchStack) {
         showSelectionProps();
         if (typeof renderObjProp === 'function') renderObjProp();
@@ -2755,6 +2889,9 @@
     };
     const writeOne = patch => {
       const before = { ...stair };
+      // THE LOCK (jb, 29 Nov 2026): the held part as it stands now, so it
+      // can be put back where it was (stairHoldAfter, model/12).
+      const heldWas = stairHoldsPart(stair) ? stairHeldAt(stair) : null;
       Object.assign(stair, patch);
       // THE FORMAT'S OWN RULE, applied here rather than discovered on the next
       // load: `winders: shape === 'L' ? ... : 0`. A U carrying 2 winders would
@@ -2765,6 +2902,10 @@
       if (stair.shape !== 'U') { delete stair.lowerWinders; delete stair.midRisers; }
       if (!stair.lowerWinders) delete stair.lowerWinders;
       if (!stair.midRisers) delete stair.midRisers;
+      // A LANDING OR THE BOTTOM held: the stair is put back so that part
+      // stays put, BEFORE the well is cut, so the well is cut where the top
+      // now is.
+      const held = stairHoldAfter(stair, heldWas);
       // Touched by hand, so no longer the suggester's placement -- the drag's
       // reason, and the same `auto` contract.
       stair.auto = false;
@@ -2779,7 +2920,7 @@
           // the points the edit produced.
           edits.push({ item: well.hole, before: { ...well.hole } });
           well.hole.points = points.map(pt => ({ x: pt.x, z: pt.z }));
-          said.push('its well re-cut');
+          said.push(held.by ? `${stairHoldName(stair)} held, the top and its well moved` : 'its well re-cut');
           if (wellOffItsFloor(well.hole)) said.push('and now running off its floor');
         } else {
           said.push('its well left as it was — no footprint could be cut for this shape');
@@ -2787,6 +2928,7 @@
       } else if (well.shared) {
         said.push('the shared well left as it is — two flights climb through it');
       }
+      if (held.by && !well.hole) said.push(`${stairHoldName(stair)} held, the top moved`);
       // A FLIGHT TOO SHORT TO TURN STILL DRAWS STRAIGHT, and that is
       // stairShapeSplit's rule (`layout.treads < 3` returns null), not a
       // refusal invented here. The word is stored either way -- a stair that
@@ -2832,6 +2974,30 @@
       });
     }
     box.append(shapeRow);
+
+    // ── LOCK: WHICH PART STAYS PUT (jb, 29 Nov 2026) ──────────────────────
+    //
+    // "a lock for top and bottom in OBJ PROP", then "lock landings LOWER /
+    // UPPER": ONE pick -- TOP (the default, jb: "make top default but allow
+    // user to change it"), a landing, or BOTTOM. The rest of the stair takes
+    // up a change around the part picked (setStairHoldEnd, model/12). An L
+    // has one landing, LANDING; a straight flight none.
+    {
+      const shapeNow = stair.shape || 'straight';
+      const picks = [['top', 'TOP']];
+      if (shapeNow === 'L') picks.push(['upper', 'LANDING']);
+      if (shapeNow === 'U') picks.push(['upper', 'UPPER LANDING'], ['lower', 'LOWER LANDING']);
+      picks.push(['bottom', 'BOTTOM']);
+      const hold = stairHoldOf(stair);
+      const lit = picks.some(([id]) => id === hold) ? hold : 'top';
+      const row = propRow('LOCK', picks, lit, id => {
+        setStairHoldEnd(stair, id);
+        showSelectionProps();
+        if (typeof renderObjProp === 'function') renderObjProp();
+      });
+      row.title = 'The part of the stair that stays put when its flights, landings, steps between or risers change.';
+      box.append(row);
+    }
 
     // THE TURN ONLY MEANS SOMETHING ONCE THERE IS ONE. A straight flight has
     // no handed version, so the row is not offered on one -- the old page's
@@ -3730,7 +3896,7 @@
   const roofStoreys = () => {
     const built = new Set((drawing?.walls || []).map(w => Number(w.levelId)));
     return (drawing?.levels || [])
-      .filter(l => ![1, ROOF_LEVEL_ID, SITE_LEVEL_ID].includes(Number(l.id)) && built.has(Number(l.id)))
+      .filter(l => ![1, 6, ROOF_LEVEL_ID, SITE_LEVEL_ID].includes(Number(l.id)) && built.has(Number(l.id)))
       .map(l => ({ id: Number(l.id), name: l.name, elev: Number(l.elev) || 0 }))
       .sort((a, b) => a.elev - b.elev || a.id - b.id);
   };
@@ -3905,7 +4071,7 @@
     const at = all.indexOf(small);
     // What was set on the big piece since carries over: pitch, board, seat.
     const keep = {};
-    ['pitch', 'fascia', 'fasciaFinish', 'sourceLevelId', 'drawnOn', 'levelId', 'layer'].forEach(key => {
+    ['pitch', 'fascia', 'fasciaFinish', 'fasciaColor', 'sourceLevelId', 'drawnOn', 'levelId', 'layer'].forEach(key => {
       if (key in big) keep[key] = big[key];
     });
     const id = big.id;
@@ -3978,7 +4144,7 @@
   // assembly ride along too.
   const keepJogSmall = (small, was, cutWas) => {
     if (!small || !was) return;
-    ['sourceLevelId', 'drawnOn', 'layer', 'plateHeightFt', 'fasciaFinish'].forEach(key => {
+    ['sourceLevelId', 'drawnOn', 'layer', 'plateHeightFt', 'fasciaFinish', 'fasciaColor'].forEach(key => {
       if (key in was) small[key] = was[key]; else delete small[key];
     });
     const own = (Array.isArray(was.own) ? was.own : []).filter(k => [...ROOF_OWN_KEYS, 'fasciaFinish'].includes(k));
@@ -4264,6 +4430,36 @@
       raiseRow.dataset.roofRaiseHeel = 'lone';
       box.append(raiseRow, roofHeelHint(items));
     }
+    // FASCIA COLOUR (jb, 29 Nov 2026): "the fascia of the roofs should be
+    // solid based on what the user selects ... default color white and lets
+    // allow black and then a colorbar for now". WHITE is stored as nothing.
+    // A joined roof's pieces all take it; the 3D paints the board this one
+    // colour whatever its finish (EXT. FINISH has the same three).
+    {
+      const WTc = window.DraftWallTypes;
+      const targets = joined ? kin : items;
+      const nowHex = WTc.fasciaColourOf(items[0]);
+      const stock = WTc.FASCIA_COLOURS;
+      const allSame = targets.every(r => WTc.fasciaColourOf(r) === nowHex);
+      const current = !allSame ? null : (stock.find(([, hex]) => hex === nowHex)?.[0] || 'custom');
+      const setColour = hex => {
+        const word = hex === WTc.DEFAULT_FASCIA_COLOUR ? null : hex;
+        const refusal = editRoofs(targets, roof => { if (word) roof.fasciaColor = word; else delete roof.fasciaColor; return null; });
+        if (refusal) sayOnStrip(refusal);
+        again();
+      };
+      const row = propRow('FASCIA COLOUR', stock.map(([id]) => [id, id.toUpperCase()]), current,
+        id => setColour(stock.find(([sid]) => sid === id)[1]));
+      row.dataset.roofFasciaColour = '1';
+      const pick = document.createElement('input');
+      pick.type = 'color';
+      pick.title = 'FASCIA COLOUR: any colour';
+      pick.value = nowHex;
+      pick.setAttribute('aria-pressed', String(current === 'custom'));
+      pick.addEventListener('change', () => setColour(pick.value.toLowerCase()));
+      row.querySelector('.chip-row').append(pick);
+      box.append(row);
+    }
     // SITS ON (Movie, 27 Oct: "cut the roof how it is now and drop it down to
     // match the one beside it" -- "we shouldn't drop it automatically but
     // allow the user to drop it somehow, in the properties menu maybe").
@@ -4537,6 +4733,174 @@
       return at === item.offset ? null : { item, patch: { offset: at } };
     }).filter(Boolean);
   };
+  // ── THE BUILT-INS' OWN BOXES (jb, 29 Nov 2026) ───────────────────────
+  //
+  // "maybe you can make a nice one", "allow the user to add more shelves or
+  // remove them and place the heights", "or reduce/increase depth". A PANTRY
+  // or CLOSET SHELF lists its shelves top first, each with its HEIGHT (the
+  // top of the board off the floor) and its own DEPTH -- blank is the
+  // piece's DEPTH above -- and an x to take it out; + ADD SHELF puts one
+  // 1'-6" over the top one. THICKNESS is the board. A CLOSET SHELF's ROD
+  // goes ON or OFF, with its HEIGHT and how far OFF the WALL; a ROD has its
+  // HEIGHT; a SIDE PANEL its HEIGHT. One UNDO per change.
+  const SHELF_STEP_FT = 1.5;
+  const builtInPropsNode = (items, field) => {
+    const FG = window.DraftFixtureGeometry;
+    const box = document.createElement('div');
+    box.dataset.builtInProps = '';
+    const parts = f => FG.builtInParts(f);
+    const every = id => items.every(f => f.kind === id);
+    const shelfKinds = items.every(f => f.kind === 'pantryshelf' || f.kind === 'closetshelf');
+    const heightOk = feet => (feet > 0 ? null : 'A height needs to be above the floor.');
+    if (shelfKinds || every('sidepanel')) {
+      if (shelfKinds) {
+        box.append(field('THICKNESS', f => parts(f).thick, feet => {
+          if (!(feet > 0) || feet > 0.5) return 'A shelf board is thicker than zero and no more than 6".';
+          commitFixtureEdits(items.map(f => ({ item: f, patch: { thick: Math.abs(feet - 0.75 / 12) < 1e-9 ? null : feet } })));
+          return null;
+        }));
+      }
+      if (every('sidepanel')) {
+        box.append(field('HEIGHT', f => parts(f).panelH, feet => {
+          const no = heightOk(feet);
+          if (no) return no;
+          commitFixtureEdits(items.map(f => ({ item: f, patch: { height: feet } })));
+          return null;
+        }));
+      }
+    }
+    // THE SHELVES, one piece at a time: several pieces' shelves are not one
+    // list to edit.
+    if (shelfKinds && items.length === 1) {
+      const f = items[0];
+      const list = parts(f).shelves;
+      const write = shelves => commitFixtureEdits([{ item: f, patch: { shelves: shelves
+        .map(sh => (sh.own ? { h: sh.h, d: sh.d } : { h: sh.h })) } }]);
+      const head = document.createElement('div');
+      head.className = 'props-title';
+      head.dataset.builtInShelvesHead = '';
+      head.textContent = `SHELVES (${list.length})`;
+      box.append(head);
+      const table = document.createElement('div');
+      table.className = 'built-in-shelves';
+      table.dataset.builtInShelves = '';
+      const metric = metricSizes();
+      const shown = ft => (metric ? String(window.DraftFenLabels.mmTo(ft, 5))
+        : window.DraftFormatters.formatArchitecturalInches(ft * 12));
+      const parse = text => {
+        const parsed = (metric && parseMetricSize(text)) || window.DraftFormatters.parseArchitecturalLength(text);
+        return parsed && parsed.ok ? parsed.inches / 12 : null;
+      };
+      const input = (value, placeholder, aria, commit) => {
+        const el = document.createElement('input');
+        el.type = 'text';
+        el.className = 'prop-field';
+        el.value = value == null ? '' : shown(value);
+        if (placeholder) el.placeholder = placeholder;
+        el.setAttribute('aria-label', aria);
+        const was = el.value;
+        const apply = () => {
+          if (el.value === was) return;
+          const refusal = commit(el.value.trim());
+          if (refusal) { sayOnStrip(refusal); el.value = was; }
+        };
+        el.addEventListener('blur', apply);
+        el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } });
+        return el;
+      };
+      [...list].map((sh, i) => ({ sh, i })).reverse().forEach(({ sh, i }) => {
+        const row = document.createElement('div');
+        row.className = 'built-in-shelf-row';
+        row.dataset.builtInShelf = String(i);
+        const name = document.createElement('span');
+        name.className = 'props-title';
+        name.textContent = `SHELF ${i + 1}`;
+        const ht = input(sh.h, null, `SHELF ${i + 1} HEIGHT`, text => {
+          const feet = parse(text);
+          if (feet == null) return `${text} is not a height.`;
+          const no = heightOk(feet);
+          if (no) return no;
+          write(list.map((o, k) => (k === i ? { ...o, h: feet } : o)));
+          return null;
+        });
+        ht.dataset.builtInShelfHeight = String(i);
+        const dp = input(sh.own ? sh.d : null, shown(parts(f).depth), `SHELF ${i + 1} DEPTH`, text => {
+          if (!text) { write(list.map((o, k) => (k === i ? { ...o, own: false } : o))); return null; }
+          const feet = parse(text);
+          if (feet == null || !(feet > 0)) return `${text} is not a depth.`;
+          if (feet > parts(f).depth + 1e-6) return `${sizeText(feet)} is deeper than the piece (${sizeText(parts(f).depth)}): make DEPTH deeper first.`;
+          write(list.map((o, k) => (k === i ? { ...o, d: feet, own: Math.abs(feet - parts(f).depth) > 1e-6 } : o)));
+          return null;
+        });
+        dp.dataset.builtInShelfDepth = String(i);
+        const gone = document.createElement('button');
+        gone.type = 'button';
+        gone.className = 'sel-chip';
+        gone.dataset.builtInShelfRemove = String(i);
+        gone.textContent = '\u00d7';
+        gone.title = `Take SHELF ${i + 1} out`;
+        gone.disabled = list.length <= 1;
+        if (list.length <= 1) gone.title = 'The last shelf: delete the piece to take it away';
+        gone.addEventListener('click', () => {
+          if (list.length <= 1) return;
+          write(list.filter((_, k) => k !== i));
+        });
+        row.append(name, ht, dp, gone);
+        table.append(row);
+      });
+      const cap = document.createElement('div');
+      cap.className = 'built-in-shelf-row built-in-shelf-cap';
+      ['', 'HEIGHT', 'DEPTH', ''].forEach(word => {
+        const span = document.createElement('span');
+        span.textContent = word;
+        cap.append(span);
+      });
+      table.prepend(cap);
+      box.append(table);
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'sel-chip';
+      add.dataset.builtInShelfAdd = '';
+      add.textContent = '+ ADD SHELF';
+      add.title = 'A new shelf 1\'-6" over the top one';
+      add.addEventListener('click', () => {
+        const top = list.length ? list[list.length - 1].h : 1.5;
+        write([...list, { h: top + SHELF_STEP_FT, d: parts(f).depth, own: false }]);
+      });
+      const addRow = document.createElement('div');
+      addRow.className = 'chip-row';
+      addRow.append(add);
+      box.append(addRow);
+    } else if (shelfKinds) {
+      const note = document.createElement('div');
+      note.className = 'props-title';
+      note.textContent = 'SHELVES: pick one piece to edit its shelves';
+      box.append(note);
+    }
+    // THE ROD: a CLOSET SHELF's goes on or off; a ROD is all rod.
+    if (every('closetshelf')) {
+      box.append(propRow('ROD', [['on', 'ON'], ['off', 'OFF']],
+        agreedOn(items, f => (f.rodOn === false ? 'off' : 'on')), id => {
+          commitFixtureEdits(items.map(f => ({ item: f, patch: { rodOn: id === 'off' ? false : null } })));
+        }));
+    }
+    if (every('rod') || (every('closetshelf') && items.every(f => f.rodOn !== false))) {
+      box.append(field('ROD HEIGHT', f => parts(f).rod.h, feet => {
+        const no = heightOk(feet);
+        if (no) return no;
+        commitFixtureEdits(items.map(f => ({ item: f, patch: { rodH: feet } })));
+        return null;
+      }));
+    }
+    if (every('closetshelf') && items.every(f => f.rodOn !== false)) {
+      box.append(field('ROD OFF WALL', f => parts(f).rod.off, feet => {
+        if (!(feet > 0)) return 'The rod hangs out from the wall: more than zero.';
+        commitFixtureEdits(items.map(f => ({ item: f, patch: { rodOff: feet } })));
+        return null;
+      }));
+    }
+    return box;
+  };
   const fixturePropsNode = items => {
     const FG = window.DraftFixtureGeometry;
     const box = document.createElement('div');
@@ -4548,18 +4912,29 @@
     };
     const field = (label, read, commit) =>
       propField(label, agreedOn(items, read), commit, showSelectionProps, { inches: true });
-    box.append(field('WIDTH', f => Number(f.width) || 0, feet => {
+    // A BUILT-IN NAMES ITS SIZES FOR WHAT THEY ARE (jb, 29 Nov 2026): a
+    // SIDE PANEL's width along the wall is its THICKNESS, a ROD's width is
+    // its LENGTH and its depth how far OFF the WALL it hangs.
+    const allKind = id => items.every(f => f.kind === id);
+    const widthWord = allKind('sidepanel') ? 'THICKNESS' : allKind('rod') ? 'LENGTH' : 'WIDTH';
+    const depthWord = allKind('rod') ? 'OFF WALL' : 'DEPTH';
+    box.append(field(widthWord, f => Number(f.width) || 0, feet => {
       if (!(feet > 0)) return 'A fixture needs a width greater than zero.';
       if (items.some(f => feet > hostLen(f) - 0.02)) return `${sizeText(feet)} is longer than the wall it rides.`;
       commitFixtureEdits(items.flatMap(f => [{ item: f, patch: { width: feet } },
         ...(f.kind === 'island' ? islandPiecePatches(f, Number(f.offset) || 0, feet) : [])]));
       return null;
     }));
-    box.append(field('DEPTH', f => Number(f.depth) || 0, feet => {
+    box.append(field(depthWord, f => Number(f.depth) || 0, feet => {
       if (!(feet > 0)) return 'A fixture needs a depth greater than zero.';
-      commitFixtureEdits(items.map(f => ({ item: f, patch: { depth: feet } })));
+      // A shelf of its own depth deeper than the new DEPTH comes back to it:
+      // DEPTH is the deepest the piece reaches, its outline on the plan.
+      commitFixtureEdits(items.map(f => ({ item: f, patch: { depth: feet,
+        ...(Array.isArray(f.shelves) && f.shelves.some(sh => Number(sh.d) > feet)
+          ? { shelves: f.shelves.map(sh => (Number(sh.d) > feet ? { h: sh.h } : { ...sh })) } : {}) } })));
       return null;
     }));
+    if (FG?.isBuiltIn && items.every(f => FG.isBuiltIn(f))) box.append(builtInPropsNode(items, field));
     // A SINK IN THE CABINET OR NOT (jb, 27 Nov 2026: "allow the user to
     // either ADD a sink to a CABINET or REMOVE a sink from a SINK CABINET").
     // The two are one piece with the sink on or off: the kind changes in

@@ -1140,6 +1140,15 @@
     // does (paintPlanThumb), so it frames it too. Seats only: the main
     // view's fit is the drafter's default zoom. Empty on every other level.
     if (thumbTarget) basementGhostWalls().forEach(w => { if (w.start && w.end) pts.push(w.start, w.end); });
+    // AND ON THE CEILING PLAN, THE TOP FLOOR IT COVERS: the plan holds none
+    // of its own until a tray or vault is drawn, and fitted over nothing it
+    // opened at the world origin, off the side of the canvas.
+    const ceilingUnder = ghostLevelId == null ? ceilingGhostLevelId() : null;
+    if (ceilingUnder != null) {
+      ghostLevelId = ceilingUnder; ghostViewId = 'plan';
+      try { walls().forEach(w => { if (w.start && w.end) pts.push(w.start, w.end); }); }
+      finally { ghostLevelId = null; ghostViewId = null; }
+    }
     lines().forEach(l => { if (l.start && l.end) pts.push(l.start, l.end); });
     floors().forEach(f => (f.points || []).forEach(p => pts.push(p)));
     // ROOFS AND OUTLINES ONLY WHEN ASKED, and the scoping is the point.
@@ -2422,6 +2431,42 @@
     } finally {
       ghostLevelId = null;
     }
+  };
+  // THE CEILING PLAN SHOWS THE FLOOR IT COVERS (jb, 29 Nov 2026: a CEILING
+  // plan between the top floor and ROOF, "used to craft the ceiling"). The
+  // top storey -- the highest floor level with walls drawn on it -- faded
+  // as a half floor is, walls and stairs, not editable from here.
+  const ceilingGhostLevelId = () => {
+    const LV = window.DraftLayerViews;
+    if (!drawing || !LV || Number(activeLevelId()) !== LV.CEILING_LEVEL_ID) return null;
+    const built = new Set((drawing.walls || [])
+      .filter(w => w && (w.view || 'plan') === 'plan').map(w => Number(w.levelId)));
+    const top = LV.floorLevels(drawing.levels || []).filter(l => built.has(Number(l.id))).pop();
+    return top ? Number(top.id) : null;
+  };
+  const paintCeilingGhost = () => {
+    const under = ceilingGhostLevelId();
+    if (under == null) return;
+    // ITS FLOOR PLAN (WALLS): this level has no views of its own to borrow.
+    ghostLevelId = under; ghostViewId = 'plan';
+    try {
+      ctx.save();
+      ctx.globalAlpha = HALF_LEVEL_GHOST_ALPHA;
+      paintWalls();
+      paintStairs();
+      ctx.restore();
+    } finally {
+      ghostLevelId = null; ghostViewId = null;
+    }
+  };
+  // THE TRAYS AND VAULTS, dotted on the top floor plan and the ROOF plan,
+  // solid with their tags on the CEILING plan (jb, 29 Nov 2026;
+  // geometry-2d.js ceilingMarksFor, render-2d.js drawCeilingMarks2D).
+  const paintCeilingMarks = () => {
+    const G = window.DraftGeometry2D, R = window.DraftRender2D;
+    if (!drawing || !G?.ceilingMarksFor || !R?.drawCeilingMarks2D || showingBoneyard()) return;
+    const marks = G.ceilingMarksFor(drawing, activeLevelId(), activeViewId() || 'plan');
+    if (marks.length) R.drawCeilingMarks2D(ctx, toS, marks, {}, paintEnv());
   };
   // THE BASEMENT PLAN SHOWS THE FOUNDATION IT STANDS IN (Movie, 7 Oct): "on
   // the 'BASEMENT' plan ... can you show the FOUNDATION WALL (slightly

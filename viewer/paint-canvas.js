@@ -88,7 +88,7 @@
         M.triangulate(f.pts).forEach(([i, j, k]) => {
           const a = f.pts[i], b = f.pts[j], c = f.pts[k];
           (clear ? late : tris).push({
-            a, b, c, n, twoSided: !!f.twoSided, colour: f.colour, clear, tex, refl: clear ? f.refl || null : null,
+            a, b, c, n, twoSided: !!f.twoSided, noBack: !!f.noBack, colour: f.colour, clear, tex, refl: clear ? f.refl || null : null,
             edges: [real(i, j), real(j, k), real(k, i)],
             mid: { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3, z: (a.z + b.z + c.z) / 3 },
           });
@@ -142,7 +142,8 @@
         // The inside of a solid is only ever seen through a SECTION cut, and
         // there it is the solid's own body: drawn flat in the cut colour.
         const inside = facing < 0 && !whole.twoSided;
-        if (inside && !look.section) continue;
+        // A face with NO BACK (a ceiling) has no body behind it to cut.
+        if (inside && (!look.section || whole.noBack)) continue;
         // CLIPPED AT THE EYE (the WALKTHROUGH, jb 28 Nov 2026): standing in
         // a room, the wall beside you runs back past your shoulder. A
         // triangle partly behind the eye is cut at the near plane and the
@@ -161,7 +162,7 @@
         // Glass shows the sky it catches, so a window on the shady side
         // stays blue instead of going grey: it takes little of the shading.
         const k = t.clear ? 0.85 + 0.15 * lam : look.ambient + (1 - look.ambient) * lam;
-        const cut = inside ? hexRgb(look.cutColour || '#4a4744') : null;
+        const cut = inside ? hexRgb(look.cutColour || '#000000') : null;
         const r = cut ? cut[0] : Math.min(255, Math.round(t.colour[0] * k));
         const g = cut ? cut[1] : Math.min(255, Math.round(t.colour[1] * k));
         const b = cut ? cut[2] : Math.min(255, Math.round(t.colour[2] * k));
@@ -182,7 +183,10 @@
         if (tx) {
           const sOf = p => (p.x - tx.ox) * tx.ax.x + (p.z - tx.oz) * tx.ax.z;
           sA = sOf(t.a) * A.iz; sB = sOf(t.b) * B.iz; sC = sOf(t.c) * C.iz;
-          yA = t.a.y * A.iz; yB = t.b.y * B.iz; yC = t.c.y * C.iz;
+          // A level face (a soffit) runs its pattern across the plan by
+          // a second axis, `ay`, in place of feet up.
+          const yOf = tx.ay ? p => (p.x - tx.ox) * tx.ay.x + (p.z - tx.oz) * tx.ay.z : p => p.y;
+          yA = yOf(t.a) * A.iz; yB = yOf(t.b) * B.iz; yC = yOf(t.c) * C.iz;
           const mz = view.toCamera(t.mid).z;
           // Seen at a slant a pixel covers more of the wall.
           const toEye = { x: eye.x - m.x, y: eye.y - m.y, z: eye.z - m.z };

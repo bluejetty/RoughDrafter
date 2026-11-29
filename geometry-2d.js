@@ -4606,14 +4606,25 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
   // MORE WILL COME ("later on i'm sure i will need to add alot more
   // properties for doors"), and an entry is where a new one goes.
   const inches = list => Object.freeze(list.map(n => n / 12));
+  // The HALF GLASS doors come SLATE, frame and door (jb, 29 Nov 2026: "make
+  // them SLATE trim and door material"): their own SPECIAL look, put on the
+  // door when it is picked (drawing-format OPENING_COLOURS 'slate').
+  const SLATE_DOOR_LOOK = Object.freeze({ frameColor: '#4a5058', slabColor: '#4a5058' });
   const DOOR_CATALOG = Object.freeze([
     { id: 'ext-single', type: 'ext', style: 'single', label: 'EXT – TYP.', sizes: inches([32, 34, 36]), defaultFt: 36 / 12 },
+    // A HALF GLASS door (jb, 29 Nov 2026: "make the top panel glass bottom
+    // solid", "2 panels side by side with middle stile", "i should make this
+    // as a new door"): glass over a lock rail at the handle, two panels and
+    // a centre stile under it. A leaf of its own (`leaf`), on a plain door or
+    // a SIDELIGHT's; doorLeafPartsFt draws it for the elevations and 3D.
+    { id: 'ext-halfglass', type: 'ext', style: 'single', leaf: 'halfglass', look: SLATE_DOOR_LOOK, label: 'EXT – HALF GLASS', sizes: inches([32, 34, 36]), defaultFt: 36 / 12 },
     { id: 'ext-slide', type: 'ext', style: 'slide', label: 'EXT – SLIDER', sizes: inches([60, 72, 96]), defaultFt: 60 / 12 },
     { id: 'ext-french', type: 'ext', style: 'french', label: 'EXT – FRENCH', sizes: inches([48, 60, 72]), defaultFt: 60 / 12 },
     { id: 'ext-garden', type: 'ext', style: 'garden', label: 'EXT – GARDEN', sizes: inches([60, 72]), defaultFt: 60 / 12 },
     // A DOOR WITH ITS SIDELIGHTS (Movie, 24 Oct): a 36" leaf and a 14" light
     // by default, one side or both.
     { id: 'ext-sidelight', type: 'ext', style: 'sidelight', label: 'EXT – SIDELIGHT', sizes: inches([50, 64]), defaultFt: 50 / 12 },
+    { id: 'ext-sidelight-halfglass', type: 'ext', style: 'sidelight', leaf: 'halfglass', look: SLATE_DOOR_LOOK, label: 'EXT – SIDELIGHT HALF GLASS', sizes: inches([50, 64]), defaultFt: 50 / 12 },
     { id: 'int-single', type: 'int', style: 'single', label: 'INT – TYP.', sizes: inches([24, 28, 30, 32, 34, 36]), defaultFt: 30 / 12 },
     { id: 'int-pocket', type: 'int', style: 'pocket', label: 'INT – POCKET', sizes: inches([24, 28, 30, 32, 36]), defaultFt: 30 / 12 },
     { id: 'int-barn', type: 'int', style: 'barn', label: 'INT – BARN', sizes: inches([30, 36, 42]), defaultFt: 36 / 12 },
@@ -4630,9 +4641,97 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
     if (!opening || opening.type !== 'door') return null;
     if (opening.garage === true) return DOOR_CATALOG.find(e => e.type === 'garage');
     const style = opening.doorStyle || 'single';
-    return DOOR_CATALOG.find(e => e.style === style && e.type === opening.doorType)
-      || DOOR_CATALOG.find(e => e.style === style) || DOOR_CATALOG[0];
+    const leaf = doorLeafOf(opening);
+    const same = e => e.style === style && (e.leaf || 'panel') === leaf;
+    return DOOR_CATALOG.find(e => same(e) && e.type === opening.doorType)
+      || DOOR_CATALOG.find(same) || DOOR_CATALOG.find(e => e.style === style) || DOOR_CATALOG[0];
   };
+  // ── A DOOR LEAF'S DESIGN, AS DATA ──────────────────────────────────────
+  //
+  // jb, 29 Nov 2026: "i will add more doors with 'special' designs and might
+  // need to make something so users can make their own doors". So a leaf is
+  // described, not drawn: a 4" stile-and-rail frame round the edge, the
+  // RAILS across it (centred on the knob, or a fraction of the way up), and
+  // each ROW between two rails, bottom first, split by stiles into its
+  // panels, each 'panel' (solid) or 'glass'. A new design is a new entry
+  // here; the elevations and the 3D viewer both read it.
+  const DOOR_LEAF_DESIGNS = Object.freeze({
+    // The leaf every door has had: one panel in the frame.
+    panel: Object.freeze({ rails: [], rows: [['panel']] }),
+    // HALF GLASS (jb: "add a stile at the midpoint where the door handle
+    // is, and make the top panel glass bottom solid", "2 panels side by
+    // side with middle stile").
+    halfglass: Object.freeze({ rails: ['knob'], rows: [['panel', 'panel'], ['glass']] }),
+  });
+  // Which design a door wears: its own `doorLeaf` on a plain or SIDELIGHT
+  // door, else 'panel' -- every door drawn before this.
+  const DOOR_LEAVES = Object.freeze(Object.keys(DOOR_LEAF_DESIGNS));
+  const DOOR_LEAF_STYLES = Object.freeze(['single', 'sidelight']);
+  const doorLeafOf = opening => (opening && opening.garage !== true && opening.doorLeaf
+    && opening.doorLeaf !== 'panel' && DOOR_LEAF_DESIGNS[opening.doorLeaf]
+    && DOOR_LEAF_STYLES.includes(opening.doorStyle || 'single') ? opening.doorLeaf : 'panel');
+
+  // ── A DOOR LEAF'S PANELS, STILES AND KNOB ──────────────────────────────
+  //
+  // jb, 29 Nov 2026: "on 2d the front door has a panel and handle but 3D
+  // didn't notice those". One answer for both: the elevation draws these
+  // lines, the 3D viewer builds these pieces, so the two cannot disagree.
+  //
+  // In the leaf's own feet: x from the HINGE edge (0) to the LATCH edge
+  // (widthFt), y up from the leaf's foot (0) to its head (heightFt).
+  //   leaf     a DOOR_LEAF_DESIGNS key
+  //   framed   a plain 'panel' leaf wears its frame (a FRENCH, GARDEN or
+  //            SIDELIGHT leaf, as the elevations always drew them); a plain
+  //            slab has none. Any other design is always framed.
+  //   knobFt   the knob's height up the leaf (3'-0" off the floor, or half
+  //            way up a short leaf)
+  // Returns { members: [rect], panels: [rect + glass], knob: { x, y, r } },
+  // each rect { x0, x1, y0, y1 }: members the stiles and rails, panels what
+  // they frame.
+  const DOOR_STILE_FT = 4 / 12;
+  const DOOR_LOCK_RAIL_FT = 6 / 12;
+  const DOOR_KNOB_IN_FT = 2.5 / 12;     // knob centre in from the latch edge
+  const DOOR_KNOB_R_FT = 1.25 / 12;
+  const doorLeafPartsFt = (widthFt, heightFt, { leaf = 'panel', framed = false, knobFt = 3 } = {}) => {
+    const w = Math.max(0, Number(widthFt) || 0), h = Math.max(0, Number(heightFt) || 0);
+    const ky = Math.max(0, Math.min(knobFt, h / 2));
+    const knob = { x: Math.max(w / 2, w - DOOR_KNOB_IN_FT), y: ky, r: DOOR_KNOB_R_FT };
+    const design = DOOR_LEAF_DESIGNS[leaf] || DOOR_LEAF_DESIGNS.panel;
+    const s = Math.min(DOOR_STILE_FT, w / 5, h / 5);
+    if ((design === DOOR_LEAF_DESIGNS.panel && !framed) || !(s > 0)) return { members: [], panels: [], knob };
+    const rect = (x0, x1, y0, y1, extra) => ({ x0, x1, y0, y1, ...(extra || {}) });
+    const members = [
+      rect(0, s, 0, h), rect(w - s, w, 0, h),          // hinge and latch stiles
+      rect(s, w - s, h - s, h), rect(s, w - s, 0, s),  // top and bottom rails
+    ];
+    // The rails between the rows, each kept clear of its neighbours.
+    const rh = Math.min(DOOR_LOCK_RAIL_FT, h / 8);
+    let floorOf = s;
+    const bands = [];
+    design.rails.forEach((at, i) => {
+      const centre = at === 'knob' ? ky : h * (Number(at) || 0.5);
+      const left = design.rails.length - i;   // rails still to place above this one
+      const r0 = Math.max(floorOf + s, Math.min(centre - rh / 2, h - s - left * (rh + s)));
+      members.push(rect(s, w - s, r0, r0 + rh));
+      bands.push([floorOf, r0]);
+      floorOf = r0 + rh;
+    });
+    bands.push([floorOf, h - s]);
+    const panels = [];
+    design.rows.forEach((row, i) => {
+      const band = bands[i];
+      if (!band || !(band[1] - band[0] > 1e-6)) return;
+      const n = Math.max(1, row.length);
+      const each = (w - 2 * s - (n - 1) * s) / n;
+      row.forEach((kind, k) => {
+        const x0 = s + k * (each + s);
+        if (k > 0) members.push(rect(x0 - s, x0, band[0], band[1]));   // a stile between
+        panels.push(rect(x0, x0 + each, band[0], band[1], { glass: kind === 'glass' }));
+      });
+    });
+    return { members, panels, knob };
+  };
+
   // A GARDEN's leaf and window, from its total; the same fallback the reader
   // applies (half each) for a record that does not say or cannot be right.
   const gardenSplitFt = opening => {
@@ -4992,7 +5091,7 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
   //
   // `exclude`: where a roof on a storey of its own stands over the house
   // roof, the house roof stops at that storey's outline -- the outside face.
-  const ROOF_PLAN_SKIP_LEVELS = new Set([7, 8]);
+  const ROOF_PLAN_SKIP_LEVELS = new Set([6, 7, 8]); // CEILING, ROOF, SITE
   const roofBearing = ({ roofs = [], walls = [], outlines = [], levels = [] } = {}) => {
     const houseWalls = id => walls.filter(w => Number(w.levelId) === Number(id)
       && w.body !== 'garage' && !w.hoodOf && w.start && w.end);
@@ -5234,6 +5333,199 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
   };
   const isDeckFloor = (floor, walls) => deckFloors([floor], walls).length > 0;
 
+  // ── THE CEILING: TRAYS AND VAULTS (jb, 29 Nov 2026) ─────────────────────
+  //
+  // "FLAT, TRAYS, VAULTS". FLAT is the whole ceiling at the plate; a TRAY or
+  // a VAULT is a SHAPE drawn on the CEILING plan (level 6) carrying a
+  // `ceiling` record (drawing-format.js ceilingOf). Everything that draws a
+  // ceiling -- the 3D, the sections, the dotted outlines on the plans --
+  // reads it from here, as one OFFSET above the plate (feet, up positive):
+  //   TRAY, RAISE        the area +riseIn
+  //   TRAY, DROP EDGES   the band round the area -dropIn, the area itself
+  //                      stays at the plate
+  //   VAULT              rises from every edge at the vault's pitch, the
+  //                      roof's hip skeleton solved on the shape (a scissor
+  //                      truss at half the roof's pitch, or the roof's own)
+  const CEILING_PLAN_ID = 6;
+  // The pitch of the roof over a point, /12: the roof whose outline holds
+  // it, else the steepest roof drawn, else the 4/12 a new roof gets.
+  const ceilingRoofPitch = (p, roofs) => {
+    const list = (roofs || []).filter(r => r && Array.isArray(r.points) && r.points.length >= 3);
+    const over = list.find(r => ringInside(p, r.points.map(q => ({ x: q.x, z: q.z }))));
+    const pitch = Number(over?.pitch) || Math.max(0, ...list.map(r => Number(r.pitch) || 0));
+    return pitch > 0 ? pitch : 4;
+  };
+  const ringMiddle = ring => ({ x: ring.reduce((t, q) => t + q.x, 0) / ring.length,
+    z: ring.reduce((t, q) => t + q.z, 0) / ring.length });
+  // The trays and vaults of a drawing (its stored record or a page's live
+  // one), each { id, ring, spec, band?, pitch?, faces? } with the ring flat.
+  const ceilingShapes = (saved, roofs = saved?.roofs) => {
+    const F = (typeof window !== 'undefined' && window.DraftDrawingFormat) || null;
+    if (!F?.ceilingOf) return [];
+    return (Array.isArray(saved?.shapes) ? saved.shapes : []).map(shape => {
+      if (!shape || Number(shape.levelId) !== CEILING_PLAN_ID || !Array.isArray(shape.points) || shape.points.length < 3) return null;
+      const spec = F.ceilingOf(shape.ceiling);
+      if (!spec) return null;
+      const ring = flattenLoop(shape.points).map(q => ({ x: Number(q.x), z: Number(q.z) }))
+        .filter(q => Number.isFinite(q.x) && Number.isFinite(q.z));
+      if (ring.length < 3 || Math.abs(loopAreaSqFt(ring)) < 1e-6) return null;
+      const out = { id: String(shape.id ?? ''), ring, spec };
+      if (spec.kind === 'tray' && spec.edges === 'drop') out.band = offsetOutline(ring, spec.bandIn / 12);
+      if (spec.kind === 'vault') {
+        const roofPitch = ceilingRoofPitch(ringMiddle(ring), roofs);
+        out.roofPitch = roofPitch;
+        out.pitch = spec.slope === 'follow' ? roofPitch : roofPitch / 2;
+        const solid = { points: ring, pitch: out.pitch, edges: ring.map(() => ({ type: 'eave' })) };
+        try { out.faces = roofFaces(solid, roofSkeleton(solid)) || []; } catch (e) { out.faces = []; }
+      }
+      return out;
+    }).filter(Boolean);
+  };
+  // How far a vault has risen at p: the face holding it, else (a face the
+  // solve could not close) its pitch over the distance to the nearest edge.
+  const vaultRiseAt = (c, p) => {
+    const face = (c.faces || []).find(f => f.points && f.points.length >= 3 && ringInside(p, f.points));
+    if (face) return Math.max(0, roofFaceRise(face, p, c.pitch));
+    let d = Infinity;
+    c.ring.forEach((a, i) => { d = Math.min(d, pointToSegment(p, { start: a, end: c.ring[(i + 1) % c.ring.length], bulge: 0 }).d); });
+    return Number.isFinite(d) ? d * c.pitch / 12 : 0;
+  };
+  // THE CEILING'S OFFSET at a plan point, feet above the plate. A raised
+  // tray or a vault over the point wins (the highest); else a dropped band
+  // round a tray holds it down; else 0, FLAT.
+  const ceilingOffsetAt = (list, p) => {
+    let up = null, down = 0;
+    (list || []).forEach(c => {
+      const inRing = ringInside(p, c.ring);
+      if (c.spec.kind === 'vault') { if (inRing) up = Math.max(up ?? 0, vaultRiseAt(c, p)); return; }
+      if (c.spec.edges === 'raise') { if (inRing) up = Math.max(up ?? 0, c.spec.riseIn / 12); return; }
+      if (!inRing && c.band && ringInside(p, c.band)) down = Math.min(down, -c.spec.dropIn / 12);
+      if (inRing) up = Math.max(up ?? 0, 0);
+    });
+    return up != null ? up : down;
+  };
+  // THE CEILING ALONG A CUT from a to b, as [{ t, off }] with t 0..1 along
+  // the cut: straight between the breakpoints (every edge of a ring, a band
+  // and a vault's faces the cut crosses), and a step drawn as two points at
+  // one t. An empty list when no tray or vault is crossed.
+  const ceilingProfile = (list, a, b) => {
+    if (!list || !list.length) return [];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const ts = new Set([0, 1]);
+    const crossRing = ring => ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      const ex = q.x - p.x, ez = q.z - p.z;
+      const den = dx * ez - dz * ex;
+      if (Math.abs(den) < 1e-12) return;
+      const t = ((p.x - a.x) * ez - (p.z - a.z) * ex) / den;
+      const s = ((p.x - a.x) * dz - (p.z - a.z) * dx) / den;
+      if (t > 0 && t < 1 && s >= -1e-9 && s <= 1 + 1e-9) ts.add(t);
+    });
+    list.forEach(c => {
+      crossRing(c.ring);
+      if (c.band) crossRing(c.band);
+      (c.faces || []).forEach(f => f.points && crossRing(f.points));
+    });
+    const sorted = [...ts].sort((m, n) => m - n);
+    const at = t => ({ x: a.x + dx * t, z: a.z + dz * t });
+    const len = Math.hypot(dx, dz) || 1;
+    const eps = Math.min(1e-4, 0.001 / len);
+    const out = [];
+    let touched = false;
+    for (let k = 0; k + 1 < sorted.length; k += 1) {
+      const t0 = sorted[k], t1 = sorted[k + 1];
+      if (t1 - t0 < eps * 2) continue;
+      const o0 = ceilingOffsetAt(list, at(t0 + eps)), o1 = ceilingOffsetAt(list, at(t1 - eps));
+      if (Math.abs(o0) > 1e-9 || Math.abs(o1) > 1e-9) touched = true;
+      const last = out[out.length - 1];
+      if (!last || Math.abs(last.t - t0) > 1e-9 || Math.abs(last.off - o0) > 1e-9) out.push({ t: t0, off: o0 });
+      out.push({ t: t1, off: o1 });
+    }
+    return touched ? out : [];
+  };
+  // THE PIECES 3D BUILDS A CEILING FROM, each in plan with its offset:
+  //   holes   what comes out of the FLAT ceiling
+  //   flats   [{ outers, holes, off }] level patches
+  //   sides   [{ a, b, lo, hi, out: { x, z } }] plumb strips along an edge,
+  //           seen from the side `out` points to
+  //   slopes  [[{ x, z, off }...]] a vault's faces
+  const ceilingPieces = list => {
+    const holes = [], flats = [], sides = [], slopes = [];
+    const inward = (ring, sign) => {
+      const area = ring.reduce((t, p, i) => { const q = ring[(i + 1) % ring.length]; return t + p.x * q.z - q.x * p.z; }, 0);
+      return ring.map((p, i) => {
+        const q = ring[(i + 1) % ring.length];
+        const l = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+        // For a positive-area ring in (x, z), inside is to the left of a->b.
+        const k = (area > 0 ? 1 : -1) * sign;
+        return { a: p, b: q, out: { x: -(q.z - p.z) / l * k, z: (q.x - p.x) / l * k } };
+      });
+    };
+    (list || []).forEach(c => {
+      if (c.spec.kind === 'vault') {
+        holes.push(c.ring);
+        (c.faces || []).forEach(f => {
+          if (!f.points || f.points.length < 3) return;
+          slopes.push(f.points.map(p => ({ x: p.x, z: p.z, off: Math.max(0, roofFaceRise(f, p, c.pitch)) })));
+        });
+        return;
+      }
+      if (c.spec.edges === 'raise') {
+        const rise = c.spec.riseIn / 12;
+        holes.push(c.ring);
+        flats.push({ outers: [c.ring], holes: [], off: rise });
+        inward(c.ring, 1).forEach(e => sides.push({ ...e, lo: 0, hi: rise }));
+        return;
+      }
+      const drop = -c.spec.dropIn / 12;
+      holes.push(c.band);
+      flats.push({ outers: [c.band], holes: [c.ring], off: drop });
+      flats.push({ outers: [c.ring], holes: [], off: 0 });
+      inward(c.ring, 1).forEach(e => sides.push({ ...e, lo: drop, hi: 0 }));
+      inward(c.band, -1).forEach(e => sides.push({ ...e, lo: drop, hi: 0 }));
+    });
+    return { holes, flats, sides, slopes };
+  };
+  // THE TOP FLOOR the trays and vaults belong to (jb's ruling: top floor
+  // only, for now): the highest floor level, 1 to 5, with walls drawn on its
+  // FLOOR PLAN.
+  const ceilingFloorLevelId = saved => {
+    const built = (Array.isArray(saved?.walls) ? saved.walls : [])
+      .filter(w => w && (w.view || 'plan') === 'plan').map(w => Number(w.levelId))
+      .filter(id => id >= 1 && id <= 5);
+    return built.length ? Math.max(...built) : null;
+  };
+  // WHAT A PLAN WRITES FOR EACH: the outline, the band of a dropped tray,
+  // and the two lines of its tag -- dotted on the top floor plan and the
+  // ROOF plan (jb: "show the dotted lines for 'tray ceilings' or 'vaulted
+  // ceilings' on the roof plan and the 2nd floor plan"), solid on the
+  // CEILING plan, where the shape is the thing being drawn.
+  const ceilingInchText = inches => {
+    const n = Math.round(Number(inches) || 0);
+    return n >= 12 && n % 12 !== 0 ? `${Math.floor(n / 12)}'-${n % 12}"` : n >= 12 ? `${n / 12}'-0"` : `${n}"`;
+  };
+  const ceilingTagLines = c => {
+    const s = c.spec;
+    if (s.kind === 'vault') {
+      const p = Math.round((c.pitch || 0) * 4) / 4;
+      return ['VAULTED CEILING', s.slope === 'follow' ? `FOLLOWS ROOF ${p}/12` : `${p}/12 SCISSOR`];
+    }
+    return s.edges === 'drop'
+      ? ['TRAY CEILING', `${ceilingInchText(s.bandIn)} BAND DROPPED ${ceilingInchText(s.dropIn)}`]
+      : ['TRAY CEILING', `RAISED ${ceilingInchText(s.riseIn)}`];
+  };
+  const ceilingMarksFor = (saved, levelId, viewId = 'plan') => {
+    const id = Number(levelId);
+    const onCeiling = id === CEILING_PLAN_ID;
+    const onRoof = id === 7;
+    const onTop = id === ceilingFloorLevelId(saved) && (viewId == null || viewId === 'plan');
+    if (!onCeiling && !onRoof && !onTop) return [];
+    return ceilingShapes(saved).map(c => ({
+      id: c.id, ring: c.ring, band: c.band || null, kind: c.spec.kind,
+      dotted: !onCeiling, lines: ceilingTagLines(c), at: ringMiddle(c.ring),
+    }));
+  };
+
   window.DraftGeometry2D = {
     distance,
     worldPerPixel,
@@ -5331,6 +5623,11 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
     doorCatalogEntry,
     gardenSplitFt,
     sidelightPanelsFt,
+    DOOR_LEAF_DESIGNS,
+    DOOR_LEAVES,
+    DOOR_LEAF_STYLES,
+    doorLeafOf,
+    doorLeafPartsFt,
     SIDELIGHT_SIDES,
     SIDELIGHT_DEFAULT_FT,
     DEFAULT_OPENING_HEAD_FT,
@@ -5354,6 +5651,14 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
     cutDirVec,
     roofBearing,
     roofPlanWalls,
+    CEILING_PLAN_ID,
+    ceilingShapes,
+    ceilingOffsetAt,
+    ceilingProfile,
+    ceilingPieces,
+    ceilingFloorLevelId,
+    ceilingTagLines,
+    ceilingMarksFor,
   };
 })();
 }
