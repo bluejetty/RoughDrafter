@@ -84,6 +84,98 @@
     paint();
   };
 
+  // ── A HOLE IN A FLOOR OR A ROOF ──────────────────────────────────────────
+  //
+  // jb, 28 Nov 2026, keeping the old page's free-form holes: pick a floor or
+  // a roof, press E (FENESTRATION), and click the corners of any closed shape
+  // inside it -- close on the first corner, or ENTER. The hole is its own
+  // record in surfaceOpenings, filed to its host by id and on the host's
+  // layer (A-FL or A-ROOF: jb, 1 Oct, "we won't need roof opening" layers),
+  // and the host's own boundary is never touched. The painters already cut
+  // a hosted opening out of the fill (render-2d surfaceOpeningsFor), as
+  // they do a stair's well.
+  //
+  // THE FIRST CORNER MUST BE INSIDE THE HOST: a hole that starts off the
+  // floor is a press in the wrong place, and is said so rather than taken.
+  const holeHostLive = () => {
+    if (!holeHost) return null;
+    const list = holeHost.type === 'floor' ? drawing?.floors : drawing?.roofs;
+    return Array.isArray(list) && list.includes(holeHost.item) ? holeHost : null;
+  };
+  const holeHostName = () => (holeHost?.type === 'roof' ? 'roof' : 'floor');
+  const insideHoleHost = pt => {
+    const host = holeHostLive();
+    const pts = host?.item?.points;
+    if (!Array.isArray(pts) || pts.length < 3) return false;
+    const G = window.DraftGeometry2D;
+    const ring = G?.flattenLoop ? G.flattenLoop(pts) : pts;
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+      const a = ring[i], b = ring[j];
+      if ((a.z > pt.z) !== (b.z > pt.z) && pt.x < ((b.x - a.x) * (pt.z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+    }
+    return inside;
+  };
+  const holePress = at => {
+    if (!holeHostLive()) { holeHost = null; holeCorners = []; return false; }
+    const here = loopPoint(at, holeCorners);
+    if (loopRepress(holeCorners, here)) return true;
+    // THE PRESS ITSELF, not where the magnet pulled it: a press off the
+    // floor that the floor's own edge caught is still a press off the floor.
+    if (!holeCorners.length && !insideHoleHost(at)) {
+      sayOnStrip(`Click inside the selected ${holeHostName()} to start the opening.`);
+      return true;
+    }
+    if (holeCorners.length >= 3) {
+      const first = holeCorners[0];
+      if (Math.hypot(here.x - first.x, here.z - first.z) <= OUTLINE_CLOSE_FT) {
+        commitHole();
+        return true;
+      }
+    }
+    if (loopTailIs(holeCorners, here)) return true;
+    holeCorners.push(here);
+    paint();
+    return true;
+  };
+  const commitHole = () => {
+    const host = holeHostLive();
+    const loop = holeCorners.slice();
+    if (!host || loop.length < 3) return null;
+    if (window.DraftGeometry2D.selfIntersects(loop)) {
+      sayOnStrip('That opening crosses itself, so it encloses no area.');
+      return null;
+    }
+    if (!Array.isArray(drawing.surfaceOpenings)) drawing.surfaceOpenings = [];
+    const opening = {
+      id: newDrawingItemId('opening'),
+      hostType: host.type,
+      hostId: host.item.id,
+      points: loop.map(pt => ({ x: pt.x, z: pt.z })),
+      levelId: host.item.levelId,
+      layer: host.type === 'roof' ? 'A-ROOF' : 'A-FL',
+    };
+    drawing.surfaceOpenings.push(opening);
+    undoStack.push({ kind: 'add-item', list: drawing.surfaceOpenings, item: opening });
+    holeCorners = [];
+    markLoopClosed(loop[0]);
+    // THE TOOL STAYS UP on the same host, for the next hole in it.
+    sayOnStrip(`Opening cut in the ${holeHostName()}. Click inside it for another, or SELECT to finish.`);
+    markDirty();
+    paint();
+    return opening;
+  };
+  // A HOLE OF THE DRAFTER'S OWN, not a stair's well: those are cut and moved
+  // with their stair, and stay its business.
+  const handHole = hole => !!hole && hole.stairId == null && !(hole.stairIds || []).length
+    && Array.isArray(hole.points) && hole.points.length >= 3;
+  // THE HAND HOLES IN VIEW: those whose floor or roof is on screen.
+  const handHolesShown = () => {
+    const ids = { floor: new Set(floors().map(f => String(f.id))), roof: new Set(pickRoofs().map(r => String(r.id))) };
+    return (drawing?.surfaceOpenings || []).filter(hole => handHole(hole)
+      && ids[hole.hostType]?.has(String(hole.hostId)));
+  };
+
   // ── SHAPE ─────────────────────────────────────────────────────────────────
   // A closed outline of the drafter's own, corner by corner, closed on the
   // first corner -- the FLOOR gesture, saving a SHAPE. Movie, 1 Oct: a
@@ -329,6 +421,11 @@
   let doorHingeFlip = false;
   let doorSwingFlip = false;
   let gardenWindowFt = null;
+  // A SIDELIGHT door's sides and light, picked BEFORE it is placed (jb, 28
+  // Nov: "i think the DOOR SIDELIGHT only have one sidelight (not 2)" -- BOTH
+  // SIDES was only offered once the door was down and picked).
+  let sidelightSidesPick = 'latch';
+  let sidelightLightFt = null;
   let openingPanelUp = false;
   let wallPanelUp = false;
 
@@ -578,6 +675,8 @@
         doorType: dusting.doorType ?? null,
         doorStyle: dusting.doorStyle || 'single',
         ...(dusting.doorStyle === 'garden' ? { gardenWindowWidth: dusting.gardenWindowWidth ?? null } : {}),
+        ...(dusting.doorStyle === 'sidelight' ? { sidelightWidth: dusting.sidelightWidth ?? null,
+          sidelightSides: dusting.sidelightSides || 'latch' } : {}),
         hingeFlip: dusting.hingeFlip === true,
         swingFlip: dusting.swingFlip === true,
       };
@@ -588,6 +687,11 @@
       doorType: entry.type,
       doorStyle: entry.style,
       ...(entry.style === 'garden' ? { gardenWindowWidth: gardenWindowFt } : {}),
+      ...(entry.style === 'sidelight' ? (() => {
+        const p = window.DraftGeometry2D.sidelightPanelsFt({ width: openingSizes.door,
+          sidelightWidth: sidelightLightFt, sidelightSides: sidelightSidesPick });
+        return { sidelightWidth: p.lightFt, sidelightSides: p.sides };
+      })() : {}),
       hingeFlip: doorHingeFlip,
       swingFlip: doorSwingFlip,
     };
@@ -723,6 +827,11 @@
           openingSizes.door = next.defaultFt;
           openingHeads.door = next.defaultHeightFt || G.DEFAULT_OPENING_HEAD_FT;
         }
+        // Into a SIDELIGHT the leaf keeps its width and the light goes beside it.
+        if (next.style === 'sidelight' && entry.style !== 'sidelight' && next.type === entry.type) {
+          sidelightLightFt = G.SIDELIGHT_DEFAULT_FT;
+          openingSizes.door += (sidelightSidesPick === 'both' ? 2 : 1) * G.SIDELIGHT_DEFAULT_FT;
+        }
         fenestrationDoor = id;
         gardenWindowFt = null;
         showOpeningProps();
@@ -747,6 +856,33 @@
           if (!(feet > 0)) return 'The window needs a width greater than zero.';
           gardenWindowFt = feet;
           openingSizes.door = split.doorFt + feet;
+          return null;
+        }));
+      }
+      // SIDELIGHT: one side or BOTH, and the leaf and light widths, here
+      // before it is placed, the same three the placed door's PROPERTIES has.
+      // The leaf keeps its width as lights are added or taken away.
+      if (entry.style === 'sidelight') {
+        const p = G.sidelightPanelsFt({ width: openingSizes.door, sidelightWidth: sidelightLightFt,
+          sidelightSides: sidelightSidesPick });
+        const count = sides => (sides === 'both' ? 2 : 1);
+        box.append(propSelect('SIDELIGHT', [['latch', 'LATCH SIDE'], ['hinge', 'HINGE SIDE'], ['both', 'BOTH SIDES']],
+          p.sides, sides => {
+            sidelightSidesPick = sides;
+            sidelightLightFt = p.lightFt;
+            openingSizes.door = p.doorFt + count(sides) * p.lightFt;
+            showOpeningProps();
+          }));
+        box.append(openingField('DOOR WIDTH', p.doorFt, feet => {
+          if (!(feet >= 1)) return 'The door needs a width of a foot or more.';
+          sidelightLightFt = p.lightFt;
+          openingSizes.door = feet + count(p.sides) * p.lightFt;
+          return null;
+        }));
+        box.append(openingField('LIGHT WIDTH', p.lightFt, feet => {
+          if (!(feet > 0)) return 'The light needs a width greater than zero.';
+          sidelightLightFt = feet;
+          openingSizes.door = p.doorFt + count(p.sides) * feet;
           return null;
         }));
       }
@@ -926,6 +1062,25 @@
       return { item: fixture, before };
     });
   };
+  // ── A FIREPLACE AND AN OPENING DO NOT SHARE A STRETCH OF WALL ──────────
+  //
+  // jb, 28 Nov 2026, from the audit of the fireplace: one pressed on to the
+  // window wall right where a W 30 X 42 was went down, and the plan blanked
+  // the window out under it (the set-in fireplace knocks its wall out) while
+  // the elevation still showed it. "All three, one PR each" -- the fireplace
+  // is refused there with a note, whichever of the two comes second: the
+  // fireplace pressed or slid on to an opening, or a door or window pressed
+  // on to a fireplace. Both are kept by their middle (`offset`) and width
+  // along the same wall.
+  const overlapAlong = (a, b) => Math.abs((Number(a.offset) || 0) - (Number(b.offset) || 0))
+    < ((Number(a.width) || 0) + (Number(b.width) || 0)) / 2 - 1e-6;
+  const openingsUnderFireplace = fp => (fp && fp.kind === 'fireplace' && fp.wallId != null
+    ? (drawing.fenestrations || []).filter(o => o && String(o.wallId) === String(fp.wallId) && overlapAlong(o, fp))
+    : []);
+  const fireplacesOverOpening = (wallId, offset, width) => (drawing.fixtures || []).filter(f => f
+    && f.kind === 'fireplace' && f.wallId != null && String(f.wallId) === String(wallId) && overlapAlong(f, { offset, width }));
+  const openingWords = o => `${o.type === 'door' ? 'door' : 'window'}`
+    + ` (${window.DraftFormatters.formatArchitecturalInches((Number(o.width) || 0) * 12)} wide)`;
   const addFixture = (kind, wall, props) => {
     const record = {
       id: newDrawingItemId('fixture'),
@@ -1615,6 +1770,17 @@
     const withLinks = step => (md.links?.length
       ? { kind: 'batch', steps: [step, { kind: 'move', before: md.links.map(({ vtx, x, z, offX, offZ }) => ({ vtx, x, z, offX, offZ })) }] }
       : step);
+    // SLID ON TO A DOOR OR WINDOW, A FIREPLACE GOES BACK where it was.
+    const covered = md.moved && !md.free ? openingsUnderFireplace(md.fixture) : [];
+    if (covered.length) {
+      md.edits.forEach(({ item, before }) => {
+        Object.keys(item).forEach(k => { if (!(k in before)) delete item[k]; });
+        Object.assign(item, before);
+      });
+      (md.links || []).forEach(({ vtx, x, z }) => { if (vtx) { vtx.x = x; vtx.z = z; } });
+      sayOnStrip(`${fixtureLabel(md.fixture)} would cover the ${openingWords(covered[0])} -- put back where it was.`);
+      return;
+    }
     if (md.moved && !md.free) { gapIn(); carryFixtureLinks(md); }
     if (md.moved && md.free) {
       const onto = freeFixtureLand(md);
@@ -1778,6 +1944,11 @@
       kind: kind.id, wallId: placement.wall.id, side: placement.side,
       offset: clamped.offset, width: kind.widthFt,
     }), kind);
+    const covered = openingsUnderFireplace({ kind: kind.id, wallId: placement.wall.id, offset, width: kind.widthFt });
+    if (covered.length) {
+      sayOnStrip(`The ${kind.label} would cover the ${openingWords(covered[0])} on that wall -- press it clear of the opening.`);
+      return null;
+    }
     const placed = addFixture(kind, placement.wall, {
       offset, width: kind.widthFt, side: placement.side,
     });
@@ -1938,6 +2109,10 @@
     if (!clamped) {
       brushWarn(`TOO BIG — that wall is too short to carry a ${window.DraftFormatters
         .formatArchitecturalInches(width * 12)} opening.`, { wall });
+      return null;
+    }
+    if (fireplacesOverOpening(wall.id, clamped.offset, width).length) {
+      brushWarn(`A FIREPLACE is set into that stretch of wall -- put the ${type} clear of it.`, { wall });
       return null;
     }
     const record = {

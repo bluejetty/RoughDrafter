@@ -1015,12 +1015,12 @@ if (!window.DraftCutView) {
       ? ((split.mainJoistDepthIn ?? main.joistDepthIn) + (split.mainSheathingIn ?? main.sheathingIn)) / 12
       : pkgFt(3);
     const place = {};
-    place[3] = { floorTop: 0, floorBottom: -mainPkgFt, wallTop: split.mainWallHeightFt };
+    place[3] = { floorTop: 0, floorBottom: -mainPkgFt, wallTop: storeyWallFt(env, 3, split.mainWallHeightFt, [window.DraftLevelAssembly.DEFAULT_WALL_TOP_FT]) };
     const entrySill = -mainPkgFt - split.woodFillHeightFt;
     place[2] = { floorBottom: entrySill, floorTop: entrySill + pkgFt(2), wallTop: -mainPkgFt };
     if (split.upper && ids.includes(4)) {
       const deck = place[2].floorTop + split.upperDeckAboveEntryFt;
-      place[4] = { floorTop: deck, floorBottom: deck - pkgFt(4), wallTop: deck + split.upperWallHeightFt };
+      place[4] = { floorTop: deck, floorBottom: deck - pkgFt(4), wallTop: deck + storeyWallFt(env, 4, split.upperWallHeightFt, [window.DraftLevelAssembly.DEFAULT_WALL_TOP_FT]) };
     }
     // Everything else stacks on the last FULL storey below it in the list.
     let under = place[3];
@@ -1030,7 +1030,7 @@ if (!window.DraftCutView) {
       let at = place[id];
       if (!at) {
         const floorTop = under.wallTop + pkgFt(id);
-        at = { floorTop, floorBottom: floorTop - pkgFt(id), wallTop: floorTop + assembly.wallHeightFt };
+        at = { floorTop, floorBottom: floorTop - pkgFt(id), wallTop: floorTop + storeyWallFt(env, id, assembly.wallHeightFt) };
       }
       if (id !== 2 && id !== 4) under = at;
       return {
@@ -1046,6 +1046,24 @@ if (!window.DraftCutView) {
     });
   }
 
+  // ── A STOREY'S HEIGHT IS ITS WALLS' (jb, 28 Nov 2026) ──────────────────
+  //
+  // PROJECT's wall height is the fallback, not the answer: the storey stands
+  // as tall as most of the wall length drawn on it (level-assembly.js
+  // storeyWallHeightFt says which walls count, and why 8'-0" reads as
+  // PROJECT). Walls on a garage's outline are the garage's, at its own
+  // plate, and are left out here the way garageOfWall leaves them out of
+  // every other house question -- an untagged old garage must not outvote
+  // the house.
+  function storeyWallFt(env, levelId, projectFt, alsoProject) {
+    const LA = window.DraftLevelAssembly;
+    if (!LA || !LA.storeyWallHeightFt || typeof env.walls !== 'function') return projectFt;
+    const cache = {};
+    const walls = (env.walls() || []).filter(wall => Number(wall.levelId) === Number(levelId)
+      && !(typeof env.garageOutlines === 'function' && garageOfWall(wall, env, cache)));
+    return LA.storeyWallHeightFt(walls, levelId, projectFt, alsoProject);
+  }
+
   function sectionLevelStack(env) {
     const floors = env.floorLevels();
     if (!floors.length) return null;
@@ -1055,7 +1073,7 @@ if (!window.DraftCutView) {
       env.sectionRow ? env.sectionRow(envBuildType(env)) : null) : null;
     const stack = splitStack || floors.map((level, index) => {
       if (index > 0) {
-        floorTop += env.levelAssembly(floors[index - 1].id).wallHeightFt
+        floorTop += storeyWallFt(env, floors[index - 1].id, env.levelAssembly(floors[index - 1].id).wallHeightFt)
           + env.levelFloorFt(level.id);
       }
       const assembly = env.levelAssembly(level.id);
@@ -1063,7 +1081,7 @@ if (!window.DraftCutView) {
         id: level.id, name: level.name,
         floorTop,
         floorBottom: floorTop - env.levelFloorFt(level.id),
-        wallTop: floorTop + assembly.wallHeightFt,
+        wallTop: floorTop + storeyWallFt(env, level.id, assembly.wallHeightFt),
         joistDepthIn: assembly.joistDepthIn,
         joistType: assembly.joistType,
         sheathingIn: assembly.sheathingIn,
@@ -6367,9 +6385,14 @@ if (!window.DraftCutView) {
     // soffit -- the lift where the eave is level, and where it comes down on
     // a plain neighbour's plane toward a corner, that lower height (the roof
     // read at the eave line straight out from the wall).
-    const heelTopAt = (pt, plateTop, wallDir, wall) => {
+    const heelTopAt = (pt, plateTop, wallDirIn, wall) => {
       let top = plateTop;
-      if (!facesByRoof || !wallDir) return top;
+      if (!facesByRoof || !wallDirIn) return top;
+      // A WALL SEEN END ON is painted as a cap across its thickness, so the
+      // cap's direction is square to the wall's. The wall runs along the
+      // eave, not the cap (jb, 28 Nov 2026: the 2 ft stucco columns either
+      // side of a front gable stopped short of a raised soffit).
+      const wallDir = wall && wall.endCapOf != null ? { x: -wallDirIn.z, z: wallDirIn.x } : wallDirIn;
       facesByRoof.forEach((roofFaces, roof) => {
         const pts = roof.points || [];
         const raise = Math.max(0, roofHeelShiftFt(roof));

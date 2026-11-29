@@ -375,6 +375,7 @@
     if (filterAllows('outline')) [...outlines(), ...siteParts(levelId).bodies].forEach(item => out.push({ type: 'outline', item, parts: ring(item) }));
     if (filterAllows('shape')) shapes().forEach(item => out.push({ type: 'shape', item, parts: ring(item) }));
     if (filterAllows('roof')) pickRoofs(levelId).forEach(item => out.push({ type: 'roof', item, parts: ring(item) }));
+    if (filterAllows('hole') && Number(levelId) === Number(activeLevelId())) handHolesShown().forEach(item => out.push({ type: 'hole', item, parts: ring(item) }));
     if (filterAllows('beam')) beams().forEach(item => out.push({ type: 'beam', item, parts: seg(item), open: true }));
     if (filterAllows('column')) columns().filter(c => c.point)
       .forEach(item => out.push({ type: 'column', item, parts: [[item.point]], open: true }));
@@ -1515,6 +1516,14 @@
       const stair = stairAt(worldPt);
       if ((stair) && take({ type: 'stair', item: stair })) return out;
     }
+    // A HOLE BEATS THE FLOOR OR ROOF IT IS CUT IN (the old page's rule: "a
+    // click inside an opening selects it; Delete removes just the hole"),
+    // or the hole could never be picked at all.
+    if (filterAllows('hole')) {
+      const inside = handHolesShown().slice().reverse()
+        .filter(hole => pointInRing(loopRing(hole.points), worldPt));
+      if (takeAll('hole', inside)) return out;
+    }
     // A SHAPE BEATS THE FLOOR UNDER IT: a suite outlined inside a floor would
     // otherwise be unreachable, every click inside it taking the floor.
     if (filterAllows('shape')) {
@@ -1625,7 +1634,7 @@
     const onScreen = { wall: walls(), line: lines(), floor: floors(), outline: outlines(),
       fixture: fixtures(), stair: stairs(), roof: pickRoofs(), roomtag: roomTags(), shape: shapes(),
       dimension: shownDimensions(), note: notes(), beam: beams(), column: columns(),
-      hologram: holograms(), underlay: traceOn ? underlays() : [] };
+      hologram: holograms(), underlay: traceOn ? underlays() : [], hole: handHolesShown() };
     // THE OPENINGS AND THEIR SHAPES IN ONE PASS. openingsOn resolves geometry
     // per opening, which is not free, and the highlight needs both the list
     // (to answer "is it still on screen") and the quad (to draw it). Calling
@@ -1661,7 +1670,7 @@
       // A PICKED SHAPE OR FLOOR SHOWS ITS CORNER HANDLES (Movie, 25 Oct): a
       // hollow square on each corner to drag, a ring on each edge's midpoint
       // to grow a corner -- the room shape's, without the wall-node fill.
-      if ((type === 'shape' || type === 'floor') && selection.length === 1 && roomShapeOf(item)) {
+      if ((type === 'shape' || type === 'floor' || type === 'hole') && selection.length === 1 && roomShapeOf(item)) {
         const screen = item.points.map(toS);
         const G = window.DraftGeometry2D;
         const pts = item.points;
@@ -1857,7 +1866,11 @@
       // THE PICKED EDGE, in the handle colour over the halo, so the panel's
       // EDGE 3 OF 12 is the line the drafter is looking at.
       if (type === 'roof' && selection.length === 1 && roofEdgeIdx != null && pts[roofEdgeIdx]) {
-        const a = toS(pts[roofEdgeIdx]), b = toS(pts[(roofEdgeIdx + 1) % pts.length]);
+        // A GABLE WALL picked by its own line lights that line, set back
+        // from the edge, rather than the edge.
+        const wallLine = roofWallPicked ? roofWallLine(item, roofEdgeIdx) : null;
+        const a = toS(wallLine ? wallLine.a : pts[roofEdgeIdx]);
+        const b = toS(wallLine ? wallLine.b : pts[(roofEdgeIdx + 1) % pts.length]);
         ctx.save();
         ctx.strokeStyle = selectHandle();
         ctx.lineWidth = 4;

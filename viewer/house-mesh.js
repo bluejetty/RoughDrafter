@@ -45,6 +45,9 @@
     overhead: [232, 232, 226],
     deck: [176, 150, 116],
     ground: [139, 156, 104],
+    // The dirt under the grass (jb, 29 Nov 2026: "about 3 feet of brown dirt
+    // under the grass layer"), its sides wearing the soil hatch.
+    dirt: [176, 132, 90],
     stringer: [196, 170, 128],
     riser: [200, 166, 120],
     underWood: [204, 180, 140],
@@ -275,6 +278,57 @@
     out.push(face);
   }
 
+  // ── A DOOR THAT OPENS IN THE WALKTHROUGH ──────────────────────────────
+  //
+  // jb, 29 Nov 2026: "can we make the doors open to 90 degrees when the
+  // user walks near it". Each leaf face carries `swing`: where the door is
+  // (`door`, shared by its leaves) and how this leaf moves, in world feet,
+  // so walk-doors.js can stand it open without knowing walls:
+  //   swing      turns about the hinge (hx, hz) from u (toward the latch)
+  //              round to n (the side the plan swings it to)
+  //   pocket     slides `len` back past the hinge jamb, into the wall
+  //   barn       the same, out on the swing face
+  //   slideOver  slides `len` toward the latch, just off the other panel
+  //   lift       a garage door tips up about its head, into the garage
+  // Nothing here moves a face: closed is how the house is built.
+  function doorOpener(h, frame, mid, lo, hi) {
+    const o = h.opens;
+    if (!o || (h.type !== 'door' && h.type !== 'overhead')) return null;
+    const U = frame.u, N = frame.n;
+    const a = frame.at(h.t0, mid, h.y0), b = frame.at(h.t1, mid, h.y0);
+    const door = { ax: a.x, az: a.z, bx: b.x, bz: b.z, y0: h.y0, y1: h.y1 };
+    const flipH = o.hingeFlip === true;
+    return {
+      opens: o,
+      // `t0`..`t1` the leaf along the wall; `hingeAtEnd` hangs it on its
+      // far edge (a FRENCH door's second leaf), else on the hinge jamb's side.
+      leaf(face, t0, t1, mode, hingeAtEnd) {
+        if (!face) return;
+        const len = t1 - t0;
+        if (mode === 'lift') {
+          const s = o.inSign || 1;
+          const top = Math.max(...face.pts.map(p => p.y));   // under the frame's head
+          const hp = frame.at(t0, mid, top);
+          face.swing = { door, mode, hx: hp.x, hz: hp.z, hy: top, nx: N.x * s, nz: N.z * s };
+          return;
+        }
+        // Along the wall from the hinge toward the latch.
+        const towardLatch = hingeAtEnd === undefined ? !flipH : !hingeAtEnd;
+        const ux = towardLatch ? U.x : -U.x, uz = towardLatch ? U.z : -U.z;
+        const sw = o.swingSign || 1;
+        const nx = N.x * sw, nz = N.z * sw;
+        const hingeT = towardLatch ? t0 : t1;
+        const hp = frame.at(hingeT, mid, h.y0);
+        const sv = { door, mode, hx: hp.x, hz: hp.z, ux, uz, nx, nz, len };
+        // A barn door rides out on the face it swings to; a slider passes
+        // 2" off its fixed panel.
+        if (mode === 'barn') sv.off = ((hi - lo) / 2) + 1.5 / 12;
+        if (mode === 'slideOver') sv.off = 2 / 12;
+        face.swing = sv;
+      },
+    };
+  }
+
   // The wall body between `bottom` and `top`, less its openings. `holes` are
   // { t0, t1, y0, y1, type } in the frame's own measure (feet along the line,
   // feet up). The wall is cut into upright columns at every jamb: a plain
@@ -401,6 +455,7 @@
       // A finish skin (finishSkin) has the hole and its reveals, not a
       // second pane: the wall behind it already glazed the opening.
       if (frame.noFill) return;
+      const door = doorOpener(h, frame, mid, lo, hi);
       // THE FRAME (jb, 28 Nov 2026): a ring of its own width and colour
       // round the glass or the leaf, 3" deep at the middle of the wall (no
       // sill piece under a door), and a 2" MULLION between the panes of a
@@ -432,8 +487,53 @@
           }
         }
       }
-      const pane = [at(g0, mid, gy0), at(g1, mid, gy0), at(g1, mid, gy1), at(g0, mid, gy1)];
-      out.push({ pts: pane, kind: fill[0], colour: fill[1], twoSided: true });
+      // A door with lights beside it: a 2" bar at each join, and each
+      // panel filled with its own -- glass in a light, the slab in the leaf.
+      if (h.type === 'door' && Array.isArray(h.panels) && h.panels.length > 1) {
+        const mw = Math.min(2 / 12, (g1 - g0) / h.panels.length / 3);
+        const bc = L ? (rgbOf(L.mullionColour) || rgbOf(L.frameColour) || COLOURS.fascia) : COLOURS.fascia;
+        const half = Math.min(1.5 / 12, Math.max(0.5 / 12, (hi - lo) / 2 - 0.25 / 12));
+        const sorted = h.panels.slice().sort((p, q) => p.t0 - q.t0);
+        sorted.forEach((p, k) => {
+          let a = Math.max(g0, p.t0), b = Math.min(g1, p.t1);
+          if (k > 0) a += mw / 2;
+          if (k < sorted.length - 1) {
+            b -= mw / 2;
+            const c = p.t1;
+            if (mw > 1e-4) wallBox(at, frame.u, frame.n, [c - mw / 2, c + mw / 2, c - mw / 2, c + mw / 2],
+              mid - half, mid + half, gy0, gy1, 'mullion', bc, out);
+          }
+          if (b - a <= 1e-4) return;
+          const pts = [at(a, mid, gy0), at(b, mid, gy0), at(b, mid, gy1), at(a, mid, gy1)];
+          const face = { pts, kind: p.glass ? 'glass' : fill[0], colour: p.glass ? COLOURS.glass : fill[1], twoSided: true };
+          // The leaf swings (walk-doors.js); its lights stay put.
+          if (!p.glass && door) door.leaf(face, a, b, 'swing');
+          out.push(face);
+        });
+        return;
+      }
+      const leafFace = (a, b) => {
+        const face = { pts: [at(a, mid, gy0), at(b, mid, gy0), at(b, mid, gy1), at(a, mid, gy1)], kind: fill[0], colour: fill[1], twoSided: true };
+        out.push(face);
+        return face;
+      };
+      if (!door) { leafFace(g0, g1); return; }
+      const st = door.opens.style;
+      if (st === 'french') {
+        const c = (g0 + g1) / 2;
+        door.leaf(leafFace(g0, c), g0, c, 'swing', false);
+        door.leaf(leafFace(c, g1), c, g1, 'swing', true);
+      } else if (st === 'slide' || st === 'bypass') {
+        // Two panels; the one at the hinge jamb slides over the other.
+        const c = (g0 + g1) / 2;
+        const hingeHalf = door.opens.hingeFlip ? [c, g1] : [g0, c];
+        const fixed = door.opens.hingeFlip ? [g0, c] : [c, g1];
+        door.leaf(leafFace(hingeHalf[0], hingeHalf[1]), hingeHalf[0], hingeHalf[1], 'slideOver');
+        leafFace(fixed[0], fixed[1]);
+      } else {
+        const mode = st === 'pocket' ? 'pocket' : st === 'barn' ? 'barn' : st === 'overhead' ? 'lift' : 'swing';
+        door.leaf(leafFace(g0, g1), g0, g1, mode);
+      }
     });
   }
 
@@ -549,6 +649,44 @@
       if (!fenByWall.has(key)) fenByWall.set(key, []);
       fenByWall.get(key).push(f);
     });
+    // A SIDELIGHT or GARDEN door's panels along the wall (jb, 28 Nov 2026:
+    // the sidelights read as one wood slab in 3D): the leaf a slab, each
+    // light glass. Measured from the hinge jamb -- the wall's start unless
+    // FLIP HINGE -- as the plan and the elevations hang it.
+    const doorPanels = (f, t0, t1) => {
+      if (f.type !== 'door' || f.garage) return null;
+      let list = null;
+      if (f.doorStyle === 'sidelight' && G.sidelightPanelsFt) {
+        list = G.sidelightPanelsFt(f).panels.map(p => ({ s0: p.s0, s1: p.s1, glass: p.kind === 'light' }));
+      } else if (f.doorStyle === 'garden' && G.gardenSplitFt) {
+        const sp = G.gardenSplitFt(f);
+        list = [{ s0: 0, s1: sp.doorFt, glass: false }, { s0: sp.doorFt, s1: sp.doorFt + sp.windowFt, glass: true }];
+      }
+      if (!list) return null;
+      const flip = f.hingeFlip === true;
+      return list.map(p => {
+        const a = flip ? t1 - p.s1 : t0 + p.s0, b = flip ? t1 - p.s0 : t0 + p.s1;
+        return { t0: a, t1: b, glass: p.glass };
+      });
+    };
+    // HOW A DOOR OPENS in the walkthrough (walk-doors.js): its style, the
+    // hinge jamb and the side it swings to as the plan hangs it (FLIP HINGE,
+    // FLIP SWING), and for a garage door the side the garage is on.
+    const opensOf = (wall, f, garage) => {
+      if (f.type !== 'door') return null;
+      if (f.garage) {
+        let inSign = 1;
+        try {
+          const a = wall.start, b = wall.end, L = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+          const nx = -(b.z - a.z) / L, nz = (b.x - a.x) / L;
+          const at = CV.doorPoint(wall, f);
+          const loop = garage && garage.points;
+          if (at && loop && G.pointInLoop) inSign = G.pointInLoop({ x: at.x + nx * 2, z: at.z + nz * 2 }, loop) ? 1 : -1;
+        } catch (e) { inSign = 1; }
+        return { style: 'overhead', inSign };
+      }
+      return { style: f.doorStyle || 'single', hingeFlip: f.hingeFlip === true, swingSign: f.swingFlip === true ? -1 : 1 };
+    };
     const holesFor = (wall, floor, top, garage) => (fenByWall.get(String(wall.id)) || []).map(f => {
       const width = num(f.width);
       if (!(width > 0)) return null;
@@ -570,7 +708,9 @@
         type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
         // Its frame, mullions and colours (drawing-format resolveOpeningLook).
         look: format.resolveOpeningLook ? format.resolveOpeningLook(mainLook, f) : null,
-        panes: (G.CASEMENT_PANES && G.CASEMENT_PANES[f.casement]) || 1 };
+        panes: (G.CASEMENT_PANES && G.CASEMENT_PANES[f.casement]) || 1,
+        panels: doorPanels(f, c - width / 2, c + width / 2),
+        opens: opensOf(wall, f, garage) };
     }).filter(Boolean);
     // A garage's lowest storey, where its walls bear on the garage's own
     // foundation (cut-view.js bearsOnGarage).
@@ -634,6 +774,7 @@
       let outLo = !inLo, outHi = !inHi;
       if (outLo === outHi) { outLo = given || outLo; outHi = given || outHi; }
       const lines = { sill: bottom, plate, head: top };
+      wall = carriedWall(wall, lines);
       // THE HEEL BAND (jb, 28 Nov 2026): a wall climbed to a raised soffit
       // wears its `heelFinish` from the plate up, when it has one.
       const heelId = heelFinishOf(wall);
@@ -648,7 +789,7 @@
         if (r) cuts.push(r.lo, r.hi);
       });
       return { lo: outLo ? outside : () => COLOURS.drywall, hi: outHi ? outside : () => COLOURS.drywall, cuts,
-        outLo, outHi, lines };
+        outLo, outHi, lines, carried: wall };
     };
 
     // ── THE FINISH STANDS OUT OFF THE WALL (jb, 27 Nov 2026) ──────────────
@@ -669,14 +810,57 @@
     // At an inside corner it stops at the face; the neighbour's skin closes
     // it.
     const SKIN_MIN_FT = 1 / 96;   // an eighth of an inch: below it, no skin
+    // A BAND THAT REACHES THE PLATE CARRIES ON UP a wall climbed to a raised
+    // soffit, as the elevations carry it (cut-view carriedBands; jb: "i like
+    // how the siding moves up automatically").
+    function carriedWall(wall, lines) {
+      const bands = Array.isArray(wall.finishBands) ? wall.finishBands : [];
+      if (!bands.length || !(lines.head > lines.plate + 0.01) || !WT.bandRange) return wall;
+      return { ...wall, finishBands: bands.map(band => {
+        if (!band || band.toTop) return band;
+        const r = WT.bandRange(band, lines);
+        return r && r.lo < lines.plate - 0.5 && r.hi >= lines.plate - 0.5 ? { ...band, toTop: true } : band;
+      }) };
+    }
     function heelFinishOf(wall) {
       const id = wall && typeof wall.heelFinish === 'string' ? wall.heelFinish : null;
       return id && WT && WT.finishById && WT.finishById(id).id === id ? id : null;
     }
-    function finishSkin(wall, frame, bottom, top, paint, holes) {
+    // ── SPECIAL SHAPES ON THE WALL (jb, 28 Nov 2026) ─────────────────────
+    //
+    // The audit: a ledgestone base and a brick patch drawn as SPECIAL shapes
+    // in EXT. FINISH showed on every elevation and not at all in 3D -- jb:
+    // "all three, one PR each". A shape is the wall's own (`finishSpecials`,
+    // each point `s` feet along the wall from its start and `h` feet above
+    // its floor, as the elevations paint it). Here it becomes the finish of
+    // the skin cells it covers: the grid is cut at its corners, and along a
+    // sloped edge every quarter foot so a raked shape steps finely. Its
+    // COLOUR and pattern only: a shape's own thickness is still the later
+    // job, so it stands at the thickness of what it covers.
+    const SPECIAL_STEP_FT = 0.25;
+    function specialsOf(wall, floor) {
+      if (wall.gableOf || !Array.isArray(wall.finishSpecials) || !Number.isFinite(floor)) return [];
+      return wall.finishSpecials.map(sp => {
+        const pts = (Array.isArray(sp && sp.pts) ? sp.pts : [])
+          .map(q => ({ t: Number(q && q.s), y: floor + Number(q && q.h) }))
+          .filter(q => Number.isFinite(q.t) && Number.isFinite(q.y));
+        return pts.length >= 3 && sp.finishId ? { id: sp.finishId, pts } : null;
+      }).filter(Boolean);
+    }
+    const insidePts = (pts, t, y) => {
+      let hit = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.y > y) !== (b.y > y) && t < (b.t - a.t) * (y - a.y) / (b.y - a.y) + a.t) hit = !hit;
+      }
+      return hit;
+    };
+    function finishSkin(wall, frame, bottom, top, paint, holes, floor) {
       if (PRINT || !frame || !paint || !WT || !WT.finishById) return;
       const lines = paint.lines;
+      if (paint.carried) wall = paint.carried;
       const bands = Array.isArray(wall.finishBands) ? wall.finishBands : [];
+      const specials = specialsOf(wall, floor);
       const E = frame.ends || { lo: [frame.t0, frame.t1], hi: [frame.t0, frame.t1] };
       [['lo', 'hi', -1, paint.outLo], ['hi', 'lo', 1, paint.outHi]].forEach(([side, other, sg, out]) => {
         if (!out) return;
@@ -696,10 +880,18 @@
           const sp = WT.bandSpan ? WT.bandSpan(band, ta, tb) : null;
           if (sp) ts.push(sp.lo, sp.hi);
         });
+        specials.forEach(sp => sp.pts.forEach((p, i) => {
+          ts.push(p.t); ys.push(p.y);
+          const q = sp.pts[(i + 1) % sp.pts.length];
+          if (Math.abs(q.t - p.t) > 1e-3 && Math.abs(q.y - p.y) > 1e-3) {
+            const n = Math.min(64, Math.ceil(Math.max(Math.abs(q.t - p.t), Math.abs(q.y - p.y)) / SPECIAL_STEP_FT));
+            for (let k = 1; k < n; k += 1) { ts.push(p.t + (q.t - p.t) * k / n); ys.push(p.y + (q.y - p.y) * k / n); }
+          }
+        }));
         const clean = (list, lo, hi) => [...new Set(list.filter(v => Number.isFinite(v) && v >= lo - 1e-6 && v <= hi + 1e-6)
           .map(v => Math.round(v * 1e4) / 1e4))].sort((a, b) => a - b);
         const Y = clean(ys, bottom, top), T = clean(ts, ta, tb);
-        const finishAt = (t, y) => {
+        const baseAt = (t, y) => {
           if (heelOn && y >= lines.plate) return { id: heelId, color: null };
           for (let i = bands.length - 1; i >= 0; i -= 1) {
             const band = bands[i];
@@ -711,6 +903,17 @@
           }
           return { id: wall.finish || WT.DEFAULT_FINISH_ID, color: wall.finishColor || null };
         };
+        // The last shape laid wins, as the elevations paint them.
+        const finishAt = (t, y) => {
+          for (let i = specials.length - 1; i >= 0; i -= 1) {
+            if (insidePts(specials[i].pts, t, y)) {
+              const under = baseAt(t, y);
+              return { id: specials[i].id, color: null, special: true,
+                thickIn: Number(WT.finishById(under.id).thicknessIn) || 0 };
+            }
+          }
+          return baseAt(t, y);
+        };
         for (let j = 0; j + 1 < Y.length; j += 1) {
           const y0 = Y[j], y1 = Y[j + 1];
           if (!(y1 - y0 > 1e-3)) continue;
@@ -721,11 +924,14 @@
             if (!(b - a > 1e-3)) continue;
             const f = finishAt((a + b) / 2, (y0 + y1) / 2);
             const last = runs[runs.length - 1];
-            if (last && last.id === f.id && last.color === f.color) last.b = b;
-            else runs.push({ a, b, id: f.id, color: f.color });
+            if (last && last.id === f.id && last.color === f.color && !!last.special === !!f.special
+              && last.thickIn === f.thickIn) last.b = b;
+            else runs.push({ a, b, id: f.id, color: f.color, special: !!f.special, thickIn: f.thickIn });
           }
           runs.forEach(run => {
-            const th = (Number(WT.finishById(run.id).thicknessIn) || 0) / 12;
+            const th = run.special
+              ? Math.max(SKIN_MIN_FT, (Number(run.thickIn) || 0) / 12)
+              : (Number(WT.finishById(run.id).thicknessIn) || 0) / 12;
             if (!(th >= SKIN_MIN_FT)) return;
             const a = run.a - (outerA && Math.abs(run.a - ta) < 1e-3 ? th : 0);
             const b = run.b + (outerB && Math.abs(run.b - tb) < 1e-3 ? th : 0);
@@ -737,7 +943,7 @@
             // THE TEXTURE'S CO-ORDINATES (step 3): feet along the wall from
             // its start, feet up. A reveal or an end runs across the wall,
             // so it measures across instead; a ledge or soffit has none.
-            const textured = WT.finishTextureOn ? WT.finishTextureOn(run.id) : true;
+            const textured = run.id !== 'pfm' && (WT.finishTextureOn ? WT.finishTextureOn(run.id) : true);
             for (let k = n0; k < faces.length; k += 1) {
               faces[k].finish = run.id;
               if (!textured) continue;
@@ -778,7 +984,20 @@
       if (!Number.isFinite(base)) return;
       pts.forEach((a, i) => {
         const kind = roof.edges && roof.edges[i];
-        if (kind === 'gable' || kind === 'sloped' || kind === 'joint' || kind === 'flush') return;
+        if (kind === 'sloped' || kind === 'joint' || kind === 'flush') return;
+        // AND THE GABLE END CLIMBS WITH THEM, by the roof's RAISE HEEL (jb,
+        // 28 Nov 2026: "the heel height on the 3D shouldn't go past the corner
+        // below the eave"). With only the eave walls up, their raised ends
+        // stood out past the gable end's face at every corner, the gable over
+        // them a thinner board. Now the corner is the walls' own, square,
+        // and the gable stands on the raised wall.
+        if (kind === 'gable') {
+          if (!(raise > 0)) return;
+          const overG = Array.isArray(roof.edgeOverhang) && Number.isFinite(Number(roof.edgeOverhang[i]))
+            ? Number(roof.edgeOverhang[i]) : Number(roof.overhang) || 0;
+          raisedEaves.push({ a, b: pts[(i + 1) % n], base, lift: raise, reach: overG + 1 });
+          return;
+        }
         const lift = (heel ? Math.max(0, Number(heel[i]) || 0) / 12 : 0) + raise;
         if (!(lift > 0)) return;
         const over = Array.isArray(roof.edgeOverhang) && Number.isFinite(Number(roof.edgeOverhang[i]))
@@ -786,12 +1005,72 @@
         raisedEaves.push({ a, b: pts[(i + 1) % n], base, lift, reach: over + 1 });
       });
     });
+    const footedLevels = new Set();
     env.walls().forEach(wall => {
       if (!wall || !wall.start || !wall.end || wall.levelId < 0) return;
       const n0 = faces.length;
       wallOne(wall);
       mark(n0, (wall.view || 'plan') === 'foundation' || wall.levelId === 1 ? 'fdn' : `L${wall.levelId}`);
     });
+    {
+      const n0 = faces.length;
+      footedLevels.forEach(levelId => footingSolid(levelId));
+      mark(n0, 'fdn');
+    }
+    // ── THE STRIP FOOTING: ONE SOLID UNDER THE CONCRETE ──────────────────
+    //
+    // jb, 29 Nov 2026 (TIMBER from underneath): "the footings should be
+    // centered under the 8" conc part of the wall (or the center of a ICF
+    // wall). and the stub walls are alligned with the foundation so the
+    // footing should also align, and the corners shouldnt show sams. the
+    // front inner corner is missing a small peice too". Each wall's footing
+    // was its whole body (concrete AND 2x6 lining) grown to 20", a box of
+    // its own: off centre, out of line with an 8" stub beside it, a seam at
+    // every corner and a notch where a short jog's boxes did not reach.
+    // Now the footing rectangles are footing-outline.js's -- centred on the
+    // concrete, run out to the far edge of the footing they meet -- and
+    // their union is stood up as one solid: top and bottom cut in bands
+    // with no lines between them, a side on each straight run of outline.
+    function footingSolid(levelId) {
+      const FO = window.DraftFootingOutline;
+      let rects = [];
+      try {
+        rects = FO.footingRects({ walls: env.walls(), levelId, levelAssemblies: saved && saved.levelAssemblies });
+      } catch (e) { rects = []; }
+      const rings = rects.map(r => r.ring).filter(r => r && r.length >= 3);
+      if (!rings.length) return;
+      const top = fdn.wallBottom, bottom = fdn.footingBottom;
+      if (!(top - bottom > 1e-4)) return;
+      // A PRINT is closed solids a slicer welds: a box per rectangle, the
+      // boxes lapping where footings meet, as a printer takes them.
+      if (PRINT) { rings.forEach(r => prism(r, bottom, top, 'footing', COLOURS.footing, faces)); return; }
+      const traps = planRegion(rings, []);
+      traps.forEach(t => {
+        faces.push(flatFace(t, top, true, 'footing', COLOURS.footing));
+        faces.push(flatFace(t, bottom, false, 'footing', COLOURS.footing));
+      });
+      const inUnion = q => rings.some(r => {
+        let c = false;
+        for (let i = 0, j = r.length - 1; i < r.length; j = i, i += 1) {
+          if ((r[i].z > q.z) !== (r[j].z > q.z)
+            && q.x < (r[j].x - r[i].x) * (q.z - r[i].z) / (r[j].z - r[i].z) + r[i].x) c = !c;
+        }
+        return c;
+      });
+      FO.outlineOf(rings).forEach(seg => {
+        const dx = seg.end.x - seg.start.x, dz = seg.end.z - seg.start.z;
+        const len = Math.hypot(dx, dz);
+        if (!(len > 1e-4)) return;
+        const mid = { x: (seg.start.x + seg.end.x) / 2, z: (seg.start.z + seg.end.z) / 2 };
+        let nx = dz / len, nz = -dx / len;
+        // Out is the side with open ground.
+        if (inUnion({ x: mid.x + nx * 0.01, z: mid.z + nz * 0.01 })) { nx = -nx; nz = -nz; }
+        facing([
+          { x: seg.start.x, y: bottom, z: seg.start.z }, { x: seg.end.x, y: bottom, z: seg.end.z },
+          { x: seg.end.x, y: top, z: seg.end.z }, { x: seg.start.x, y: top, z: seg.start.z },
+        ], { x: nx, y: 0, z: nz }, 'footing', COLOURS.footing, null, faces);
+      });
+    }
     // ── A RAISED HEEL: THE WALL UNDER IT CLIMBS TO THE SOFFIT ────────────
     //
     // jb, 28 Nov 2026: with every eave raised, the roof and its fascia went
@@ -834,7 +1113,15 @@
         wallWithOpenings(joined(wall), bottom, top, holesFor(wall, bottom, top, garage),
           'foundation', COLOURS.foundation, faces, counts);
         // The strip footing under a wall that bears on one (base at 0).
-        if (num(wall.baseHeight) <= 0.01) {
+        // Bearing CONCRETE (8" concrete, ICF, the stock 8" CONC + 2X6) is
+        // footed as one solid after the walls (footingSolids), from the
+        // same rectangles the FOUNDATION plan dashes its outline round.
+        const FO = window.DraftFootingOutline;
+        if (FO && FO.footingRects && FO.isFooted(wall)) {
+          const f = wallFrame(wall, t);
+          if (f) footprints.push([f.p(f.t0, f.lo), f.p(f.t1, f.lo), f.p(f.t1, f.hi), f.p(f.t0, f.hi)]);
+          footedLevels.add(Number(wall.levelId));
+        } else if (num(wall.baseHeight) <= 0.01) {
           // THE WALL'S OWN BODY GROWN BY THE SAME AMOUNT ON EVERY SIDE (jb,
           // 27 Nov 2026: "the footing look a bit funny"). It was the wall
           // re-drawn centre-line at the footing's width, which runs each end
@@ -889,7 +1176,7 @@
       const paint = paintFor(wall, frame, bottom, top, Math.min(plateTop, storey.wallTop));
       wallWithOpenings(frame, bottom, top, holes,
         garage ? 'garageWall' : 'wall', garage ? COLOURS.garageWall : COLOURS.wall, faces, counts, paint);
-      finishSkin(wall, frame, bottom, top, paint, holes);
+      finishSkin(wall, frame, bottom, top, paint, holes, floor);
       counts.walls += 1;
     }
 
@@ -1054,12 +1341,15 @@
     // house's own footprint left open, so what is below grade (footings, the
     // basement's outside) is under ground as on the elevations. Its own
     // LEVELS chip, GROUND, takes it away. Not on a print model or a hologram.
+    let dirt = null;
     if (!PRINT && !opts.inner && Number.isFinite(fdn.grade) && footprints.length) {
       const b = boundsOf(faces);
       if (b) {
         const n0 = faces.length;
-        groundFaces(footprints, { minX: b.lo.x - 15, maxX: b.hi.x + 15, minZ: b.lo.z - 15, maxZ: b.hi.z + 15 },
-          fdn.grade, faces);
+        const box = { minX: b.lo.x - 15, maxX: b.hi.x + 15, minZ: b.lo.z - 15, maxZ: b.hi.z + 15 };
+        groundFaces(footprints, box, fdn.grade, faces);
+        dirt = { box, top: fdn.grade, bottom: fdn.grade - DIRT_FT, rings: footprints.map(r => r.map(p => ({ x: p.x, z: p.z }))) };
+        dirtFaces(dirt, faces);
         mark(n0, 'ground');
         counts.ground = faces.length > n0 ? 1 : 0;
       }
@@ -1075,7 +1365,7 @@
     // Framed on the house: the ground is 15' of margin, not part of it.
     if (!PRINT) blendSeams(faces);
     if (!opts.inner) markReflections(faces, Number.isFinite(fdn.grade) ? fdn.grade : 0);
-    return { faces, stack, counts, groups, bounds: boundsOf(faces.filter(f => f.kind !== 'ground')) };
+    return { faces, stack, counts, groups, dirt, bounds: boundsOf(faces.filter(f => f.group !== 'ground')) };
   }
 
   // ── NO CREASE WHERE ONE FINISH RUNS ON ──────────────────────────────────
@@ -1221,6 +1511,85 @@
   function groundFaces(rings, box, y, out) {
     const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
     planRegion([rect], rings).forEach(t => out.push(flatFace(t, y, true, 'ground', COLOURS.ground)));
+  }
+
+  // THE DIRT UNDER THE GRASS (jb, 29 Nov 2026): the ground is a slab
+  // DIRT_FT deep, green on top, brown sides wearing the soil hatch, and a
+  // brown bottom with the same hole the grass has, so the foundation runs
+  // down through it. A SECTION cut through it is closed by dirtCaps().
+  const DIRT_FT = 3;
+  // The soil hatch is painted, like a finish (finish-texture.js 'soil').
+  const SOIL = Object.freeze({ id: 'soil', pattern: 'soil' });
+  function dirtFaces(dirt, out) {
+    const { box, top, bottom } = dirt;
+    const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
+    planRegion([rect], dirt.rings).forEach(t => out.push(flatFace(t, bottom, false, 'dirt', COLOURS.dirt)));
+    const c = { x: (box.minX + box.maxX) / 2, z: (box.minZ + box.maxZ) / 2 };
+    rect.forEach((p, i) => out.push(dirtSide(p, rect[(i + 1) % 4], bottom, top, { x: (p.x + rect[(i + 1) % 4].x) / 2 - c.x, z: (p.z + rect[(i + 1) % 4].z) / 2 - c.z })));
+  }
+  // An upright face of dirt from p to q, turned to face `out` (plan), the
+  // hatch running along it.
+  function dirtSide(p, q, bottom, top, out) {
+    let pts = [{ x: p.x, y: bottom, z: p.z }, { x: q.x, y: bottom, z: q.z }, { x: q.x, y: top, z: q.z }, { x: p.x, y: top, z: p.z }];
+    const n = normalOf(pts);
+    if (n.x * out.x + n.z * out.z < 0) pts = pts.reverse();
+    const len = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+    return { pts, kind: 'dirt', colour: COLOURS.dirt, finish: SOIL,
+      tex: { ax: { x: (q.x - p.x) / len, z: (q.z - p.z) / len }, ox: p.x, oz: p.z } };
+  }
+  // Where the footprints cover the line `axis` = v, as intervals along the
+  // other plan axis (each ring a simple polygon; overlaps joined).
+  function coveredAlong(rings, axis, v) {
+    const other = axis === 'x' ? 'z' : 'x';
+    const spans = [];
+    rings.forEach(ring => {
+      const hits = [];
+      ring.forEach((a, i) => {
+        const b = ring[(i + 1) % ring.length];
+        if ((a[axis] <= v) === (b[axis] <= v)) return;
+        hits.push(a[other] + (b[other] - a[other]) * (v - a[axis]) / (b[axis] - a[axis]));
+      });
+      hits.sort((m, n) => m - n);
+      for (let k = 0; k + 1 < hits.length; k += 2) spans.push([hits[k], hits[k + 1]]);
+    });
+    spans.sort((m, n) => m[0] - n[0]);
+    const merged = [];
+    spans.forEach(sp => {
+      const last = merged[merged.length - 1];
+      if (last && sp[0] <= last[1] + 1e-9) last[1] = Math.max(last[1], sp[1]);
+      else merged.push(sp.slice());
+    });
+    return merged;
+  }
+  // THE DIRT'S CUT FACE for a SECTION plane ({ axis, value, keepBelow },
+  // viewer.js cutPlane): brown and hatched like the sides, facing the side
+  // that was taken away, with the house's footprint left out so the cut
+  // foundation shows in it.
+  function dirtCaps(dirt, plane) {
+    if (!dirt || !plane) return [];
+    const { box, top, bottom } = dirt, { axis, value: v } = plane;
+    const face = plane.keepBelow ? 1 : -1;
+    const out = [];
+    if (axis === 'y') {
+      if (!(v > bottom + 1e-6 && v < top - 1e-6)) return out;
+      const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
+      planRegion([rect], dirt.rings).forEach(t => out.push({ ...flatFace(t, v, face > 0, 'dirt', COLOURS.dirt), cap: true }));
+      return out;
+    }
+    const lo = axis === 'x' ? box.minX : box.minZ, hi = axis === 'x' ? box.maxX : box.maxZ;
+    if (!(v > lo && v < hi)) return out;
+    const from = axis === 'x' ? box.minZ : box.minX, to = axis === 'x' ? box.maxZ : box.maxX;
+    let at = from;
+    const pieces = [];
+    coveredAlong(dirt.rings, axis, v).forEach(([a, b]) => {
+      if (a > at) pieces.push([at, Math.min(a, to)]);
+      at = Math.max(at, b);
+    });
+    if (at < to) pieces.push([at, to]);
+    const pt = w => (axis === 'x' ? { x: v, z: w } : { x: w, z: v });
+    const dir = axis === 'x' ? { x: face, z: 0 } : { x: 0, z: face };
+    pieces.filter(([a, b]) => b - a > 1e-6).forEach(([a, b]) => out.push({ ...dirtSide(pt(a), pt(b), bottom, top, dir), cap: true }));
+    return out;
   }
 
   // A SLAB WITH HOLES IN IT (a floor with its stair opening): the top and
@@ -1885,9 +2254,11 @@
             ? gableWear(wat((run[0].t + run[run.length - 1].t) / 2, base), wa, wb, base, roof) : null;
           if (!wear) slab(ring, inward, GABLE_THICK_FT, 'gable', COLOURS.gable, out);
           else {
-            // Split at the top of the heel band: the rectangle, the triangle.
-            const [lo, hi] = splitAtY(ring, wear.cut);
-            [[lo, wear.low], [hi, wear.high]].forEach(([poly, w]) => {
+            // Split at the top of the heel band: the rectangle is the wall
+            // under it, climbed to the band's top (heelTopFor), so only the
+            // triangle is the gable's.
+            const [, hi] = splitAtY(ring, wear.cut);
+            [[hi, wear.high]].forEach(([poly, w]) => {
               if (poly.length < 3) return;
               const n0 = out.length;
               slab(poly, inward, GABLE_THICK_FT, 'gable', w.colour, out);
@@ -1990,5 +2361,5 @@
       f.refl = { ax, grade };
     });
   }
-  window.DraftHouseMesh = Object.freeze({ build, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame });
+  window.DraftHouseMesh = Object.freeze({ build, dirtCaps, DIRT_FT, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame });
 })();

@@ -1220,6 +1220,7 @@
         return { riseFt: own.floorTop - below.floorTop, landing: `the ${below.name} subfloor` };
       },
       floorFtFor: id => LA.levelFloorFt(assemblyFor(id)),
+      storeyFtFor: id => LA.storeyWallHeightFt(all, id, assemblyFor(id).wallHeightFt),
       // THE HOUSE'S OWN WALLS. A garage's concrete is filed on FOUNDATION
       // too, at its own height, and is not what a basement stair lands under:
       // on a bilevel its 8' beam out-measured the 5'-1 1/2" basement wall and
@@ -2768,6 +2769,29 @@
             ctx.beginPath();
             ctx.arc(first.x, first.y, 7, 0, Math.PI * 2);
             ctx.stroke();
+          }
+          ctx.restore();
+        }
+        // A HOLE IN HAND (model/11 holePress): the corners placed, a dashed
+        // band to the cursor, and the close ring once three are down.
+        if (activeTool === 'fenestration' && holeHost && holeCorners.length) {
+          const trace = cursorWorld ? holeCorners.concat([loopPoint(cursorWorld, holeCorners)]) : holeCorners;
+          ctx.save();
+          ctx.strokeStyle = skin['draw-floor-edge'];
+          ctx.fillStyle = skin['draw-floor-edge'];
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          trace.forEach((pt, i) => { const p = toS(pt); if (i) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); });
+          ctx.stroke();
+          ctx.setLineDash([]);
+          holeCorners.forEach(corner => {
+            const p = toS(corner);
+            ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
+          });
+          if (holeCorners.length >= 3) {
+            const first = toS(holeCorners[0]);
+            ctx.beginPath(); ctx.arc(first.x, first.y, 7, 0, Math.PI * 2); ctx.stroke();
           }
           ctx.restore();
         }
