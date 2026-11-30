@@ -34,18 +34,22 @@
     footing: [140, 140, 136],
     floor: [196, 164, 120],
     slab: [184, 184, 178],
-    roof: [96, 92, 90],
+    // Shingles dark grey / slate (jb, 29 Nov 2026).
+    roof: [74, 80, 88],
     gable: [226, 220, 205],
     fascia: [238, 236, 228],
     // Sky-blue, like a window catching the sky: jb 28 Nov, the old pale
     // [168,212,240] at a third read as no glass at all. GLASS_SHOW says how
     // much of it covers what is behind (both painters use it).
     glass: [118, 168, 212],
-    door: [150, 106, 72],
+    // A door's leaf when nobody picked one and its side is not known; an
+    // outside door is SLATE and an inside one WHITE (drawing-format
+    // DOOR_DEFAULT_COLOURS).
+    door: [74, 80, 88],
     // A door's knob and pulls: brushed aluminium (jb, 29 Nov 2026: "the
     // handles BRUSSED ALUMN").
     hardware: [196, 200, 204],
-    overhead: [232, 232, 226],
+    overhead: [74, 80, 88],
     deck: [176, 150, 116],
     ground: [139, 156, 104],
     // The dirt under the grass (jb, 29 Nov 2026: "about 3 feet of brown dirt
@@ -64,11 +68,13 @@
   // the fascia's PFM). The drafter's own colour (finishColor, a band's
   // color) wins over these -- Movie, 27 Sep: "we don't have 3d Window yet so
   // COLOR won't show anywhere yet". It shows here.
+  // jb, 29 Nov 2026, the defaults: "SIDING STUCCO WHITE, SHAKE BROWNs,
+  // BOARD AND BATTEN WHITE", "GREY SLATE STONE", brick its own red.
   const FINISH_COLOURS = Object.freeze({
-    stucco: [232, 224, 204], siding_v_bb: [208, 202, 184], siding_h: [214, 218, 214],
-    shake: [168, 136, 100], ledgestone: [172, 160, 140], ashlar: [196, 186, 166],
-    roundstone: [164, 158, 148], fieldstone: [152, 142, 126], brick: [166, 88, 66],
-    pfm: [240, 240, 236],
+    stucco: [246, 246, 243], stucco_dark: [128, 126, 122], siding_v_bb: [246, 246, 243], siding_h: [246, 246, 243],
+    shake: [168, 136, 100], ledgestone: [112, 118, 124], ashlar: [128, 133, 138],
+    roundstone: [118, 122, 128], fieldstone: [104, 110, 116], brick: [166, 88, 66],
+    pfm: [246, 246, 243],
   });
   // What a hologram's faces are mixed toward, by its file's colour (the same
   // order as hologram.js COLOURS: blue first). A suite keeps the house's own.
@@ -812,6 +818,20 @@
       }
       return { style: f.doorStyle || 'single', hingeFlip: f.hingeFlip === true, swingSign: f.swingFlip === true ? -1 : 1 };
     };
+    // Is the wall at `c` feet along it on the house's outline: inside a
+    // floor loop on one side, not on the other?
+    const doorOutside = (wall, c) => {
+      const dx = wall.end.x - wall.start.x, dz = wall.end.z - wall.start.z;
+      const len = Math.hypot(dx, dz);
+      if (!(len > 1e-6)) return true;
+      const ux = dx / len, uz = dz / len;
+      const px = wall.start.x + ux * c, pz = wall.start.z + uz * c;
+      const loops = loopsOn(wall.levelId, wall.view || 'plan');
+      if (!loops.length) return true;
+      const off = thicknessFt(wall, 5.5) / 2 + 0.4;
+      const inside = sg => loops.some(pts => G.pointInLoop({ x: px - uz * off * sg, z: pz + ux * off * sg }, pts));
+      return inside(1) !== inside(-1);
+    };
     const holesFor = (wall, floor, top, garage) => (fenByWall.get(String(wall.id)) || []).map(f => {
       const width = num(f.width);
       if (!(width > 0)) return null;
@@ -832,7 +852,10 @@
       return { t0: c - width / 2, t1: c + width / 2, y0, y1: Math.min(floor + head, top),
         type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
         // Its frame, mullions and colours (drawing-format resolveOpeningLook).
-        look: format.resolveOpeningLook ? format.resolveOpeningLook(mainLook, f) : null,
+        // A door unpicked takes its side's colours (jb, 29 Nov 2026): SLATE
+        // outside, garage overhead doors too, WHITE inside.
+        look: format.resolveOpeningLook ? format.resolveOpeningLook(mainLook, f,
+          f.type === 'door' ? { exterior: !!f.garage || !!garage || doorOutside(wall, c) } : {}) : null,
         panes: (G.CASEMENT_PANES && G.CASEMENT_PANES[f.casement]) || 1,
         panels: doorPanels(f, c - width / 2, c + width / 2),
         // Its leaf design and the floor its knob is measured from (geometry-2d
@@ -1605,22 +1628,53 @@
     // house's own footprint left open, so what is below grade (footings, the
     // basement's outside) is under ground as on the elevations. Its own
     // LEVELS chip, GROUND, takes it away. Not on a print model or a hologram.
+    // THE GROUND IS DRAWN NOW (jb, 29 Nov 2026: "an actual GROUND / GRASS
+    // object ... fill in the site area and leave a hole for the house"):
+    // ground.js reads it off the drawing -- the PROPERTY LINE (or its own
+    // shape), raised or lowered as a block by its HEIGHT, its dirt as deep
+    // as it says, and the holes cut in it by hand. No property line: the
+    // 15' round the house it always was. DELETED on SITE: no ground at all.
+    // THE HOLOGRAMS ARE BUILT FIRST (jb, 29 Nov 2026: a SITE PLAN drawn on
+    // its own, brought in as a hologram beside a house hologram or into a
+    // file with a house): a hologram house's foundation cuts its hole in the
+    // ground too, and a hologram house alone still stands in grass.
+    const holoFaces = [];
+    const holoFoot = { rings: [], grade: null };
+    if (!opts.inner) buildHolograms(saved, holoFaces, counts, holoFoot);
+    const allFoot = [...footprints, ...holoFoot.rings];
+    const grade = Number.isFinite(fdn.grade) ? fdn.grade : holoFoot.grade;
     let dirt = null;
-    if (!PRINT && !opts.inner && Number.isFinite(fdn.grade) && footprints.length) {
-      const b = boundsOf(faces);
+    const GR = window.DraftGround;
+    if (!PRINT && !opts.inner && Number.isFinite(grade) && allFoot.length && !(GR && GR.isOff(saved))) {
+      const b = boundsOf([...faces, ...holoFaces]);
       if (b) {
         const n0 = faces.length;
-        const box = { minX: b.lo.x - 15, maxX: b.hi.x + 15, minZ: b.lo.z - 15, maxZ: b.hi.z + 15 };
-        groundFaces(footprints, box, fdn.grade, faces);
-        dirt = { box, top: fdn.grade, bottom: fdn.grade - DIRT_FT, rings: footprints.map(r => r.map(p => ({ x: p.x, z: p.z }))) };
+        const drawn = GR ? GR.ring(saved) : null;
+        const edge = drawn && drawn.length >= 3 ? drawn
+          : (GR ? GR.marginRing({ minX: b.lo.x, maxX: b.hi.x, minZ: b.lo.z, maxZ: b.hi.z })
+            : [{ x: b.lo.x - 15, z: b.lo.z - 15 }, { x: b.hi.x + 15, z: b.lo.z - 15 }, { x: b.hi.x + 15, z: b.hi.z + 15 }, { x: b.lo.x - 15, z: b.hi.z + 15 }]);
+        const top = grade + (GR ? GR.heightIn(saved) / 12 : 0);
+        const deep = GR ? GR.dirtFt(saved) : DIRT_FT;
+        const handHoles = GR ? GR.handHoles(saved) : [];
+        const xs = edge.map(p => p.x), zs = edge.map(p => p.z);
+        const box = { minX: Math.min(...xs), maxX: Math.max(...xs), minZ: Math.min(...zs), maxZ: Math.max(...zs) };
+        const houses = allFoot.map(r => r.map(p => ({ x: p.x, z: p.z })));
+        // ELEVATION POINTS (jb, 29 Nov 2026): the grass tilts between them,
+        // flat at the house; the dirt's bottom stays level, under the lowest.
+        const tin = GR && GR.surface ? GR.surface(saved, edge, houses) : null;
+        const surf = tin ? { tris: tin.tris, at: (x, z) => grade + tin.heightAt(x, z) / 12 } : null;
+        const low = surf ? Math.min(top, ...tin.tris.flat().map(v => grade + v.h / 12)) : top;
+        dirt = { box, edge, top, bottom: low - deep, surf,
+          rings: [...houses, ...handHoles], handHoles };
+        groundFaces(dirt, faces);
         dirtFaces(dirt, faces);
         mark(n0, 'ground');
         counts.ground = faces.length > n0 ? 1 : 0;
       }
     }
 
-    // ── HOLOGRAMS ────────────────────────────────────────────────────────
-    if (!opts.inner) buildHolograms(saved, faces, counts);
+    // ── HOLOGRAMS (built above, before the ground) ──────────────────────
+    holoFaces.forEach(f => faces.push(f));
 
     const groups = [{ id: 'fdn', name: 'FOUNDATION' },
       ...stack.floors.slice().sort((a, b) => a.floorTop - b.floorTop).map(l => ({
@@ -1629,7 +1683,7 @@
     // Framed on the house: the ground is 15' of margin, not part of it.
     if (!PRINT) { bridgeFinishBands(faces); blendSeams(faces); }
     if (!opts.inner) markReflections(faces, Number.isFinite(fdn.grade) ? fdn.grade : 0);
-    return { faces, stack, counts, groups, dirt, bounds: boundsOf(faces.filter(f => f.group !== 'ground')) };
+    return { faces, stack, counts, groups, dirt, footprints, grade: fdn.grade, bounds: boundsOf(faces.filter(f => f.group !== 'ground')) };
   }
 
   // ── ONE FINISH CARRIED OVER THE FLOOR BAND ──────────────────────────────
@@ -1758,7 +1812,12 @@
       const d = n.x * f.pts[0].x + n.y * f.pts[0].y + n.z * f.pts[0].z;
       const key = `${n.x.toFixed(3)},${n.y.toFixed(3)},${n.z.toFixed(3)}`;
       if (!buckets.has(key)) buckets.set(key, { n, list: [] });
-      buckets.get(key).list.push({ fi, d, colour: f.colour.join(','), glass: f.kind === 'glass' });
+      // The colour, and the finish when the face wears one: with siding and
+      // stucco both white now (jb, 29 Nov 2026 defaults) the colour alone no
+      // longer tells two finishes apart, and "a change of finish keeps its
+      // line". A face with no finish id (a wall wearing its finish flat)
+      // still blends on colour.
+      buckets.get(key).list.push({ fi, d, colour: f.colour.join(','), finish: typeof f.finish === 'string' ? f.finish : (f.wears || null), glass: f.kind === 'glass' });
     });
     // Inside a face, in its own plane: dropped to the two axes the normal
     // leans on least.
@@ -1801,9 +1860,10 @@
     const T5 = [0.03, 0.25, 0.5, 0.75, 0.97];
     const splits = [];
     buckets.forEach(({ n, list, polys }) => {
-      list.forEach(({ fi, d, colour }) => {
+      list.forEach(({ fi, d, colour, finish }) => {
         const f = faces[fi];
-        const same0 = polys.filter(o => o.fi !== fi && o.colour === colour && Math.abs(o.d - d) < 0.005);
+        const same0 = polys.filter(o => o.fi !== fi && o.colour === colour && !(o.finish && finish && o.finish !== finish)
+          && Math.abs(o.d - d) < 0.005);
         const over0 = polys.filter(o => o.d - d > 0.001 && o.d - d < 0.1);
         const c = f.pts.reduce((m, p) => ({ x: m.x + p.x / f.pts.length, y: m.y + p.y / f.pts.length, z: m.z + p.z / f.pts.length }), { x: 0, y: 0, z: 0 });
         const cuts = [];
@@ -2027,30 +2087,122 @@
     return { pts, kind, colour, seams: pts.map(() => true) };
   }
 
-  // THE GROUND: a rectangle less the house, flat at grade, facing up.
-  function groundFaces(rings, box, y, out) {
-    const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
-    planRegion([rect], rings).forEach(t => out.push(flatFace(t, y, true, 'ground', COLOURS.ground)));
+  // THE GROUND: its edge less the house (and the holes cut by hand), flat
+  // at its height, facing up.
+  function groundFaces(dirt, out) {
+    const traps = planRegion([dirt.edge], dirt.rings);
+    if (!dirt.surf) {
+      traps.forEach(t => out.push(flatFace(t, dirt.top, true, 'ground', COLOURS.ground)));
+      return;
+    }
+    tiltedPieces(traps, dirt.surf).forEach(pts => {
+      const facesUp = planArea(pts) < 0;
+      const up = facesUp ? pts : pts.slice().reverse();
+      out.push({ pts: up, kind: 'ground', colour: COLOURS.ground, seams: up.map(() => true) });
+    });
+  }
+  // THE GRASS TILTED (ground.js surface): each plan trapezoid cut by every
+  // triangle of the surface it overlaps, each piece flat in its triangle's
+  // plane. Returns 3D rings.
+  function tiltedPieces(traps, surf) {
+    const boxOf = r => r.reduce((b, p) => ({ x0: Math.min(b.x0, p.x), x1: Math.max(b.x1, p.x), z0: Math.min(b.z0, p.z), z1: Math.max(b.z1, p.z) }),
+      { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
+    const tris = surf.tris.map(t => ({ t, b: boxOf(t) }));
+    const pieces = [];
+    traps.forEach(trap => {
+      const tb = boxOf(trap);
+      tris.forEach(({ t, b }) => {
+        if (b.x1 < tb.x0 || b.x0 > tb.x1 || b.z1 < tb.z0 || b.z0 > tb.z1) return;
+        const poly = clipConvex(trap, t);
+        if (poly.length < 3 || Math.abs(planArea(poly)) < 1e-8) return;
+        const [a, c, d] = t;
+        const det = (c.z - d.z) * (a.x - d.x) + (d.x - c.x) * (a.z - d.z);
+        const y = p => {
+          const l1 = ((c.z - d.z) * (p.x - d.x) + (d.x - c.x) * (p.z - d.z)) / det;
+          const l2 = ((d.z - a.z) * (p.x - d.x) + (a.x - d.x) * (p.z - d.z)) / det;
+          return surf.at(a.x, a.z) * l1 + surf.at(c.x, c.z) * l2 + surf.at(d.x, d.z) * (1 - l1 - l2);
+        };
+        pieces.push(poly.map(p => ({ x: p.x, y: y(p), z: p.z })));
+      });
+    });
+    return pieces;
+  }
+  // A convex plan polygon clipped by a convex one (Sutherland-Hodgman).
+  function clipConvex(subject, clip) {
+    const ccw = planArea(clip) > 0;
+    let out = subject.map(p => ({ x: p.x, z: p.z }));
+    for (let i = 0; i < clip.length && out.length; i += 1) {
+      const a = clip[i], b = clip[(i + 1) % clip.length];
+      const side = p => ((b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x)) * (ccw ? 1 : -1);
+      const input = out;
+      out = [];
+      input.forEach((p, k) => {
+        const q = input[(k + 1) % input.length];
+        const sp = side(p), sq = side(q);
+        if (sp >= -1e-12) out.push(p);
+        if ((sp >= -1e-12) !== (sq >= -1e-12)) {
+          const t = sp / (sp - sq);
+          out.push({ x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t });
+        }
+      });
+    }
+    return out.filter((p, k) => Math.hypot(p.x - out[(k + 1) % out.length].x, p.z - out[(k + 1) % out.length].z) > 1e-7);
+  }
+  // A plan run p->q cut where it crosses the surface's triangles, each bit
+  // [{x, z, y}, {x, z, y}] with the grass's height at its ends: the dirt's
+  // top along an edge or a cut follows the tilt.
+  function alongSurface(p, q, surf, top) {
+    if (!surf) return [[{ ...p, y: top }, { ...q, y: top }]];
+    const ts = [0, 1];
+    const dx = q.x - p.x, dz = q.z - p.z;
+    surf.tris.forEach(t => t.forEach((a, i) => {
+      const b = t[(i + 1) % 3];
+      const ex = b.x - a.x, ez = b.z - a.z;
+      const den = dx * ez - dz * ex;
+      if (Math.abs(den) < 1e-12) return;
+      const u = ((a.x - p.x) * ez - (a.z - p.z) * ex) / den;
+      const v = ((a.x - p.x) * dz - (a.z - p.z) * dx) / den;
+      if (u > 1e-9 && u < 1 - 1e-9 && v >= -1e-9 && v <= 1 + 1e-9) ts.push(u);
+    }));
+    ts.sort((m, n) => m - n);
+    const at = u => { const x = p.x + dx * u, z = p.z + dz * u; return { x, z, y: surf.at(x, z) }; };
+    const bits = [];
+    for (let k = 0; k + 1 < ts.length; k += 1) if (ts[k + 1] - ts[k] > 1e-9) bits.push([at(ts[k]), at(ts[k + 1])]);
+    return bits;
   }
 
   // THE DIRT UNDER THE GRASS (jb, 29 Nov 2026): the ground is a slab
-  // DIRT_FT deep, green on top, brown sides wearing the soil hatch, and a
-  // brown bottom with the same hole the grass has, so the foundation runs
-  // down through it. A SECTION cut through it is closed by dirtCaps().
+  // DIRT_FT deep (the GROUND's DIRT DEPTH), green on top, brown sides
+  // wearing the soil hatch on every edge of the ground -- and round each
+  // hole cut by hand, facing into it -- and a brown bottom with the same
+  // holes the grass has, so the foundation runs down through it. A SECTION
+  // cut through it is closed by dirtCaps().
   const DIRT_FT = 3;
   // The soil hatch is painted, like a finish (finish-texture.js 'soil').
   const SOIL = Object.freeze({ id: 'soil', pattern: 'soil' });
   function dirtFaces(dirt, out) {
-    const { box, top, bottom } = dirt;
-    const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
-    planRegion([rect], dirt.rings).forEach(t => out.push(flatFace(t, bottom, false, 'dirt', COLOURS.dirt)));
-    const c = { x: (box.minX + box.maxX) / 2, z: (box.minZ + box.maxZ) / 2 };
-    rect.forEach((p, i) => out.push(dirtSide(p, rect[(i + 1) % 4], bottom, top, { x: (p.x + rect[(i + 1) % 4].x) / 2 - c.x, z: (p.z + rect[(i + 1) % 4].z) / 2 - c.z })));
+    const { edge, top, bottom } = dirt;
+    planRegion([edge], dirt.rings).forEach(t => out.push(flatFace(t, bottom, false, 'dirt', COLOURS.dirt)));
+    // Out of the ground on its edge; into the hole on a hole's.
+    const sides = (ring, outward) => {
+      const ccw = planArea(ring) > 0;
+      ring.forEach((p, i) => {
+        const q = ring[(i + 1) % ring.length];
+        if (Math.hypot(q.x - p.x, q.z - p.z) < 1e-6) return;
+        // Left of p->q in plan, for a ring planArea calls positive.
+        let n = { x: -(q.z - p.z), z: q.x - p.x };
+        if (ccw !== outward) n = { x: -n.x, z: -n.z };
+        alongSurface(p, q, dirt.surf, top).forEach(([a, b]) => out.push(dirtSide(a, b, bottom, a.y, { x: -n.x, z: -n.z }, b.y)));
+      });
+    };
+    sides(edge, true);
+    (dirt.handHoles || []).forEach(h => sides(h, false));
   }
   // An upright face of dirt from p to q, turned to face `out` (plan), the
   // hatch running along it.
-  function dirtSide(p, q, bottom, top, out) {
-    let pts = [{ x: p.x, y: bottom, z: p.z }, { x: q.x, y: bottom, z: q.z }, { x: q.x, y: top, z: q.z }, { x: p.x, y: top, z: p.z }];
+  // `topQ`, when given, is the top at q (the grass tilted); else level.
+  function dirtSide(p, q, bottom, top, out, topQ = top) {
+    let pts = [{ x: p.x, y: bottom, z: p.z }, { x: q.x, y: bottom, z: q.z }, { x: q.x, y: topQ, z: q.z }, { x: p.x, y: top, z: p.z }];
     const n = normalOf(pts);
     if (n.x * out.x + n.z * out.z < 0) pts = pts.reverse();
     // The hatch runs to the right as you face it, so its long lines lean
@@ -2089,28 +2241,50 @@
   // foundation shows in it.
   function dirtCaps(dirt, plane) {
     if (!dirt || !plane) return [];
-    const { box, top, bottom } = dirt, { axis, value: v } = plane;
+    const { top, bottom } = dirt, { axis, value: v } = plane;
+    const edge = dirt.edge || (dirt.box && [{ x: dirt.box.minX, z: dirt.box.minZ }, { x: dirt.box.maxX, z: dirt.box.minZ },
+      { x: dirt.box.maxX, z: dirt.box.maxZ }, { x: dirt.box.minX, z: dirt.box.maxZ }]);
+    if (!edge) return [];
     const face = plane.keepBelow ? 1 : -1;
     const out = [];
     if (axis === 'y') {
+      if (dirt.surf) {
+        // TILTED: where the grass is above the cut, each piece's plan part.
+        if (!(v > bottom + 1e-6)) return out;
+        tiltedPieces(planRegion([edge], dirt.rings), dirt.surf).forEach(piece => {
+          const kept = [];
+          piece.forEach((p, k) => {
+            const q = piece[(k + 1) % piece.length];
+            if (p.y >= v) kept.push({ x: p.x, z: p.z });
+            if ((p.y >= v) !== (q.y >= v)) {
+              const t = (v - p.y) / (q.y - p.y);
+              kept.push({ x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t });
+            }
+          });
+          if (kept.length >= 3 && Math.abs(planArea(kept)) > 1e-8) out.push({ ...flatFace(kept, v, face > 0, 'dirt', COLOURS.dirt), cap: true });
+        });
+        return out;
+      }
       if (!(v > bottom + 1e-6 && v < top - 1e-6)) return out;
-      const rect = [{ x: box.minX, z: box.minZ }, { x: box.maxX, z: box.minZ }, { x: box.maxX, z: box.maxZ }, { x: box.minX, z: box.maxZ }];
-      planRegion([rect], dirt.rings).forEach(t => out.push({ ...flatFace(t, v, face > 0, 'dirt', COLOURS.dirt), cap: true }));
+      planRegion([edge], dirt.rings).forEach(t => out.push({ ...flatFace(t, v, face > 0, 'dirt', COLOURS.dirt), cap: true }));
       return out;
     }
-    const lo = axis === 'x' ? box.minX : box.minZ, hi = axis === 'x' ? box.maxX : box.maxZ;
-    if (!(v > lo && v < hi)) return out;
-    const from = axis === 'x' ? box.minZ : box.minX, to = axis === 'x' ? box.maxZ : box.maxX;
-    let at = from;
+    // Where the ground covers the cut line, less where the house and the
+    // hand holes do.
     const pieces = [];
-    coveredAlong(dirt.rings, axis, v).forEach(([a, b]) => {
-      if (a > at) pieces.push([at, Math.min(a, to)]);
-      at = Math.max(at, b);
+    coveredAlong([edge], axis, v).forEach(([from, to]) => {
+      let at = from;
+      coveredAlong(dirt.rings, axis, v).forEach(([a, b]) => {
+        if (b <= at || a >= to) return;
+        if (a > at) pieces.push([at, a]);
+        at = Math.max(at, b);
+      });
+      if (at < to) pieces.push([at, to]);
     });
-    if (at < to) pieces.push([at, to]);
     const pt = w => (axis === 'x' ? { x: v, z: w } : { x: w, z: v });
     const dir = axis === 'x' ? { x: face, z: 0 } : { x: 0, z: face };
-    pieces.filter(([a, b]) => b - a > 1e-6).forEach(([a, b]) => out.push({ ...dirtSide(pt(a), pt(b), bottom, top, dir), cap: true }));
+    pieces.filter(([a, b]) => b - a > 1e-6).forEach(([a, b]) => alongSurface(pt(a), pt(b), dirt.surf, top)
+      .forEach(([p, q]) => out.push({ ...dirtSide(p, q, bottom, p.y, dir, q.y), cap: true })));
     return out;
   }
 
@@ -2510,7 +2684,7 @@
   // house's own colours, as it does on the plan.
   const SHELL_HEIGHT_KEYS = ['levelAssemblies', 'sectionTable', 'buildType', 'zoneHeights',
     'foundationAttachment', 'foundationAttachmentIn', 'foundationLadderIn', 'elevationDatum'];
-  function buildHolograms(saved, out, counts) {
+  function buildHolograms(saved, out, counts, foot) {
     const H = window.DraftHologram;
     const F = window.DraftDrawingFormat;
     if (!H || !Array.isArray(saved.holograms) || !saved.holograms.length) return;
@@ -2528,6 +2702,12 @@
         if (fits) SHELL_HEIGHT_KEYS.forEach(key => { heights[key] = saved[key]; });
         const moved = H.placed(holo, H.parts(holo).existing);
         const built = build({ ...moved, holograms: [], ...heights }, { inner: true, levels });
+        // A house hologram's foundation is a hole in the ground (not a suite's:
+        // it stands inside a house that has its own).
+        if (foot && !fits && Array.isArray(built.footprints)) {
+          built.footprints.forEach(r => foot.rings.push(r));
+          if (foot.grade == null && built.footprints.length && Number.isFinite(built.grade)) foot.grade = built.grade;
+        }
         const tint = suite ? null
           : HOLO_TINTS[(Number.isInteger(holo.colour) ? holo.colour : index) % HOLO_TINTS.length];
         built.faces.forEach(f => {

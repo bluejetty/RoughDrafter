@@ -176,6 +176,8 @@
       || outlineCorners.length || floorCorners.length || shapeCorners.length || holeCorners.length || dimPoints.length
       || stretchState.a || stairHand.at || draftCommandsBusy());
     if (typeof lineArcCancel === 'function') lineArcCancel();
+    // ELEVATION POINTS being dropped (model/24) stop.
+    if (window.ModelGround) window.ModelGround.cancelPlacing();
     draftCommandsCancel();
     drawStart = null;
     stretchState = { a: null, b: null, base: null };
@@ -529,6 +531,8 @@
     if (hit.type === 'stair') return 'STAIR';
     if (hit.type === 'shape') return 'SHAPE';
     if (hit.type === 'hole') return 'OPENING';
+    if (hit.type === 'ground') return 'GROUND';
+    if (hit.type === 'groundPoint') return 'ELEVATION POINT';
     if (hit.type === 'outline') return it.garage ? 'OUTLINE (GARAGE)' : 'OUTLINE';
     if (hit.type === 'roof') return `ROOF ${it.pitch ?? '?'}:12`;
     return String(hit.type || '').toUpperCase();
@@ -701,6 +705,17 @@
     // A PICKED BEAM ROW'S END SQUARE TAKES THE PRESS (jb, 25 Nov 2026):
     // that end alone, never the wall corner under it (beamEndAt, model/09).
     // Under SELECT and with MOVE lit alike.
+    // ELEVATION POINTS (jb, 29 Nov 2026), model/24: while + ELEVATION POINT
+    // is lit a press drops one; a press on a picked one drags it.
+    if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelGround) {
+      if (window.ModelGround.placePress(at)) return;
+      const spot = window.ModelGround.pointGrab(at);
+      if (spot) {
+        moveDrag = { kind: 'groundpt', ...spot, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     if (activeTool === RESTING_TOOL && !e.shiftKey) {
       const end = beamEndAt(at);
       if (end) {
@@ -812,7 +827,9 @@
     const loopKind = selection.length === 1 && ['roomtag', 'shape', 'floor'].includes(selection[0].type)
       && filterAllows(selection[0].type) && roomShapeOf(selection[0].item) ? selection[0].type
       // AND A HOLE CUT BY HAND (model/11 commitHole), the floor's handles.
-      : selection.length === 1 && selection[0].type === 'hole' && roomShapeOf(selection[0].item) ? 'hole' : null;
+      : selection.length === 1 && selection[0].type === 'hole' && roomShapeOf(selection[0].item) ? 'hole'
+      // AND THE GROUND WITH ITS OWN SHAPE (jb, 29 Nov 2026), model/24.
+      : selection.length === 1 && selection[0].type === 'ground' && roomShapeOf(selection[0].item) ? 'ground' : null;
     const shapedTag = loopKind ? selection[0].item : null;
     const handle = shapedTag ? roomHandleAt(shapedTag, at) : null;
     if (handle) {
@@ -917,7 +934,9 @@
       // LOCKED together, so that the stairs move as one peice"): every
       // flight on another floor it overlaps, each with its own well and
       // framing, by the grabbed flight's delta. ALT on the press: alone.
-      moveDrag.mates = (e.altKey ? [] : stairStackOf(stairGrab)).map(mate => {
+      // STACK UNLINKED (stackFree): alone too.
+      moveDrag.mates = (e.altKey || stairGrab.stackFree === true ? []
+        : stairStackOf(stairGrab).filter(mate => mate.stackFree !== true)).map(mate => {
         const w = stairWellOf(mate);
         const f = stairFramingOf(mate);
         return {
@@ -1106,6 +1125,7 @@
       if (md.active) {
         const rect = canvas.getBoundingClientRect();
         const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
+        if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
         if (md.kind === 'beamend') {
           md.cursor = raw;
           beamEndDragTo(md, raw);
@@ -1724,6 +1744,13 @@
       if (md.active) {
         // Both halves of a locked move go into ONE history entry: the drafter
         // made one gesture, so one Ctrl+Z undoes all of it. See lockBefore.
+        if (md.kind === 'groundpt') {
+          window.ModelGround.pointDragEnd(md);
+          moveDrag = null;
+          if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+          paint();
+          return;
+        }
         if (md.kind === 'beamend') {
           // ONE UNDO puts the end back; a typed length after it puts it
           // exactly that far from where it was (dragByTyped), as a node's.
@@ -1803,7 +1830,7 @@
             const next = pts[(i + 1) % pts.length], prev = pts[(i - 1 + pts.length) % pts.length];
             if (pts.length > 3 && (same(pts[i], next) || same(pts[i], prev))) pts.splice(i, 1);
             const crossed = window.DraftGeometry2D.selfIntersects(pts);
-            const split = crossed && md.loopKind !== 'hole' ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
+            const split = crossed && md.loopKind !== 'hole' && md.loopKind !== 'ground' ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
             if (split) {
               markDirty();
               setSelection(split.map(item => ({ type: md.loopKind, item })));
@@ -1820,7 +1847,7 @@
               markDirty();
               sayOnStrip(linked
                 ? `Corner linked to the wall\u2019s ${byFace ? 'corner' : 'node'} \u2014 the floor follows the wall now. UNDO frees it.`
-                : `${md.loopKind === 'roomtag' ? (tag.name || 'ROOM') : md.loopKind === 'floor' ? 'The floor' : md.loopKind === 'hole' ? 'The opening' : 'The shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}.`);
+                : `${md.loopKind === 'roomtag' ? (tag.name || 'ROOM') : md.loopKind === 'floor' ? 'The floor' : md.loopKind === 'hole' ? 'The opening' : md.loopKind === 'ground' ? 'The ground' : 'The shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}.`);
             }
           } else {
             tag.points = md.before.points;
@@ -1838,7 +1865,7 @@
             const crossed = window.DraftGeometry2D.selfIntersects(pts);
             // PULLED ACROSS ITSELF, IT IS TWO (jb, 14 Nov 2026, ArchiCAD's
             // way): the lobes become their own shapes or floors, both picked.
-            const split = crossed ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
+            const split = crossed && md.loopKind !== 'ground' ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
             if (split) {
               markDirty();
               setSelection(split.map(item => ({ type: md.loopKind, item })));
@@ -1853,7 +1880,7 @@
               markDirty();
               const jogged = pts.length > md.before.points.length;
               sayOnStrip(`Edge ${md.dist > 0 ? 'pushed' : 'pulled'} ${feetLabel(Math.abs(md.dist))}${jogged ? ', a jog made at the break' : ''} — `
-                + `${md.loopKind === 'floor' ? 'the floor' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.`);
+                + `${md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.`);
             }
           } else {
             tag.points = md.before.points;
@@ -2324,6 +2351,7 @@
     set.points.forEach(relinkVertex);
     const moveStep = { kind: 'rotate', before: set.before, detached: set.detached, wells: set.wells };
     const settled = settleSelectionMove(set);
+    foldRedim(moveStep);
     const steps = [moveStep, ...settled.steps];
     undoStack.push(steps.length > 1 ? { kind: 'batch', steps } : moveStep);
     markDirty();
@@ -2733,6 +2761,9 @@
       step.removed.slice().sort((p, q) => p.index - q.index).forEach(({ item, index }) => step.list.splice(index, 0, item));
       setSelection([]);
     } else if (step.kind === 'rotate') {
+      // The auto strings a MOVE, ROTATE, FLIP or STRETCH re-laid come off,
+      // and the ones it swept go back.
+      undoRedim(step);
       step.before.forEach(b => {
         b.vtx.x = b.x;
         b.vtx.z = b.z;

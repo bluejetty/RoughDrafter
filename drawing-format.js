@@ -481,14 +481,25 @@ if (!window.DraftDrawingFormat) {
     });
     return Object.keys(out).length ? out : undefined;
   };
+  // THE DOOR COLOURS NOBODY PICKED (jb, 29 Nov 2026): "ext doors slate and
+  // slate materials. in doors white", garage overhead doors SLATE, windows
+  // white with white frames. Given only when the caller says which side the
+  // door is on (`opts.exterior`): an outside door (garage overhead too)
+  // wears SLATE leaf and frame, an inside door a WHITE leaf on its white
+  // vinyl frame. A colour or frame material picked in MAIN DOORS or on the
+  // door itself wins.
+  const DOOR_DEFAULT_COLOURS = Object.freeze({ exterior: '#4a5058', interior: '#f4f3ee' });
   // WHAT THIS OPENING WEARS: its own record when it is SPECIAL, else its
   // kind's MAIN, over the defaults -- with every colour worked out.
-  const resolveOpeningLook = (main, opening) => {
+  const resolveOpeningLook = (main, opening, opts = {}) => {
     const kind = opening?.type === 'door' ? 'door' : 'window';
     const own = opening?.look && typeof opening.look === 'object' ? openingLookRecord(opening.look, kind) : null;
     const base = own || openingLookRecord(main?.[kind], kind) || {};
     const r = { ...OPENING_LOOK_DEFAULTS, ...base };
-    const frameColour = r.frameColor || OPENING_MATERIAL_COLOURS[r.frameMaterial];
+    const sided = kind === 'door' && typeof opts?.exterior === 'boolean';
+    const sideColour = sided ? DOOR_DEFAULT_COLOURS[opts.exterior ? 'exterior' : 'interior'] : null;
+    const frameColour = r.frameColor
+      || (sided && opts.exterior && !base.frameMaterial ? sideColour : OPENING_MATERIAL_COLOURS[r.frameMaterial]);
     const sameMullion = !r.mullionMaterial || r.mullionMaterial === 'same';
     const mullionMaterial = sameMullion ? r.frameMaterial : r.mullionMaterial;
     const mullionColour = r.mullionColor || (sameMullion ? frameColour : OPENING_MATERIAL_COLOURS[mullionMaterial]);
@@ -496,7 +507,7 @@ if (!window.DraftDrawingFormat) {
       kind, special: !!own,
       frameMaterial: r.frameMaterial, frameColour, frameIn: r.frameIn,
       mullionMaterial, mullionColour,
-      slabColour: kind === 'door' ? (r.slabColor || null) : null,
+      slabColour: kind === 'door' ? (r.slabColor || sideColour || null) : null,
     };
   };
 
@@ -674,9 +685,12 @@ if (!window.DraftDrawingFormat) {
       })();
       if ((!wallId && !host) || fixtureLevelId == null || !kind || width == null || depth == null || offset === null || offset < 0) return null;
       const endWallId = String(fixture?.endWallId || '').trim();
-      // A TUB WITHOUT ITS END WALL -- kept when that wall went -- is a plain
-      // tub of its width; one with both is the alcove's.
-      if (kind === 'tub' && !endWallId && wallId) return null;
+      // A TUB WITHOUT ITS END WALL is a plain tub of its width, on its wall or
+      // kept free; one with both is the alcove's. A plain tub on a wall used
+      // to be refused here, so MODEL dropped it on the next open while the
+      // LAYOUT sheet, reading the file as saved, still drew it (jb, 29 Nov
+      // 2026: "there is an extra tub that isn't in model area but shows on
+      // construction plan").
       const standoff = num(fixture?.standoff);
       return {
         id: String(fixture?.id || '').trim(),
@@ -729,7 +743,8 @@ if (!window.DraftDrawingFormat) {
   const surfaceOpenings = (rawOpenings, levelIds) => (Array.isArray(rawOpenings) ? rawOpenings : [])
     .map(opening => {
       const openingLevelId = levelId(opening?.levelId, levelIds);
-      const hostType = oneOf(opening?.hostType, ['floor', 'roof'], null);
+      // 'ground': a hole cut by hand in the GROUND on SITE (ground.js).
+      const hostType = oneOf(opening?.hostType, ['floor', 'roof', 'ground'], null);
       const hostId = String(opening?.hostId || '').trim();
       const points = (Array.isArray(opening?.points) ? opening.points : []).map(point).filter(Boolean);
       if (openingLevelId == null || !hostType || !hostId || points.length < 3) return null;
@@ -744,7 +759,7 @@ if (!window.DraftDrawingFormat) {
         // (Movie, 1 Oct: "i don't think we need A-FL-OPNG its just when the
         // A-FL has a hole in it"; and the roof the same). A file saved with
         // the old A-FL-OPNG / A-ROOF-OPNG reads onto the new ones here.
-        layer: hostType === 'roof' ? 'A-ROOF' : 'A-FL',
+        layer: hostType === 'roof' ? 'A-ROOF' : hostType === 'ground' ? 'GROUND' : 'A-FL',
         ...(hostType === 'floor' && Number.isInteger(stairId) && stairId > 0 ? { stairId } : {}),
         // ONE HOLE OVER TWO FLIGHTS, a bilevel's: every stair it serves.
         ...(hostType === 'floor' && Array.isArray(opening?.stairIds)
@@ -1775,6 +1790,13 @@ if (!window.DraftDrawingFormat) {
         ...(Array.isArray(stair?.legWiden) && stair.legWiden.some(e => Number(e?.in) > 0)
           ? { legWiden: stair.legWiden.slice(0, 3).map(e => (Number(e?.in) > 0 && Number(e.in) <= 24
             && ['left', 'right'].includes(e?.side) ? { in: Number(e.in), side: e.side } : null)) } : {}),
+        // EACH FLIGHT SLID SIDEWAYS (jb, 29 Nov 2026): inches per leg, plus to
+        // the right looking up that flight. Written only when one is set.
+        ...(Array.isArray(stair?.flightShift) && stair.flightShift.some(v => Number(v) !== 0 && Number.isFinite(Number(v)))
+          ? { flightShift: [0, 1, 2].map(i => {
+            const v = Number(stair.flightShift[i]);
+            return Number.isFinite(v) ? Math.max(-24, Math.min(24, v)) : 0;
+          }) } : {}),
         // THE LANDING (jb, 24 Nov 2026): inches past the flights along the
         // first flight (`landExtraU`, an L's or a U's landing length) and
         // toward the turn (`landExtraV`, an L), 3" each when unset; `uGapIn`
@@ -1787,6 +1809,9 @@ if (!window.DraftDrawingFormat) {
         // matched on the flights stacked over and under it. Written only when
         // set; absent (an older file) = this flight alone.
         ...(typeof stair?.matchStack === 'boolean' ? { matchStack: stair.matchStack } : {}),
+        // STACK UNLINKED (jb, 29 Nov 2026): this flight moves alone. Written
+        // only when set; absent = linked, moving with its stack as before.
+        ...(stair?.stackFree === true ? { stackFree: true } : {}),
         // LOCK (jb, 29 Nov 2026): the part that stays put when the stair
         // changes -- 'upper' / 'lower' landing or 'bottom'; absent = the top,
         // as always. `holdUV` where that part stood from the top nosing (u
@@ -3456,6 +3481,7 @@ if (!window.DraftDrawingFormat) {
     openingLookRecord,
     openingLook,
     resolveOpeningLook,
+    DOOR_DEFAULT_COLOURS,
     DOOR_TYPES,
     DOOR_STYLES,
     DOOR_LEAF_DESIGNS,
