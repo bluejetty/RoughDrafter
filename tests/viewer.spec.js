@@ -1098,8 +1098,14 @@ test('one finish runs over the floor band with no line; a change of finish keeps
       return n;
     };
     const A = DraftViewer.loadDrawing(two, 'two').faces;
-    const bands = A.filter(f => f.band && f.kind === 'finish' && M.normalOf(f.pts).z < -0.99
+    const skins = A.filter(f => f.kind === 'finish' && M.normalOf(f.pts).z < -0.99
       && f.pts.every(q => Math.abs(q.z + 1.04) < 0.01));
+    // CARRIED ACROSS: a band face fills the floor band, or -- now that an
+    // 8'-0" wall stands at its storey's height (jb, 30 Nov 2026) -- the main
+    // floor's skin runs right up to where the 2ND FL's starts.
+    const lo = f => Math.min(...f.pts.map(q => q.y)), hi = f => Math.max(...f.pts.map(q => q.y));
+    const bands = skins.filter(f => f.band
+      || skins.some(g => g !== f && lo(g) > lo(f) + 1 && Math.abs(lo(g) - hi(f)) < 1e-3));
     const front = inkedAlong(A, -1.02, 7.99, 8.1, -31, -21);
     // Hips: two roof planes that meet at a slant keep their line.
     const roofs = A.filter(f => f.kind === 'roof');
@@ -1349,4 +1355,62 @@ test('the grass sits on 3 feet of brown dirt, hatched, and a SECTION cuts it', a
   expect(r.capsShown).toBe(2);
   expect(r.noCapAboveGrade).toBe(0);
   expect(errors).toEqual([]);
+});
+
+// AN 8'-0" PARTITION STANDS AT ITS STOREY'S HEIGHT (jb, 30 Nov 2026: "i
+// change the main floor from 8-1 1/8" to 9- 1 1/8" but it didn;t change the
+// int walls"). The old wall-tool default reads as PROJECT, as the sections do.
+test('a MAIN FL raised to 9\'-1 1/8" takes its 8\'-0" walls up with it', async ({ page: p }) => {
+  await openViewer(p, 'plain');
+  const d = JSON.parse(fs.readFileSync(path.join(ROOT, 'proto', 'repro-jb-timberhouse-notches.draft'), 'utf8'));
+  const NOW = 9 + 1.125 / 12;
+  d.levelAssemblies = { ...(d.levelAssemblies || {}), 3: { ...((d.levelAssemblies || {})[3] || {}), wallHeightFt: NOW } };
+  d.walls.forEach(w => { if (w.levelId === 3 && Math.abs(w.topHeight - (8 + 1.125 / 12)) < 1e-3) w.topHeight = NOW; });
+  expect(d.walls.some(w => w.levelId === 3 && w.topHeight === 8), 'the fixture has 8\'-0" walls').toBe(true);
+  const tops = await p.evaluate(d => {
+    const faces = DraftViewer.loadDrawing(d, 'timber').faces.filter(f => f.kind === 'wall' && f.group === 'L3');
+    return [...new Set(faces.map(f => Math.max(...f.pts.map(q => q.y)).toFixed(3)))];
+  }, d);
+  expect(tops.length).toBeGreaterThan(0);
+  expect(tops, 'no main floor wall stops at 8\'-0"').not.toContain('8.000');
+});
+
+// jb, 30 Nov 2026, TIMBER zoomed out on the plain painter: "the stairs are
+// showing through too.. shouldn't", and a line across the wall at the 2nd
+// floor. The edge pass let a line through anything within 0.4% of its
+// distance -- 8" at 160 ft -- so a stair half a foot behind the outside
+// wall came through it. Now a line shows only where its own face is, or
+// where nothing stands more than a hair in front of it, near or far.
+test('lines behind a wall never show through it, near or far (plain painter)', async ({ page: p }) => {
+  await openViewer(p, 'plain');
+  const r = await p.evaluate(() => {
+    const quad = (x0, x1, y0, y1, z, colour) => ({ kind: 'wall', colour,
+      pts: [{ x: x0, y: y0, z }, { x: x1, y: y0, z }, { x: x1, y: y1, z }, { x: x0, y: y1, z }] });
+    const wall = quad(-10, 10, 0, 10, 0, [200, 200, 200]);
+    // A stair's side, 6" inside the wall.
+    const behind = quad(-3, 3, 2, 8, -0.5, [120, 90, 60]);
+    const shot = (faces, dist, edges = true) => {
+      const look = { background: '#ffffff', ambient: 0.6, edges };
+      const cv = document.createElement('canvas');
+      const pt = window.DraftPaintCanvas.create(cv);
+      pt.setFaces(faces);
+      pt.render({ target: { x: 0, y: 5, z: 0 }, yaw: 0, pitch: 0, dist, fov: 40 }, look, { W: 400, H: 300 });
+      return cv.getContext('2d').getImageData(0, 0, 400, 300).data;
+    };
+    const out = [];
+    for (const dist of [30, 160, 400]) {
+      const a = shot([wall], dist), b = shot([wall, behind], dist), bare = shot([wall], dist, false);
+      let differ = 0, inked = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (a[i] !== b[i] || a[i + 1] !== b[i + 1] || a[i + 2] !== b[i + 2]) differ += 1;
+        if (a[i] !== bare[i]) inked += 1;   // the wall's own outline
+      }
+      out.push({ dist, differ, inked });
+    }
+    return out;
+  });
+  for (const { dist, differ, inked } of r) {
+    expect(differ, `at ${dist} ft`).toBe(0);
+    expect(inked, `at ${dist} ft the wall keeps its outline`).toBeGreaterThan(20);
+  }
 });

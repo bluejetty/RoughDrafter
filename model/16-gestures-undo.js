@@ -29,6 +29,7 @@
     const d = moveDrag;
     if (d && d.active) {
       if (d.kind === 'opening' && d.opening) return Math.abs((Number(d.opening.offset) || 0) - (Number(d.was) || 0));
+      if (d.kind === 'gablewall') return Math.abs((d.setback ?? d.from) - d.from);
       const first = Array.isArray(d.before) && d.before.find(b => b && b.vtx);
       if (first) return Math.hypot(first.vtx.x - first.x, first.vtx.z - first.z);
       if (d.grab && cursorWorld) return Math.hypot(cursorWorld.x - d.grab.x, cursorWorld.z - d.grab.z);
@@ -716,6 +717,21 @@
         return;
       }
     }
+    // ── A GABLE WALL DRAGGED IN OR OUT ON THE ROOF PLAN (jb, 30 Nov 2026) ──
+    // "i'd like to be able to edit the 'gablewall' on the roof plan ... so
+    // i can align it with below, or move it out if i need too". A press on
+    // the wall line of the picked roof's picked GABLE edge slides that wall
+    // square to itself: in, the roof edge stays and the rake overhangs it;
+    // out past the edge, the edge comes with it (setGableWallAt, model/15).
+    // It catches the faces of the walls below as it goes (loopEdgeSeek).
+    if (activeTool === RESTING_TOOL && !e.shiftKey) {
+      const grab = gableWallGrab(at);
+      if (grab) {
+        moveDrag = { kind: 'gablewall', ...grab, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     if (activeTool === RESTING_TOOL && !e.shiftKey) {
       const end = beamEndAt(at);
       if (end) {
@@ -765,6 +781,36 @@
     // A SELECTED dimension takes its whole row with it, square to the line,
     // so the string stays straight and lined up (Movie, 6 Oct). The first
     // click selects, as a tag's does.
+    // ── CARRYING A DIMENSION'S FIGURE (jb, 30 Nov 2026) ──────────────────
+    // "click on dim text that is in a bad spot and move the text to a better
+    // location". The first click on a figure picks its dimension (the pick
+    // chain's dimTextAt); a press on the figure of a dimension already
+    // picked arms a drag of the text alone -- as a room tag's is -- and let
+    // go without travelling it is the click again. The dimension's line and
+    // what it measures stay put; `textAt` says where the figure now stands
+    // from the middle of its line (render-2d dimensionTextFrame2D).
+    const figure = filterAllows('dimension') && !e.shiftKey ? dimTextAt(at) : null;
+    if (figure && hitAt(at)?.item === figure.dimension
+      && selection.some(entry => entry.item === figure.dimension && !entry.point)) {
+      const R = window.DraftRender2D;
+      const frame = R.dimensionTextFrame2D(toS, figure.dimension);
+      if (frame) {
+        const solve = (vx, vy) => {
+          const det = frame.alongS.x * frame.offS.y - frame.alongS.y * frame.offS.x;
+          if (Math.abs(det) < 1e-12) return { along: 0, off: 0 };
+          return { along: (vx * frame.offS.y - vy * frame.offS.x) / det,
+            off: (frame.alongS.x * vy - frame.alongS.y * vx) / det };
+        };
+        const had = R.dimensionTextAt2D(figure.dimension);
+        moveDrag = {
+          kind: 'dimtext', dim: figure.dimension, before: { ...figure.dimension }, solve,
+          base: had || solve(figure.cx - figure.lineMid.x, figure.cy - figure.lineMid.y),
+          grabS: toS(at), sx: e.clientX, sy: e.clientY, active: false,
+        };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     const dimGrab = filterAllows('dimension') ? dimensionAt(at) : null;
     if (dimGrab && selection.some(entry => entry.item === dimGrab)) {
       const row = dimRow(dimGrab);
@@ -1126,9 +1172,18 @@
         const rect = canvas.getBoundingClientRect();
         const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
         if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
+        if (md.kind === 'gablewall') { gableWallDragTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'beamend') {
           md.cursor = raw;
           beamEndDragTo(md, raw);
+          paint();
+          return;
+        }
+        if (md.kind === 'dimtext') {
+          const here = toS(raw);
+          const by = md.solve(here.x - md.grabS.x, here.y - md.grabS.y);
+          const clean = v => Math.round(v * 1e4) / 1e4;
+          md.dim.textAt = { along: clean(md.base.along + by.along), off: clean(md.base.off + by.off) };
           paint();
           return;
         }
@@ -1739,6 +1794,13 @@
     }
     if (moveDrag) {
       const md = moveDrag;
+      if (md.kind === 'gablewall') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        gableWallDragEnd(md);
+        paint();
+        return;
+      }
       // A grab that never armed moved nothing, so there is nothing to undo —
       // and a snapshot pushed for it would make one Ctrl+Z do nothing visible.
       if (md.active) {
@@ -1770,6 +1832,18 @@
             sayOnStrip(`Beam end moved ${feetLabel(Math.hypot(ddx, ddz))} -- row ${feetLabel(span)} long. Type a length for an exact distance; UNDO puts it back.`);
             finishTypedMidDrag();
           }
+          paint();
+          return;
+        }
+        if (md.kind === 'dimtext') {
+          // ONE GESTURE, ONE UNDO: the figure goes back where it stood.
+          undoStack.push({ kind: 'props', edits: [{ item: md.dim, before: md.before }] });
+          markDirty();
+          moveDrag = null;
+          if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+          sayOnStrip('Dimension text moved. TEXT BACK in OBJ / PROP puts it on its line again; UNDO puts it back.');
+          showSelectionProps();
+          if (typeof renderObjProp === 'function') renderObjProp();
           paint();
           return;
         }
