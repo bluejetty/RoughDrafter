@@ -172,7 +172,7 @@
       // need the KITCHEN L1 don't worry about the othe L PReset one"). It
       // stays in the shared catalogue, where MODEL.dc.html still builds it;
       // this page only ever answered it with "not on this page yet".
-      K.kindsInGroup(group).filter(kind => kind.preset !== true).forEach(kind => {
+      K.kindsInGroup(group).filter(kind => kind.preset !== true && kind.offered !== false).forEach(kind => {
         // THE SINKS ARE ONE CHIP, and so are the BUILT-INS: the first of
         // them met lays the chip, the rest are its pop-up's.
         const popChip = POP_CHIPS.find(p => p.ids.includes(kind.id));
@@ -1080,7 +1080,23 @@
     if (on) list.push(key);
     if (list.length) wall.own = list; else delete wall.own;
   };
+  // A SIDING BAND THAT REACHED THE OLD TOP GOES TO THE NEW ONE (jb, 30 Nov
+  // 2026: "can we make so when a guy changes it it will automatically
+  // correct that problem?"). A band ending within 6" under the old top, or
+  // past it, is saved TO TOP; a wainscot stays (level-assembly
+  // bandsFollowingTop). Its own edit is part of the same UNDO as the height,
+  // because both are written onto the wall the undo record copied.
+  const topWithBands = (wall, feet) => {
+    const LA = window.DraftLevelAssembly;
+    const moved = LA.bandsFollowingTop(wall, Number(wall.topHeight) || 0, feet,
+      LA.sillDropFt(drawing?.levelAssemblies, wall.levelId, LA.lowestStoreyId(drawing?.walls)));
+    return moved === wall ? { topHeight: feet } : { topHeight: feet, finishBands: moved.finishBands };
+  };
   const writeWallValue = (wall, key, v) => {
+    if (key === 'topHeight' && Number.isFinite(Number(v)) && Array.isArray(drawing?.walls) && drawing.walls.includes(wall)) {
+      Object.assign(wall, topWithBands(wall, Number(v)));
+      return;
+    }
     if (key === 'wallType') {
       wall.wallType = v.wallType;
       if (v.widthIn != null && (v.wallType === 'custom' || window.DraftWallTypes.isUserWallTypeId(v.wallType))) wall.widthIn = v.widthIn;
@@ -1352,7 +1368,9 @@
           return `A wall from ${ftIn(which === 'base' ? feet : Number(bad.baseHeight) || 0)} `
             + `to ${ftIn(which === 'base' ? Number(bad.topHeight) || 0 : feet)} is not a wall.`;
         }
-        applyToWalls(walls, which === 'base' ? { baseHeight: feet } : { topHeight: feet });
+        if (which === 'base') applyToWalls(walls, { baseHeight: feet });
+        // A siding band at the old top goes to the new one, same UNDO.
+        else applyToWalls(walls, wall => topWithBands(wall, feet));
         return null;
       }, showSelectionProps);
     box.append(height('base', 'BASE'), height('top', 'TOP'));
@@ -1898,6 +1916,9 @@
             applyToItems(floors, { deckDropIn: value });
             return value;
           }, { fractions: true }));
+        // RAIL OPEN EDGES (jb, 30 Nov 2026), model/25.
+        const railRow = window.ModelRailings?.deckRow(floors);
+        if (railRow) box.append(railRow);
         deckOnly = true;
       }
     }
@@ -2080,7 +2101,7 @@
       const how = document.createElement('div');
       how.className = 'props-title';
       how.dataset.propNote = '';
-      how.textContent = 'DRAG A CORNER ONTO A WALL NODE TO LINK IT. PRESS AN EDGE\u2019S MIDPOINT TO ADD A CORNER.';
+      how.textContent = 'DRAG A CORNER ONTO A WALL NODE TO LINK IT. PRESS AN EDGE\u2019S MIDPOINT TO ADD A CORNER. DRAG AN EDGE ANYWHERE ELSE TO PUSH OR PULL IT SQUARE.';
       box.append(how);
     }
     box.append(roomTagLookNode(tag));
@@ -3586,6 +3607,15 @@
   // 5 1/2") stood on the edge's wall line and run inward. Every GABLE edge
   // of every roof on the ROOF plan; { roof, index, a, b, quad } in world ft.
   const GABLE_WALL_THICK_FT = 5.5 / 12;
+  // GABLE WALL ON / OFF for one edge (roof.edgeOpen, geometry-2d
+  // roofGableOpen). The list is dropped once nothing is open.
+  const setRoofGableOpen = (roof, index, open) => {
+    const n = (roof.points || []).length;
+    const list = Array.isArray(roof.edgeOpen) && roof.edgeOpen.length === n
+      ? roof.edgeOpen.map(v => v === true) : roof.points.map(() => false);
+    list[index] = !!open;
+    if (list.some(Boolean)) roof.edgeOpen = list; else delete roof.edgeOpen;
+  };
   const gableWallBands = (list = roofs()) => list.flatMap(roof => {
     const pts = roof?.points || [];
     if (pts.length < 3) return [];
@@ -3599,7 +3629,10 @@
       if (!(len > 1e-6)) return null;
       const t = GABLE_WALL_THICK_FT;
       const ix = -(b.z - a.z) / len * sign * t, iz = (b.x - a.x) / len * sign * t;
-      return { roof, index, a, b, quad: [a, b, { x: b.x + ix, z: b.z + iz }, { x: a.x + ix, z: a.z + iz }] };
+      // GABLE WALL OFF: still a band to pick (and switch back on), drawn
+      // as an empty dashed outline -- no wall stands there.
+      const open = !!window.DraftGeometry2D.roofGableOpen(roof, index);
+      return { roof, index, a, b, open, quad: [a, b, { x: b.x + ix, z: b.z + iz }, { x: a.x + ix, z: a.z + iz }] };
     }).filter(Boolean);
   });
   // A press on a gable wall band (or within grab of its line), nearest first.
@@ -3635,7 +3668,8 @@
     const near = line ? G.pointToSegment(worldPt, { start: line.a, end: line.b }).d <= SELECT_GRAB_PX / view.scale : false;
     if (!near) {
       // ONE PRESS PICKS IT: no roof to pick first, no edge after.
-      if (!filterAllows('roof') || !gableWallRoofs().length) return null;
+      // A GABLE WALL IS A ROOF'S AND A WALL, so either filter lets it through.
+      if (!(filterAllows('roof') || filterAllows('wall')) || !gableWallRoofs().length) return null;
       const band = gableWallBandAt(worldPt);
       if (!band) return null;
       lone = band.roof; index = band.index; line = roofWallLine(lone, index);
@@ -3655,6 +3689,132 @@
       line, sign: ringArea(pts) > 0 ? 1 : -1,
       seek: { before: { points: ring }, index, magnet: null },
     };
+  };
+  // ── A GABLE END'S OVERHANG, DRAGGED (jb, 30 Nov 2026) ───────────────────
+  // "on the gable end of a roof can i select the END so that i could
+  // increase or reduce the overhang easily (like when i select a wall in
+  // the middle and then can move it paralel real easy". A press on the
+  // middle of a GABLE edge's own line (clear of its two nodes, and on the
+  // outside of the gable wall when the two share the line) picks that END
+  // and a drag slides it square to itself: the overhang there grows or
+  // shrinks and the gable wall stays (setRoofOverhangs, as OVERHANG does).
+  const roofEndAt = worldPt => {
+    if (!(filterAllows('roof') || filterAllows('wall')) || Number(activeLevelId()) !== ROOF_LEVEL_ID) return null;
+    const reach = SELECT_GRAB_PX / view.scale;
+    const clearOfNode = (SELECT_GRAB_PX * 1.5) / view.scale;
+    let best = null;
+    roofs().forEach(roof => {
+      const pts = roof?.points || [];
+      const n = pts.length;
+      if (n < 3) return;
+      const sign = ringArea(pts) > 0 ? 1 : -1;
+      const overs = roofOverhangs(roof);
+      pts.forEach((a, i) => {
+        if (roofEdgeKind(roof.edges?.[i]) !== 'gable') return;
+        const b = pts[(i + 1) % n];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (!(len > 1e-6)) return;
+        const ux = (b.x - a.x) / len, uz = (b.z - a.z) / len;
+        const t = (worldPt.x - a.x) * ux + (worldPt.z - a.z) * uz;
+        if (t < clearOfNode || t > len - clearOfNode) return;
+        // Into the roof is +.
+        const s = ((worldPt.x - a.x) * -uz + (worldPt.z - a.z) * ux) * sign;
+        const flush = !((overs[i] || 0) > 1e-6);
+        // FLUSH, the wall's band owns the inside of the line; the END is the
+        // line itself and the outside of it.
+        const hit = flush ? (s >= -reach && s <= 2 / view.scale) : Math.abs(s) <= reach;
+        if (hit && (!best || Math.abs(s) < best.d)) {
+          best = { roof, index: i, d: Math.abs(s), sign, out: { x: uz * sign, z: -ux * sign } };
+        }
+      });
+    });
+    return best;
+  };
+  const roofEndGrab = worldPt => {
+    const best = roofEndAt(worldPt);
+    if (!best) return null;
+    const { roof, index } = best;
+    roofEdgeIdx = index;
+    roofEdgeClick = null;
+    roofWallPicked = false;
+    setSelection([{ type: 'roof', item: roof }]);
+    sayOnStrip('GABLE END picked -- drag it out or in to change this overhang; the gable wall stays where it is.');
+    return { roof, index, before: { ...roof }, from: roofOverhangs(roof)[index] || 0, out: best.out, sign: best.sign,
+      seek: { before: { points: roof.points.map(pt => ({ x: pt.x, z: pt.z })) }, index, magnet: null } };
+  };
+  // Put the END at an overhang, from where the drag began. null = refused.
+  const roofEndPut = (md, want) => {
+    const roof = md.roof;
+    Object.keys(roof).forEach(key => { if (!(key in md.before)) delete roof[key]; });
+    Object.assign(roof, md.before);
+    if (want == null) return null;
+    return setRoofOverhangs(roof, roofOverhangs(roof).map((v, i) => (i === md.index ? want : v)));
+  };
+  const roofEndDragTo = (md, raw) => {
+    const max = window.DraftDrawingFormat.ROOF_OVERHANG_MAX_FT;
+    let by = (raw.x - md.grab.x) * md.out.x + (raw.z - md.grab.z) * md.out.z;
+    // IT SNAPS (jb, 30 Nov 2026: "and then i can snap to the edge"): the
+    // END's line catches a wall face, a roof edge or a node in reach, as a
+    // shape's edge does (loopEdgeSeek, which slides along the left normal --
+    // out of the roof is the left on a ring of negative area).
+    const caught = snapLive() ? loopEdgeSeek(md.seek, -md.sign * by, raw) : null;
+    md.magnet = md.seek.magnet;
+    md.lit = caught ? caught.lit : null;
+    md.cursor = raw;
+    if (caught) by = -md.sign * caught.dist;
+    // ELSE BY THE INCH: an overhang is set in inches (1'-6", 2'-0").
+    let want = caught ? md.from + by : Math.round((md.from + by) * 12) / 12;
+    want = Math.round(Math.min(max, Math.max(0, want)) * 1e6) / 1e6;
+    const refusal = roofEndPut(md, want);
+    if (refusal) {
+      roofEndPut(md, md.over ?? null);
+      sayOnStrip(refusal);
+      return;
+    }
+    md.over = want;
+    sayOnStrip(`GABLE END OVERHANG ${window.DraftFormatters.formatArchitecturalInches(want * 12)} -- the gable wall stays.`
+      + (caught ? ' Caught.' : ' Type a length for an exact distance after you let go.'));
+  };
+  const roofEndDragEnd = md => {
+    if (!md.active || md.over == null || Math.abs(md.over - md.from) < 1e-6) {
+      roofEndPut(md, null);
+      return;
+    }
+    const step = { kind: 'props', edits: [{ item: md.roof, before: md.before }] };
+    undoStack.push(step);
+    markDirty();
+    roofEdgeIdx = md.index;
+    roofWallPicked = false;
+    // A TYPED LENGTH MAKES IT EXACT (jb: "or enter a distance to add or
+    // subtract from it"): the distance from where the END was, the way the
+    // drag went (moveByTyped, model/14).
+    moveTyped = { drag: true, before: md.before, step, roofEnd: md, dir: md.over >= md.from ? 1 : -1,
+      dx: Math.abs(md.over - md.from), dz: 0 };
+    stripRefresh();
+    sayOnStrip(`GABLE END OVERHANG ${window.DraftFormatters.formatArchitecturalInches(md.over * 12)} -- the gable wall stays. Type a length for an exact distance; UNDO puts it back.`);
+    finishTypedMidDrag();
+    showSelectionProps();
+    renderObjProp();
+  };
+  // THE TYPED LENGTH: `feet` from where the END began, out or in as the drag
+  // went; a minus sign turns it round. The drag's own undo entry stands.
+  const roofEndByTyped = (m, feet) => {
+    const md = m.roofEnd;
+    const want = Math.round((md.from + m.dir * feet) * 1e6) / 1e6;
+    const refusal = want < -1e-9 ? 'An overhang runs from 0 up.' : roofEndPut(md, Math.max(0, want));
+    if (refusal) {
+      roofEndPut(md, md.over);
+      sayOnStrip(refusal);
+      return;
+    }
+    md.over = Math.max(0, want);
+    m.dx = Math.abs(md.over - md.from);
+    lengthBox.blur();
+    markDirty();
+    sayOnStrip(`GABLE END OVERHANG ${window.DraftFormatters.formatArchitecturalInches(md.over * 12)} (${m.dir * feet >= 0 ? 'out' : 'in'} ${feetLabel(Math.abs(feet))}) -- UNDO puts it back.`);
+    showSelectionProps();
+    renderObjProp();
+    paint();
   };
   const gableWallPut = (md, setback) => {
     const roof = md.roof;
@@ -4329,7 +4489,7 @@
     const at = all.indexOf(small);
     // What was set on the big piece since carries over: pitch, board, seat.
     const keep = {};
-    ['pitch', 'fascia', 'fasciaFinish', 'fasciaColor', 'sourceLevelId', 'drawnOn', 'levelId', 'layer'].forEach(key => {
+    ['pitch', 'fascia', 'fasciaFinish', 'fasciaColor', 'soffitFinish', 'sourceLevelId', 'drawnOn', 'levelId', 'layer'].forEach(key => {
       if (key in big) keep[key] = big[key];
     });
     const id = big.id;
@@ -4402,7 +4562,7 @@
   // assembly ride along too.
   const keepJogSmall = (small, was, cutWas) => {
     if (!small || !was) return;
-    ['sourceLevelId', 'drawnOn', 'layer', 'plateHeightFt', 'fasciaFinish', 'fasciaColor'].forEach(key => {
+    ['sourceLevelId', 'drawnOn', 'layer', 'plateHeightFt', 'fasciaFinish', 'fasciaColor', 'soffitFinish'].forEach(key => {
       if (key in was) small[key] = was[key]; else delete small[key];
     });
     const own = (Array.isArray(was.own) ? was.own : []).filter(k => [...ROOF_OWN_KEYS, 'fasciaFinish'].includes(k));
@@ -4688,26 +4848,66 @@
       raiseRow.dataset.roofRaiseHeel = 'lone';
       box.append(raiseRow, roofHeelHint(items));
     }
-    // FASCIA COLOUR (jb, 29 Nov 2026): "the fascia of the roofs should be
-    // solid based on what the user selects ... default color white and lets
-    // allow black and then a colorbar for now". WHITE is stored as nothing.
-    // A joined roof's pieces all take it; the 3D paints the board this one
-    // colour whatever its finish (EXT. FINISH has the same three).
+    // FASCIA MATERIAL, FASCIA COLOUR, SOFFIT MATERIAL (jb, 29-30 Nov 2026):
+    // "the fascia of the roofs should be solid based on what the user
+    // selects ... default color white and lets allow black and then a
+    // colorbar", "can PFM be default materia with white and black and other
+    // colors options as they are added", "allow user to change soffit
+    // material (i need stucco for sure, get light and dark stucco)". Each
+    // default (PFM, WHITE on a painted board, vented PFM soffit) is stored
+    // as nothing. A joined roof's pieces all take them; EXT. FINISH has the
+    // same choices.
     {
       const WTc = window.DraftWallTypes;
       const targets = joined ? kin : items;
+      const selectRow = (label, key, list, nowId, defaultId) => {
+        const row = document.createElement('div');
+        row.dataset.propRow = label.toLowerCase();
+        const name = document.createElement('div');
+        name.className = 'props-title';
+        name.textContent = label;
+        const select = document.createElement('select');
+        select.className = 'prop-field';
+        select.dataset.roofMaterial = key;
+        select.append(...list.map(f => {
+          const o = document.createElement('option');
+          o.value = f.id;
+          o.textContent = f.label;
+          return o;
+        }));
+        select.value = nowId;
+        select.addEventListener('change', () => {
+          const word = select.value === defaultId ? null : select.value;
+          // A piece with its own (SPECIAL) fascia material keeps it.
+          const to = key === 'fasciaFinish' && joined
+            ? targets.filter(r => !(Array.isArray(r.own) && r.own.includes('fasciaFinish'))) : targets;
+          const refusal = editRoofs(to.length ? to : targets, roof => { if (word) roof[key] = word; else delete roof[key]; return null; });
+          if (refusal) sayOnStrip(refusal);
+          again();
+        });
+        row.append(name, select);
+        return row;
+      };
+      const materialId = WTc.fasciaFinishIdOf(items[0]);
+      box.append(selectRow('FASCIA MATERIAL', 'fasciaFinish', WTc.FASCIA_FINISHES, materialId, WTc.DEFAULT_FASCIA_FINISH_ID));
+      const painted = WTc.fasciaPainted(materialId);
       const nowHex = WTc.fasciaColourOf(items[0]);
-      const stock = WTc.FASCIA_COLOURS;
+      const stock = WTc.fasciaColoursFor(materialId);
       const allSame = targets.every(r => WTc.fasciaColourOf(r) === nowHex);
-      const current = !allSame ? null : (stock.find(([, hex]) => hex === nowHex)?.[0] || 'custom');
+      const picked = targets.some(r => WTc.fasciaColourPickedOf(r));
+      const current = !allSame ? null
+        : (!painted && !picked ? 'material' : (stock.find(([, hex]) => hex === nowHex)?.[0] || 'custom'));
       const setColour = hex => {
-        const word = hex === WTc.DEFAULT_FASCIA_COLOUR ? null : hex;
+        const word = hex === null || (painted && hex === WTc.DEFAULT_FASCIA_COLOUR) ? null : hex;
         const refusal = editRoofs(targets, roof => { if (word) roof.fasciaColor = word; else delete roof.fasciaColor; return null; });
         if (refusal) sayOnStrip(refusal);
         again();
       };
-      const row = propRow('FASCIA COLOUR', stock.map(([id]) => [id, id.toUpperCase()]), current,
-        id => setColour(stock.find(([sid]) => sid === id)[1]));
+      // A board in a wall finish wears that finish's colour until one is
+      // picked: AS FINISH puts it back.
+      const chips = [...(painted ? [] : [['material', 'AS FINISH']]), ...stock.map(([id]) => [id, id.toUpperCase()])];
+      const row = propRow('FASCIA COLOUR', chips, current,
+        id => setColour(id === 'material' ? null : stock.find(([sid]) => sid === id)[1]));
       row.dataset.roofFasciaColour = '1';
       const pick = document.createElement('input');
       pick.type = 'color';
@@ -4717,6 +4917,7 @@
       pick.addEventListener('change', () => setColour(pick.value.toLowerCase()));
       row.querySelector('.chip-row').append(pick);
       box.append(row);
+      box.append(selectRow('SOFFIT MATERIAL', 'soffitFinish', WTc.SOFFIT_FINISHES, WTc.soffitFinishIdOf(items[0]), WTc.DEFAULT_SOFFIT_FINISH_ID));
     }
     // SITS ON (Movie, 27 Oct: "cut the roof how it is now and drop it down to
     // match the one beside it" -- "we shouldn't drop it automatically but
@@ -4794,6 +4995,7 @@
             const G = window.DraftGeometry2D;
             roof.edges = G && G.gableJogKinds ? G.gableJogKinds(roof.points, kinds) : kinds;
             roof.follows = 'none';
+            setRoofGableOpen(roof, index, false);   // a new gable starts with its wall
             return null;
           });
           again();
@@ -4808,6 +5010,16 @@
           box.append(head2);
         }
         if (kind === 'gable') {
+          // ON / OFF (jb, 30 Nov 2026: "yes on and off for those"): OFF
+          // leaves the side open, the rake board with no wall under it.
+          const isOpen = !!window.DraftGeometry2D.roofGableOpen(lone, index);
+          box.append(propRow('GABLE WALL', [['on', 'ON'], ['off', 'OFF']], isOpen ? 'off' : 'on', id => {
+            if ((id === 'off') === isOpen) return;
+            editRoofs([lone], roof => { setRoofGableOpen(roof, index, id === 'off'); return null; });
+            sayOnStrip(id === 'off' ? 'GABLE WALL OFF -- this side is open, the rake board only.'
+              : 'GABLE WALL ON -- a wall fills under this side again.');
+            again();
+          }));
           box.append(propField('SET BACK FROM ROOF EDGE', roofOverhangs(lone)[index], ft => {
             const refusal = editRoofs([lone], roof => setGableWallAt(roof, index, ft));
             if (!refusal) sayOnStrip(ft > 0 ? `GABLE WALL set back ${window.DraftFormatters.formatArchitecturalInches(ft * 12)} -- the roof edge stays, the rake overhangs it.`
@@ -5139,6 +5351,20 @@
       note.textContent = 'SHELVES: pick one piece to edit its shelves';
       box.append(note);
     }
+    // ITS SIDE PANELS (jb, 30 Nov 2026: "allow user to turn on or off the
+    // side panels for each side" -- "Left & right"): LEFT and RIGHT as you
+    // stand in front of it, each on or off; floor to the top shelf, the
+    // piece's depth, the shelf's thickness.
+    if (shelfKinds) {
+      [['LEFT PANEL', 'panelL'], ['RIGHT PANEL', 'panelR']].forEach(([label, key]) => {
+        const row = propRow(label, [['on', 'ON'], ['off', 'OFF']],
+          agreedOn(items, f => (f[key] === true ? 'on' : 'off')), id => {
+            commitFixtureEdits(items.map(f => ({ item: f, patch: { [key]: id === 'on' ? true : null } })));
+          });
+        row.dataset.builtInPanel = key === 'panelL' ? 'left' : 'right';
+        box.append(row);
+      });
+    }
     // THE ROD: a CLOSET SHELF's goes on or off; a ROD is all rod.
     if (every('closetshelf')) {
       box.append(propRow('ROD', [['on', 'ON'], ['off', 'OFF']],
@@ -5332,6 +5558,12 @@
     // A BEAM IS A ROW: AUTO BEAM lays one in pieces post to post, and a
     // click takes the whole row, so the panel answers for all of it.
     beam: items => (items.length ? { title: 'BEAM', node: beamPropsNode(items) } : null),
+    // A RAILING (jb, 30 Nov 2026): GUARD / HANDRAIL, WOOD / METAL, heights,
+    // balusters, posts and rails (model/25).
+    railing: items => window.ModelRailings?.panel(items) || null,
+    // A DECK STAIR (jb, 30 Nov 2026): width, risers, open / closed, the pad
+    // and the ground under it (model/26).
+    deckstair: items => window.ModelDeckStairs?.panel(items) || null,
     // A NOTE'S LOOK (jb, 10 Nov): pointer, its line and end, text size and
     // font, node, justification, turn, box.
     note: items => (items.length ? { title: 'NOTE', node: notePropsNode(items) } : null),

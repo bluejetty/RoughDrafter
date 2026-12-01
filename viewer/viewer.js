@@ -249,7 +249,7 @@
     $('drop-hint').hidden = state.faces.length > 0;
     document.title = `${state.name} - ${state.brand}`;
     const c = built.counts;
-    const extra = [[c.windows, 'windows'], [c.doors, 'doors'], [c.stairs, 'stairs'], [c.decks, 'decks'], [c.beams, 'beams'], [c.posts, 'posts'], [c.holograms, 'holograms']]
+    const extra = [[c.windows, 'windows'], [c.doors, 'doors'], [c.stairs, 'stairs'], [c.decks, 'decks'], [c.beams, 'beams'], [c.posts, 'posts'], [c.railings, 'railings'], [c.holograms, 'holograms']]
       .filter(([n]) => n > 0).map(([n, w]) => `, ${n} ${n === 1 ? w.replace(/s$/, '') : w}`).join('');
     setStatus(`${state.name}: ${c.walls} walls, ${c.foundationWalls} foundation walls, ${c.floors} floors, ${c.roofs} roofs, ${c.gables} gable ends${extra}`
       + ` (${Math.round(performance.now() - t0)} ms)`, !state.faces.length);
@@ -278,7 +278,7 @@
     // The EXPORT panel floats over the stage: presses on it are its own.
     // So is the view-button bar on a sheet (?embed=1), the NOTEPAD, its
     // tab, the bone at the foot, and the WALK thumb pad.
-    const onPanel = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk-pad'));
+    const onPanel = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk, #walk-pad'));
     stage.addEventListener('contextmenu', e => { if (!onPanel(e)) e.preventDefault(); });
     stage.addEventListener('pointerdown', e => {
       if (!state.camera || onPanel(e)) return;

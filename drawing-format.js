@@ -668,6 +668,8 @@ if (!window.DraftDrawingFormat) {
     if ((kind === 'closetshelf' || kind === 'rod') && pos(fixture?.rodH) != null) out.rodH = pos(fixture.rodH);
     if (kind === 'closetshelf' && pos(fixture?.rodOff) != null) out.rodOff = pos(fixture.rodOff);
     if (kind === 'closetshelf' && fixture?.rodOn === false) out.rodOn = false;
+    if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelL === true) out.panelL = true;
+    if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelR === true) out.panelR = true;
     if (kind === 'sidepanel' && pos(fixture?.height) != null) out.height = pos(fixture.height);
     return out;
   };
@@ -1449,6 +1451,15 @@ if (!window.DraftDrawingFormat) {
             ? roof.edgeHeelIn.map(value => Math.min(48, Math.max(0, number(value, 0)))) : null;
           return heel && heel.some(v => v > 0) ? { edgeHeelIn: heel } : {};
         })()),
+        // GABLE WALL ON / OFF PER EDGE (jb, 30 Nov 2026: "yes on and off
+        // for those"). true = that gable edge is OPEN: its rake board only,
+        // no gable wall under it. Kept only when it matches the ring and
+        // opens something.
+        ...((() => {
+          const open = Array.isArray(roof?.edgeOpen) && roof.edgeOpen.length === points.length
+            ? roof.edgeOpen.map(value => value === true) : null;
+          return open && open.some(Boolean) ? { edgeOpen: open } : {};
+        })()),
         // RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026), inches, + or -.
         // Kept only when it moves the roof, clamped to what the roof allows.
         ...((() => {
@@ -1513,6 +1524,10 @@ if (!window.DraftDrawingFormat) {
         // ITS COLOUR (jb, 29 Nov 2026), '#rrggbb'; absent is white.
         ...(typeof roof?.fasciaColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.fasciaColor)
           ? { fasciaColor: roof.fasciaColor.toLowerCase() } : {}),
+        // ITS SOFFIT'S MATERIAL (jb, 30 Nov 2026), a word off wall-types'
+        // SOFFIT_FINISHES; absent is the vented PFM soffit.
+        ...(typeof roof?.soffitFinish === 'string' && /^[a-z0-9_-]{1,40}$/i.test(roof.soffitFinish)
+          ? { soffitFinish: roof.soffitFinish } : {}),
         // THE SETTINGS A PIECE KEEPS FOR ITSELF (jb, 15 Nov 2026: MAIN ROOF
         // and the SPECIAL CASE, model/15). Absent, the piece follows its
         // assembly's MAIN ROOF; the values themselves are on the record.
@@ -1720,6 +1735,23 @@ if (!window.DraftDrawingFormat) {
       || (samePoint(a.start, b.end) && samePoint(a.end, b.start)))), env.drops).filter(Boolean);
   };
 
+  // A RAILING (jb, 30 Nov 2026): one straight run of a deck or stairwell
+  // guard or a stair handrail. railings.js owns what one is (DraftRailings
+  // .clean); a page without it keeps the list as it came, so nothing is lost.
+  // Ids are strings (`railing-N`), one record per id.
+  const railings = (rawRailings, levelIds, env = {}) => {
+    const raw = Array.isArray(rawRailings) ? rawRailings : [];
+    const R = typeof window !== 'undefined' ? window.DraftRailings : null;
+    if (!R || typeof R.clean !== 'function') return raw.filter(r => r && typeof r === 'object');
+    const seen = new Set();
+    return collectRefusals(raw, raw.map(item => {
+      const read = R.clean(item, { levelIds });
+      if (!read || seen.has(read.id)) return null;
+      seen.add(read.id);
+      return read;
+    }), env.drops).filter(Boolean);
+  };
+
   // A stair placed from the top nosing: start is the upper-floor nosing at
   // the opening, end fixes the downhill direction of the first run, and the
   // rise / riser count re-derive from the level heights on load. Handrail
@@ -1736,6 +1768,15 @@ if (!window.DraftDrawingFormat) {
     const left = side(raw?.left), right = side(raw?.right);
     return left || right ? { lock: { ...(left ? { left } : {}), ...(right ? { right } : {}) } } : {};
   };
+  // A DECK STAIR (jb, 30 Nov 2026): one straight outside flight off a deck's
+  // edge down to its concrete pad. deck-stairs.js owns what one is
+  // (DraftDeckStairs.clean); a page without it keeps the list as it came.
+  const deckStairs = (raw, levelIds) => {
+    const DS = typeof window !== 'undefined' ? window.DraftDeckStairs : null;
+    if (!DS) return (Array.isArray(raw) ? raw : []).filter(r => r && typeof r === 'object');
+    return DS.cleanList(raw, { levelIds });
+  };
+
   const stairs = (rawStairs, levelIds) => {
     const seen = new Set();
     return (Array.isArray(rawStairs) ? rawStairs : []).map(stair => {
@@ -3427,7 +3468,9 @@ if (!window.DraftDrawingFormat) {
     columns,
     superNodes,
     beams,
+    railings,
     stairs,
+    deckStairs,
     notes,
     roomTags,
     FLOORING_TYPES,

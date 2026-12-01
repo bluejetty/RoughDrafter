@@ -966,8 +966,14 @@
       elevationMarks: name => (drawing?.elevationMarks || []).filter(m => m.cut === name),
       // EVERY LEVEL'S STAIRS, not the active level's: a section cuts them all.
       stairs: () => drawing?.stairs || [],
+      // EVERY DECK STAIR (jb, 30 Nov 2026), for the elevations and sections
+      // (model/26-deck-stairs.js, deck-stairs.js).
+      deckStairs: () => drawing?.deckStairs || [],
       // EVERY LEVEL'S FIXTURES, for the bath pieces a section looks at.
       fixtures: () => drawing?.fixtures || [],
+      // EVERY LEVEL'S RAILINGS (jb, 30 Nov 2026), for the elevations and
+      // sections (model/25-railings.js, railings.js).
+      railings: () => drawing?.railings || [],
       // MAIN WINDOWS / MAIN DOORS: frames, mullions, colours (15-panels openingLookNode).
       openingLook: () => window.DraftDrawingFormat.openingLook?.(drawing?.openingLook),
       floorOpenings: floorId => (drawing?.surfaceOpenings || [])
@@ -1660,6 +1666,37 @@
         });
         dimsShowBox.append(btn);
       });
+      // REGENERATE (jb, 30 Nov 2026: "delete them all off a LEVEL/LAYER and
+      // then redraw the autodims"), model/12 regenerateAutoDims. Up only
+      // where this level and layer has auto strings, or had some taken off.
+      const regenBtn = document.createElement('button');
+      regenBtn.type = 'button';
+      regenBtn.className = 'sel-chip';
+      regenBtn.dataset.autoDimsRegen = '';
+      regenBtn.textContent = 'REGENERATE';
+      regenBtn.title = 'REGENERATE AUTO DIMS -- take every auto dimension off this level and layer and lay the full set again (HAND DIMS stay; UNDO puts them back)';
+      regenBtn.addEventListener('click', () => {
+        if (!drawing) return;
+        const levelId = activeLevelId(), view = activeViewId() || 'plan';
+        const result = regenerateAutoDims(levelId, view);
+        if (result === -1) {
+          sayOnStrip('REGENERATE needs walls or an outline with some size on this level first.');
+          return;
+        }
+        dimsHidden = { ...dimsHidden, auto: false };
+        try { localStorage.setItem('model.dimsHidden', JSON.stringify(dimsHidden)); } catch (e) {}
+        const gone = new Set(result.removed);
+        if (selection.some(en => en.type === 'dimension' && gone.has(en.item))) {
+          setSelection(selection.filter(en => !(en.type === 'dimension' && gone.has(en.item))));
+        }
+        const level = (drawing.levels || []).find(entry => Number(entry.id) === Number(levelId));
+        sayOnStrip(`AUTO DIMS REGENERATED on ${levelLabel(levelId, level && level.name)}: `
+          + `${result.removed.length} off, ${result.placed.length} laid fresh. Deleted pieces are back, `
+          + 'moved rows and text are reset. HAND DIMS untouched. UNDO puts it back.');
+        buildChrome();
+        paint();
+      });
+      dimsShowBox.append(regenBtn);
       // DIM SCALE (Movie, 25 Oct: "a secondary method to change the scale
       // (not linked to the layout view)"). The first choice follows the
       // level's LAYOUT sheet and says which scale that is; any other is his,
@@ -1759,6 +1796,12 @@
     const any = strings || groundChips;
     const rowsBtn = dimsShowBox.querySelector('[data-auto-rows]');
     if (rowsBtn) rowsBtn.hidden = !(levelHasAutoDims() || autoRowsOff(activeLevelId(), activeViewId() || 'plan').length);
+    const regenBtn = dimsShowBox.querySelector('[data-auto-dims-regen]');
+    if (regenBtn) {
+      const lv = activeLevelId(), vw = activeViewId() || 'plan';
+      regenBtn.hidden = activeLevelId() === SITE_LEVEL_ID || !(levelHasAutoDims() || autoRowsOff(lv, vw).length
+        || autoPointsOff(lv, vw).length || autoPiecesOff(lv, vw).length);
+    }
     const footBtn = dimsShowBox.querySelector('[data-site-footprint]');
     if (footBtn) {
       footBtn.hidden = !foot;
@@ -2474,6 +2517,12 @@
         // straight past the fixture and beam passes, and well before the
         // selection highlight and the dimension strings).
         paintStairs();
+        // THE RAILINGS (jb, 30 Nov 2026), model/25: over the stairs and the
+        // deck they stand on, and a deck's GUARD NEEDED edges.
+        window.ModelRailings?.paint(ctx);
+        // THE DECK STAIRS (jb, 30 Nov 2026), model/26: off the deck's edge
+        // down to their concrete pads.
+        window.ModelDeckStairs?.paint(ctx);
         // ── BEAMS AND COLUMNS ON TOP (jb, 28 Nov 2026: "can you bring the
         // BEAM and columns to the top layer") ─────────────────────────────
         // A beam running along a stairwell was buried under the stair's

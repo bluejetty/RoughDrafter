@@ -2552,8 +2552,8 @@ if (!window.DraftRender2D) {
   //   a SIDE PANEL  the 3/4" board, wood filled, outlined
   //   a ROD       a LIGHT DASHED line along the wall at its distance off it
   //               (jb: "rail should be drawn dashed line", "also lighter line")
-  // A PANTRY SHELF says how many shelves it holds, a CLOSET SHELF "SHELF &
-  // ROD", once the plan is near enough to read them.
+  // A PANTRY SHELF says how many shelves it holds, once the plan is near
+  // enough to read it; a CLOSET SHELF says nothing (jb, 1 Dec 2026).
   const WOOD_FILL = 'rgba(214, 178, 122, 0.42)';
   const WOOD_PANEL_FILL = 'rgba(201, 150, 90, 0.85)';
   function drawBuiltIn2D(ctx, fixture, env, { P, rect, a0, a1, cBack, cFront, pxPerFt }) {
@@ -2578,6 +2578,16 @@ if (!window.DraftRender2D) {
       [...new Set(parts.shelves.map(sh => sh.d).filter(d => d < deepest - 1e-6))]
         .forEach(d => seg(P(a0, at(d)), P(a1, at(d))));
       ctx.restore();
+      // ITS SIDE PANELS (jb, 30 Nov 2026), each the board at its end, the
+      // piece's depth deep, filled as a SIDE PANEL is.
+      const ends = window.DraftFixtureGeometry.builtInPanelEnds(fixture);
+      const t = Math.min(parts.thick, (a1 - a0) / 2);
+      [[ends.lo, a0, a0 + t], [ends.hi, a1 - t, a1]].forEach(([on, b0, b1]) => {
+        if (!on) return;
+        rect(b0, b1, cBack, at(parts.depth));
+        ctx.fillStyle = WOOD_PANEL_FILL; ctx.fill();
+        ctx.lineWidth = 0.8; ctx.stroke();
+      });
     }
     if (parts.rod) {
       const inset = Math.min(2 / 12, (a1 - a0) / 4);
@@ -2586,9 +2596,11 @@ if (!window.DraftRender2D) {
       seg(P(a0 + inset, at(parts.rod.off)), P(a1 - inset, at(parts.rod.off)));
       ctx.restore();
     }
+    // A CLOSET SHELF CARRIES NO WORDS (jb, 1 Dec 2026: "the shef and rod
+    // doesn't need the 'SHELF AND ROD' text"): its wood and dashed rod say it.
     const word = parts.kind === 'pantryshelf'
       ? `${parts.shelves.length} ${parts.shelves.length === 1 ? "SHELF" : "SHELVES"}`
-      : parts.kind === 'closetshelf' ? (parts.rod ? 'SHELF & ROD' : 'SHELF') : null;
+      : null;
     if (word && pxPerFt > 14 && (a1 - a0) * pxPerFt > 50) {
       const depth = parts.shelves.length ? Math.max(...parts.shelves.map(sh => sh.d)) : 0;
       const off = parts.rod && parts.rod.off < depth ? (parts.rod.off + depth) / 2 : depth / 2;
@@ -3657,7 +3669,7 @@ if (!window.DraftRender2D) {
         });
       });
       // The U gap line: the rail or wall the 4.5" between the runs is for.
-      if (parts.gap) {
+      if (parts.gap && !(brk && brk.hideGap)) {
         const a = pt(parts.gap[0]), b = pt(parts.gap[1]);
         ctx.lineWidth = 2.5;
         ctx.beginPath(); line(a.x, a.y, b.x, b.y); ctx.stroke();

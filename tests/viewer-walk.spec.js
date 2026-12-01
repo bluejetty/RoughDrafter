@@ -118,7 +118,7 @@ test('the keys walk you, a drag looks round, and the plain painter draws half si
   expect(await p.evaluate(() => DraftViewerWalk.walker.pitch)).toBeLessThan(-15);
 });
 
-test('the thumb pad steers: a bit to the side turns you slowly as you walk on, right over turns faster; A / D only sidestep', async ({ page: p }) => {
+test('the thumb pad walks forward and back only: a bit to the side turns you as you walk on, right over turns you on the spot; A / D only sidestep', async ({ page: p }) => {
   // jb, 29 Nov 2026: "forward to the side a bit would go forward and angle a
   // bit slowly turn". Upstairs, in the open middle of the second floor.
   await viewer(p);
@@ -140,12 +140,25 @@ test('the thumb pad steers: a bit to the side turns you slowly as you walk on, r
   expect(bit.z).toBeLessThan(8 - 2.5);
   expect(bit.yaw).toBeLessThan(-0.5);
   expect(bit.yaw).toBeGreaterThan(-5);   // a tiny bit at a time
-  // Right over: turns faster, easing in like a person leaning into a turn
-  // (about 17 degrees in the first second), and steps right too.
+  // jb, 30 Nov 2026: "he can only go FORWARD and BACKWARD, if he presses to
+  // the side he will slow down and start to turn (in spot, not advancing)".
+  // Right over: no step at all, a turn on the spot, easing in like a person
+  // leaning into a turn (about 17 degrees in the first second).
   const over = await run(1, 0, 1);
+  expect(Math.hypot(over.x, over.z - 8)).toBeLessThan(0.01);
   expect(over.yaw).toBeLessThan(-10);
   expect(over.yaw).toBeGreaterThan(-20);
-  expect(over.x).toBeGreaterThan(0.5);
+  // Right over with a touch forward: as good as on the spot.
+  const nearly = await run(0.97, -0.24, 1);
+  expect(Math.hypot(nearly.x, nearly.z - 8)).toBeLessThan(0.2);
+  // Halfway over: walks on, slower than straight ahead, with no sidestep.
+  const half = await run(0.55, -0.83, 1);
+  const ahead = await run(0, -1, 1);
+  expect(8 - half.z).toBeGreaterThan(0.5);
+  expect(8 - half.z).toBeLessThan((8 - ahead.z) * 0.6);
+  expect(Math.abs(half.x)).toBeLessThan(0.5);
+  // Back and over: backs up slowly while turning.
+  expect((await run(0.5, 0.86, 1)).z).toBeGreaterThan(8.5);
   // Left turns left.
   expect((await run(-0.6, -0.8, 1)).yaw).toBeGreaterThan(3);
   // The real pad, by mouse: push the knob right and you turn right.
@@ -160,11 +173,19 @@ test('the thumb pad steers: a bit to the side turns you slowly as you walk on, r
   const yaw = await p.evaluate(() => DraftViewerWalk.walker.yaw);
   expect(yaw).toBeGreaterThan(180);
   expect(yaw).toBeLessThan(359);
-  // Let go and the turn settles out within a second.
-  await p.waitForTimeout(1000);
-  const settled = await p.evaluate(() => DraftViewerWalk.walker.yaw);
-  await p.waitForTimeout(300);
-  expect(await p.evaluate(() => DraftViewerWalk.walker.yaw)).toBe(settled);
+  // Let go and the turn settles out in about a second -- of WALK time,
+  // stepped here: the page's own frames each count at most 0.06 s (walk.js),
+  // so on a slow machine a second on the clock is less than a second of
+  // walking and the turn had not died away when it was read (CI, 30 Nov
+  // 2026). From right over (25 deg/s) the ease-out (PAD_TURN_EASE / 2) is
+  // under the 0.05 deg/s stop after about 1.2 s, so 1.5 s is allowed.
+  const settledAfter = secs => p.evaluate(secs => {
+    const W = DraftViewerWalk;
+    for (let t = 0; t < secs; t += 0.05) W.step(0.05);
+    return W.walker.yaw;
+  }, secs);
+  const settled = await settledAfter(1.5);
+  expect(await settledAfter(0.3)).toBe(settled);
   // D is still a plain sidestep: no turn.
   await p.evaluate(() => { DraftViewerWalk.walker.yaw = 0; });
   await p.keyboard.down('d');
@@ -305,10 +326,11 @@ test('the edge of a stairwell holds you back like a rail: you do not drop to the
 });
 
 // jb, 29 Nov 2026: tilt the view "15degrees upward or 15degree downward"
+// (30 Nov: "make the head angle 8 degree rather than 15 degree")
 // on the stairs, starting "about 1-6 back" from the first step, full "by 0
 // ft", level again on the floor, and "if they move back tilt back ... to
 // original location". Up is a negative pitch.
-test('the eye tilts 15 degrees up or down on a stair, from 1\'-6" before the first step, and back to your own look off it', async ({ page: p }) => {
+test('the eye tilts 8 degrees up or down on a stair, from 1\'-6" before the first step, and back to your own look off it', async ({ page: p }) => {
   await viewer(p);
   await p.setInputFiles('#file', TIMBER);
   await p.waitForFunction(() => DraftViewer.state.faces.some(f => f.kind === 'landing' && f.pts.some(q => q.y > 2)));
@@ -332,21 +354,21 @@ test('the eye tilts 15 degrees up or down on a stair, from 1\'-6" before the fir
     return seen;
   }, [from, legs, look]);
   // Up from the main floor: level until 1'-6" short of the first step (its
-  // edge is at z = -12.5), the full 15 up on the stair, level on the 2ND FL.
+  // edge is at z = -12.5), the full 8 up on the stair, level on the 2ND FL.
   const up = await trace({ x: -3.3, y: 0, z: -9, kind: 'floor', group: 'L3' }, [['fwd', 0, 1.5], ['fwd', 90, 5]]);
   const floorBit = up.filter(s => !s.end && s.kind === 'floor' && s.feet < 1);
   floorBit.filter(s => s.z > -12.5 + 1.6 + 0.45).forEach(s => expect(s.tilt).toBeCloseTo(0, 5));
-  expect(Math.min(...floorBit.map(s => s.tilt))).toBeLessThan(-8);
-  up.filter(s => !s.end && s.kind === 'stair').forEach(s => expect(s.tilt).toBeCloseTo(-15, 5));
+  expect(Math.min(...floorBit.map(s => s.tilt))).toBeLessThan(-4);
+  up.filter(s => !s.end && s.kind === 'stair').forEach(s => expect(s.tilt).toBeCloseTo(-8, 5));
   expect(up[up.length - 1]).toMatchObject({ kind: 'floor' });
   expect(up[up.length - 1].tilt).toBeCloseTo(0, 5);
-  // Down from the 2ND FL: 15 down on the flight, level at the foot.
+  // Down from the 2ND FL: 8 down on the flight, level at the foot.
   const down = await trace({ x: -20, y: 9.32, z: -17, kind: 'floor', group: 'L5' }, [['fwd', 270, 3.5], ['fwd', 180, 3]]);
-  down.filter(s => !s.end && s.kind === 'stair').forEach(s => expect(s.tilt).toBeCloseTo(15, 5));
+  down.filter(s => !s.end && s.kind === 'stair').forEach(s => expect(s.tilt).toBeCloseTo(8, 5));
   expect(down[down.length - 1].tilt).toBeCloseTo(0, 5);
   // Step toward the stair and back: the eye goes back to your own look.
   const back = await trace({ x: -3.3, y: 0, z: -10.3, kind: 'floor', group: 'L3' }, [['fwd', 0, 0.3], ['back', null, 0.6]], -5);
-  expect(Math.min(...back.filter(s => !s.end).map(s => s.look))).toBeLessThan(-10);
+  expect(Math.min(...back.filter(s => !s.end).map(s => s.look))).toBeLessThan(-7);
   expect(back[back.length - 1].tilt).toBeCloseTo(0, 5);
   expect(await p.evaluate(() => DraftViewerWalk.walker.pitch)).toBe(-5);
 });
@@ -448,4 +470,59 @@ test('outside, you walk on past the edge of the grass at the same height, and ba
   expect(r.out.kind).toBe('ground');
   expect(r.back.z).toBeLessThan(r.edge - 2);
   expect(r.back.feet).toBeCloseTo(r.y, 5);
+});
+
+// jb, 30 Nov 2026: "put that button over the actual 3D screen at the bottom
+// at the same height as the bone button, but to the right of the bone button
+// about halfway to the blue bar (centered between) so the user will notice
+// it more"; then "put WALK / DRONE on one button same button just go back
+// and forth" and "light up the word being used at the time".
+test('WALK / DRONE sits on the picture, level with the bone, halfway from the bone to the right bar, clear of the thumb pad', async ({ page: p }) => {
+  for (const size of [{ width: 1366, height: 680 }, { width: 1024, height: 768 }, { width: 390, height: 800 }, { width: 360, height: 740 }, { width: 320, height: 640 }]) {
+    await p.setViewportSize(size);
+    await viewer(p);
+    const walk = p.locator('#walk');
+    await expect(walk).toHaveText('WALKDRONE');
+    await expect(walk).toBeEnabled();
+    // jb: "light up the word being used at the time": DRONE lit out here.
+    const gold = 'rgb(240, 180, 41)';
+    const bg = sel => p.locator(sel).evaluate(e => getComputedStyle(e).backgroundColor);
+    expect(await bg('#walk .wm-drone')).toBe(gold);
+    expect(await bg('#walk .wm-walk')).not.toBe(gold);
+    const stage = await p.locator('#stage').boundingBox();
+    const w = await walk.boundingBox();
+    const bone = await p.locator('#bone-foot').boundingBox();
+    // On the picture, not in a side bar.
+    expect(w.x).toBeGreaterThanOrEqual(stage.x);
+    expect(w.x + w.width).toBeLessThanOrEqual(stage.x + stage.width);
+    // Level with the bone: middles within 2px.
+    expect(Math.abs((w.y + w.height / 2) - (bone.y + bone.height / 2))).toBeLessThanOrEqual(2);
+    // Right of the bone.
+    expect(w.x).toBeGreaterThan(bone.x + bone.width);
+    // On a wide picture, centred halfway between the bone and the right bar.
+    if (size.width >= 820) {
+      const want = stage.x + stage.width * 0.75;
+      expect(Math.abs(w.x + w.width / 2 - want)).toBeLessThanOrEqual(2);
+    }
+    // Pressing it walks, and the thumb pad that comes up does not run under it.
+    await walk.click();
+    await expect(p.locator('#walk-pad')).toBeVisible();
+    await expect(walk).toHaveClass(/lit/);
+    expect(await bg('#walk .wm-walk')).toBe(gold);
+    expect(await bg('#walk .wm-drone')).not.toBe(gold);
+    // The pad is round: the button's nearest corner stays outside its rim.
+    const pad = await p.locator('#walk-pad').boundingBox();
+    const cx = pad.x + pad.width / 2, cy = pad.y + pad.height / 2;
+    const nx = Math.max(w.x, Math.min(cx, w.x + w.width)), ny = Math.max(w.y, Math.min(cy, w.y + w.height));
+    expect(Math.hypot(nx - cx, ny - cy)).toBeGreaterThan(pad.width / 2);
+    // The hint text at the bottom left never reaches it.
+    await walk.click();
+    await expect(p.locator('#walk-pad')).toBeHidden();
+    expect(await bg('#walk .wm-drone')).toBe(gold);
+    const help = p.locator('#help');
+    if (await help.isVisible()) {
+      const h = await help.boundingBox();
+      expect(h.x + h.width).toBeLessThan(w.x);
+    }
+  }
 });

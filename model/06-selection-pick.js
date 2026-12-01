@@ -377,6 +377,8 @@
     if (filterAllows('roof')) pickRoofs(levelId).forEach(item => out.push({ type: 'roof', item, parts: ring(item) }));
     if (filterAllows('hole') && Number(levelId) === Number(activeLevelId())) handHolesShown().forEach(item => out.push({ type: 'hole', item, parts: ring(item) }));
     if (filterAllows('beam')) beams().forEach(item => out.push({ type: 'beam', item, parts: seg(item), open: true }));
+    if (filterAllows('railing') && Number(levelId) === Number(activeLevelId())) (window.ModelRailings?.list() || [])
+      .forEach(item => out.push({ type: 'railing', item, parts: seg(item), open: true }));
     if (filterAllows('column')) columns().filter(c => c.point)
       .forEach(item => out.push({ type: 'column', item, parts: [[item.point]], open: true }));
     if (filterAllows('fenestration')) {
@@ -390,6 +392,10 @@
         if (geo) out.push({ type: 'fixture', item, parts: [geo.corners, ...(geo.decks || [])] });
       });
     }
+    if (filterAllows('deckstair')) (window.ModelDeckStairs?.list() || []).forEach(item => {
+      const ring = window.ModelDeckStairs.footprintOf(item);
+      if (ring) out.push({ type: 'deckstair', item, parts: [ring] });
+    });
     if (filterAllows('stair')) {
       const levels = stairLevels();
       stairs().forEach(item => out.push({ type: 'stair', item, parts: stairRings(item, levels) }));
@@ -960,6 +966,25 @@
     const fixture = fixtureAt(worldPt);
     return fixture && selection.some(entry => entry.item === fixture) ? fixture : null;
   };
+  // AN END OF A PICKED SHELF OR ROD, held like a wall's (jb, 30 Nov 2026:
+  // "click on the edge than move it paralell like moving a wall"): within
+  // BUILT_IN_END_PX of one of its end edges (FG.builtInEndGrips), inside the
+  // piece or just past it. { fixture, end } or null; the nearest wins.
+  const BUILT_IN_END_PX = 7;
+  const builtInEndAt = worldPt => {
+    const FG = window.DraftFixtureGeometry;
+    const G = window.DraftGeometry2D;
+    if (!FG?.builtInEndGrips || !G) return null;
+    const all = drawing?.walls || [];
+    let best = null;
+    selection.forEach(entry => {
+      FG.builtInEndGrips(all, entry.item).forEach(grip => {
+        const d = G.pointToSegment(worldPt, { start: grip.a, end: grip.b }).d * view.scale;
+        if (d <= BUILT_IN_END_PX && (!best || d < best.d)) best = { fixture: entry.item, end: grip.end, d };
+      });
+    });
+    return best;
+  };
   const fixtureAt = worldPt => {
     const FG = window.DraftFixtureGeometry;
     if (!FG) return null;
@@ -1512,6 +1537,12 @@
       const dimension = dimensionAt(worldPt);
       if ((dimension) && take({ type: 'dimension', item: dimension })) return out;
     }
+    // A RAILING (jb, 30 Nov 2026), model/25: before the wall it may stand
+    // against, as a fixture is.
+    if (filterAllows('railing')) {
+      const railing = window.ModelRailings?.at(worldPt);
+      if (railing && take({ type: 'railing', item: railing })) return out;
+    }
     if (filterAllows('wall')) {
       if (takeAll('wall', segsAt(walls(), worldPt))) return out;
     }
@@ -1533,6 +1564,11 @@
     }
     // A STAIR BEATS THE FLOOR IT STANDS IN, which would otherwise take every
     // click inside the stairwell.
+    // A DECK STAIR (jb, 30 Nov 2026), model/26: its flight and its pad.
+    if (filterAllows('deckstair')) {
+      const deckStair = window.ModelDeckStairs?.at(worldPt);
+      if (deckStair && take({ type: 'deckstair', item: deckStair })) return out;
+    }
     if (filterAllows('stair')) {
       const stair = stairAt(worldPt);
       if ((stair) && take({ type: 'stair', item: stair })) return out;
@@ -1668,7 +1704,8 @@
       fixture: fixtures(), stair: stairs(), roof: pickRoofs(), roomtag: roomTags(), shape: shapes(),
       dimension: shownDimensions(), note: notes(), beam: beams(), column: columns(),
       hologram: holograms(), underlay: traceOn ? underlays() : [], hole: handHolesShown(),
-      ground: window.ModelGround?.shown() && drawing?.ground ? [drawing.ground] : [] };
+      ground: window.ModelGround?.shown() && drawing?.ground ? [drawing.ground] : [],
+      railing: window.ModelRailings?.list() || [] };
     // THE OPENINGS AND THEIR SHAPES IN ONE PASS. openingsOn resolves geometry
     // per opening, which is not free, and the highlight needs both the list
     // (to answer "is it still on screen") and the quad (to draw it). Calling
@@ -1784,7 +1821,7 @@
         ctx.restore();
         return;
       }
-      if (type === 'wall' || type === 'line' || type === 'beam') {
+      if (type === 'wall' || type === 'line' || type === 'beam' || type === 'railing') {
         const a = toS(item.start), b = toS(item.end);
         if (item.bulge) {
           // The halo follows the curve the line is drawn on.
@@ -1868,6 +1905,16 @@
             ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
             ctx.restore();
           }
+          // ITS END GRIPS (jb, 30 Nov 2026), a shelf's or rod's: each end
+          // edge drawn heavy, the edge to press and drag like a wall's.
+          (FG?.builtInEndGrips ? FG.builtInEndGrips(drawing?.walls || [], item) : []).forEach(grip => {
+            const a = toS(grip.a), b = toS(grip.b);
+            ctx.save();
+            ctx.lineWidth = 4;
+            ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+            ctx.restore();
+          });
         }
         return;
       }

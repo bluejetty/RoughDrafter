@@ -85,10 +85,30 @@
     }, 60);
   };
 
+  // A COLUMN PLACED ON A FLOOR LAYOUT HOLDS THAT FLOOR UP (jb, 30 Nov 2026:
+  // "trying to place a elephant foot with a short column under the deck at
+  // front and back but the post and elephant foot aren't materializing").
+  // The wall rule filed it on this level's WALLS plan, a post standing on
+  // this floor and carrying the storey above -- drawn there, never on the
+  // layout where it was pressed, and nowhere near the deck. A post under a
+  // floor stands on the level that frames it (framesFrom, the same level
+  // whose posts the layout draws lighter as `posts-below`): on the
+  // FOUNDATION plan under the lowest storey, where AUTO answers pile or
+  // elephant foot from the deck's height, else on the walls plan under.
+  const columnHome = (levelId, viewId) => {
+    if (viewId === 'floor' && typeof framesFrom === 'function') {
+      const from = framesFrom(levelId);
+      if (from != null && Number(from) !== Number(levelId)) {
+        return { levelId: Number(from), view: Number(from) === FOUNDATION_LEVEL_ID ? 'foundation' : 'plan' };
+      }
+    }
+    return { levelId, view: wallHomeView(viewId) };
+  };
+
   const placeColumn = at => {
-    const { levelId, viewId } = onActiveLevel();
+    const { levelId: activeId, viewId } = onActiveLevel();
     drawing.columns = drawing.columns || [];
-    const view = wallHomeView(viewId);
+    const { levelId, view } = columnHome(activeId, viewId);
     const probe = { point: { x: at.x, y: 0, z: at.z }, view };
     const auto = autoFootingFor(probe);
     return selectPlaced('column', addItem(drawing.columns, {
@@ -124,15 +144,99 @@
     drawing.nextRoomTagId = id + 1;
     // WITH A SMALL SQUARE FOR ITS SHAPE (Movie, 23 Oct): its corners drag
     // out to the walls, or stay a square for a drafter who wants only a name.
+    // ITS NAME FROM THE TAB LIST (jb, 30 Nov 2026): BEDROOM n unless Tab
+    // picked another before the press. AREA OFF (jb, 30 Nov 2026: "AREA OFF
+    // by default - just show the room name"); SHOW AREA turns it on.
+    const index = roomTagPick.armed ? roomTagPick.index : 0;
+    const tagName = roomTagOffer(index);
     const tag = selectPlaced('roomtag', addItem(drawing.roomTags, {
       id, at: { x: at.x, z: at.z }, levelId, view: 'plan',
-      name: 'ROOM', areaSqFt: 0, underMin: false, stamped: true, layer: ROOM_TAG_LAYER,
+      name: tagName, areaShown: false, areaSqFt: 0, underMin: false, stamped: true, layer: ROOM_TAG_LAYER,
       points: roomSquare(at),
     }));
+    roomTagPick.index = index;
+    roomTagPick.armed = false;
+    roomTagPick.tag = tag;
+    roomTagPick.name = tagName;
+    // THE PICK BOX MOVES TO THE NEW TAG at once, not at the next repaint.
+    paint();
     const name = document.querySelector('[data-prop-text="name"]');
     if (name) { name.focus(); name.select(); }
+    sayOnStrip(`${tagName} placed -- TAB / SHIFT+TAB for the next name, or type one.`);
     return tag;
   };
+
+  // ── TAB STEPS THE ROOM TAG'S NAME (jb, 30 Nov 2026) ────────────────────
+  // "can i have a few room names change by pressing tab when i'm placing
+  // it ... BEDROOM (1), WC (1), KITCHEN, LIVING RM, DINING RM, ENTRY,
+  // GARAGE, UTIL., MECH." BEDROOM and WC carry the next number free in the
+  // WHOLE HOUSE, every level: BEDROOM 1 placed, the next offered is BEDROOM
+  // 2 (and a BEDROOM 2 deleted is offered again). A WC 1 / WC 2 washroom
+  // dropped from BUILD is a tag named WC 1 / WC 2 too, so it counts. WC BF1
+  // and the like do not.
+  //
+  // Tab with the tag just dropped still picked (and its name not typed
+  // over) renames THAT tag; Tab before the press picks the name the next
+  // press puts down. Every press after a placed tag starts at BEDROOM again.
+  // Shift+Tab steps back. The list wraps.
+  const ROOM_TAG_NAMES = Object.freeze([
+    { base: 'BEDROOM', numbered: true }, { base: 'WC', numbered: true },
+    { base: 'KITCHEN' }, { base: 'LIVING RM' }, { base: 'DINING RM' },
+    { base: 'ENTRY' }, { base: 'GARAGE' }, { base: 'UTIL.' }, { base: 'MECH.' },
+  ]);
+  const roomTagPick = { index: 0, armed: false, tag: null, name: null };
+  const roomTagOffer = (index, skip = null) => {
+    const entry = ROOM_TAG_NAMES[((index % ROOM_TAG_NAMES.length) + ROOM_TAG_NAMES.length) % ROOM_TAG_NAMES.length];
+    if (!entry.numbered) return entry.base;
+    const ladder = new RegExp(`^${entry.base} ?(\\d+)$`);
+    const taken = new Set((drawing.roomTags || [])
+      .filter(t => t !== skip)
+      .map(t => ladder.exec(String(t.name || '').replace(/\s+/g, ' ').trim().toUpperCase()))
+      .filter(Boolean).map(m => Number(m[1])));
+    let n = 1;
+    while (taken.has(n)) n += 1;
+    return `${entry.base} ${n}`;
+  };
+  const roomTagJustPlaced = () => {
+    const tag = roomTagPick.tag;
+    return tag && selection.length === 1 && selection[0].item === tag
+      && (drawing.roomTags || []).includes(tag) && tag.name === roomTagPick.name ? tag : null;
+  };
+  // THE STRIP SAYS IT when the tool is armed (model/09 toolListeners).
+  const roomTagToolArmed = () => {
+    roomTagPick.armed = false;
+    roomTagPick.tag = null;
+    sayOnStrip(`ROOM TAG: click to place ${roomTagOffer(0)} -- TAB / SHIFT+TAB change the name.`);
+  };
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || activeTool !== 'roomtag') return;
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const target = event.target;
+    const nameBox = target instanceof HTMLElement && target.matches('[data-prop-text="name"]') ? target : null;
+    const typing = target instanceof HTMLElement
+      && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+    const tag = roomTagJustPlaced();
+    // A NAME BEING TYPED, or any other box, keeps Tab as the browser's.
+    if (typing && !(nameBox && tag && nameBox.value.trim().toUpperCase() === tag.name)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const step = event.shiftKey ? -1 : 1;
+    const len = ROOM_TAG_NAMES.length;
+    roomTagPick.index = (((roomTagPick.index + step) % len) + len) % len;
+    if (tag) {
+      tag.name = roomTagOffer(roomTagPick.index, tag);
+      roomTagPick.name = tag.name;
+      markDirty();
+      showSelectionProps();
+      paint();
+      const box = document.querySelector('[data-prop-text="name"]');
+      if (box) { box.focus(); box.select(); }
+      sayOnStrip(`${tag.name} -- TAB / SHIFT+TAB for the next name, or type one.`);
+      return;
+    }
+    if (!roomTagPick.armed) { roomTagPick.armed = true; if (step > 0) roomTagPick.index = 1; else roomTagPick.index = len - 1; }
+    sayOnStrip(`ROOM TAG: click to place ${roomTagOffer(roomTagPick.index)} -- TAB / SHIFT+TAB change the name.`);
+  }, true);
 
   // WHAT WAS JUST PLACED IS WHAT IS SELECTED, exactly as commitWall does for a
   // wall. It is also what gives the properties panel something to show: this
@@ -225,6 +329,7 @@
     return made;
   };
   const commitDrawnPiece = (from, to) => {
+    if (activeTool === 'railing' && window.ModelRailings) return window.ModelRailings.commit(from, to);
     if (activeTool !== 'line') {
       return { type: 'wall', item: commitWall(from, to, brushOptions('wall')) };
     }
@@ -467,9 +572,9 @@
     return true;
   }
   const SHED_SAYS = {
-    bearing: 'SINGLE SLOPE 1/3: click two points along the wall the roof sits on.',
-    slope: 'SINGLE SLOPE 2/3: click the EAVE side -- the way the roof slopes down.',
-    shape: 'SINGLE SLOPE 3/3: click the roof’s outline from above, overhang and all; close on the first corner or ENTER.',
+    bearing: 'SHED ROOF 1/3: click two points along the wall the roof sits on.',
+    slope: 'SHED ROOF 2/3: click the EAVE side -- the way the roof slopes down.',
+    shape: 'SHED ROOF 3/3: click the roof’s outline from above, overhang and all; close on the first corner or ENTER.',
   };
   const GABLE_SAYS = {
     bearing: 'GABLE ROOF 1/3: click two points along the wall one eave sits on.',
@@ -700,19 +805,53 @@
   // distance out from the wall; one along it uphill stands against the taller
   // wall, a gable cut FLUSH; the rest are the sloping ends, RAKES, overhanging
   // the end wall under them where one runs within 4 ft, else flush.
+  //
+  // ONE SLOPE, ONE EAVE (jb, 30 Nov 2026: "but it has a peak - the peak
+  // should be at the wall ?(only one half)"). He clicked the HOUSE wall the
+  // porch roof leans on as its line, so the outline's back edge lay ON the
+  // line and its front edge 13 ft downhill, and both read as eaves -- a
+  // ridge down the middle. Only the edge farthest downhill is the eave; any
+  // other edge along the line is the high side, flush against the wall.
+  // Where the line was the HIGH side, the eave hangs past the nearest wall
+  // under it running along it within 4 ft, else sits flush (an open porch).
   const shedEdges = (ring, s) => {
     const G = window.DraftGeometry2D;
     const ax = s.b.x - s.a.x, az = s.b.z - s.a.z, al = Math.hypot(ax, az);
     const along = { x: ax / al, z: az / al };
     const below = shedWallsBelow();
+    const parallelOff = (p, q) => {
+      const ex = q.x - p.x, ez = q.z - p.z, el = Math.hypot(ex, ez) || 1;
+      if (Math.abs((ex / el) * along.z - (ez / el) * along.x) >= Math.sin(10 * Math.PI / 180)) return null;
+      return (((p.x + q.x) / 2) - s.a.x) * s.down.x + (((p.z + q.z) / 2) - s.a.z) * s.down.z;
+    };
+    const offs = ring.map((p, i) => parallelOff(p, ring[(i + 1) % ring.length]));
+    const downhill = offs.filter(o => o !== null && o >= -0.5);
+    const lowest = downhill.length ? Math.max(...downhill) : 0;
+    const highSide = lowest > 2 && downhill.some(o => o <= 0.5);
+    const eaveOver = (p, q) => {
+      if (!highSide) return null;
+      const mid = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 };
+      let over = 0, bestD = 4;
+      below.forEach(w => {
+        const wx = w.end.x - w.start.x, wz = w.end.z - w.start.z, wl = Math.hypot(wx, wz) || 1;
+        if (Math.abs((wx / wl) * along.z - (wz / wl) * along.x) > Math.sin(10 * Math.PI / 180)) return;
+        const { d, t } = G.pointToSegment(mid, w);
+        const foot = { x: w.start.x + wx * t, z: w.start.z + wz * t };
+        if (!Number.isFinite(d) || (mid.x - foot.x) * s.down.x + (mid.z - foot.z) * s.down.z < -0.01) return;
+        if (d < bestD) { bestD = d; over = d; }
+      });
+      return over;
+    };
     return ring.map((p, i) => {
       const q = ring[(i + 1) % ring.length];
       const ex = q.x - p.x, ez = q.z - p.z, el = Math.hypot(ex, ez) || 1;
       const u = { x: ex / el, z: ez / el };
       const mid = { x: (p.x + q.x) / 2, z: (p.z + q.z) / 2 };
-      if (Math.abs(u.x * along.z - u.z * along.x) < Math.sin(10 * Math.PI / 180)) {
-        const off = (mid.x - s.a.x) * s.down.x + (mid.z - s.a.z) * s.down.z;
-        return off >= -0.5 ? { kind: 'eave', over: Math.max(0, off) } : { kind: 'gable', over: 0 };
+      const off = offs[i];
+      if (off !== null) {
+        if (off < -0.5 || off < lowest - 0.5) return { kind: 'gable', over: 0 };
+        const over = eaveOver(p, q);
+        return { kind: 'eave', over: over === null ? Math.max(0, off) : over };
       }
       let over = 0, bestD = 4;
       below.forEach(w => {
@@ -721,7 +860,7 @@
         const { d } = G.pointToSegment(mid, w);
         if (d < bestD) { bestD = d; over = d; }
       });
-      return { kind: 'gable', over };
+      return { kind: 'gable', over, rake: true };
     });
   };
   const commitShedRoof = () => {
@@ -751,6 +890,11 @@
       drawnOn: Number(activeLevelId()),
       sourceShapeId: null,
       edges: read.map(e => e.kind),
+      // THE SLOPED SIDES START OPEN (jb, 30 Nov 2026: "can we make the
+      // standalone roofs not have the autogables for SHED roof"): no gable
+      // wall under a rake until GABLE WALL ON is picked for it. The high
+      // side against the taller wall keeps its wall.
+      ...(read.some(e => e.rake) ? { edgeOpen: read.map(e => !!e.rake) } : {}),
       overhang: Number(eave.over.toFixed(4)),
       edgeOverhang: overs,
       ...(footOk ? { footprint: foot.map(p => ({ x: p.x, y: 0, z: p.z })) } : {}),
@@ -764,7 +908,7 @@
     markDirty();
     setTool(RESTING_TOOL);
     selectPlaced('roof', roof);
-    sayOnStrip(`SINGLE SLOPE ROOF made at ${pitch}/12. Change its pitch or overhangs in PROPERTIES.`);
+    sayOnStrip(`SHED ROOF made at ${pitch}/12. Change its pitch or overhangs in PROPERTIES.`);
     return roof;
   };
   // THE GABLE ROOF ITSELF: each eave out past its own line by the eave
@@ -1042,7 +1186,7 @@
       const kind = shedRoof.kind;
       endShedRoof();
       sayOnStrip(kind === 'gable' ? 'GABLE ROOF put down.' : kind === 'piece' ? 'ROOF PIECE put down.'
-        : kind === 'hip' ? 'HIP ROOF put down.' : 'SINGLE SLOPE ROOF put down.');
+        : kind === 'hip' ? 'HIP ROOF put down.' : 'SHED ROOF put down.');
     }
   }, true);
 
@@ -1148,6 +1292,8 @@
     outline: 'outlines',
     column: 'columns',
     beam: 'beams',
+    // A RAILING (jb, 30 Nov 2026), model/25: DELETE, COPY and PASTE as a beam's.
+    railing: 'railings',
     // DELETE COMES FREE WITH THE ENTRY. deleteEntry splices out of whatever
     // list this names and pushes the undo step, so an opening needs no branch
     // of its own -- and the cascade the other way already worked: deleteWall
@@ -1174,6 +1320,8 @@
     // A HOLE CUT IN A FLOOR OR ROOF BY HAND (model/11 commitHole): picked
     // from inside it, deleted alone. Not copied: it is bound to its host.
     hole: 'surfaceOpenings',
+    // A DECK STAIR (jb, 30 Nov 2026), model/26: deleted like the rest.
+    deckstair: 'deckStairs',
   });
 
   // HELD BY COPY ONLY WHERE A PASTE CAN LAND IT. A fixture rides a wall by
@@ -1205,6 +1353,8 @@
   const NOT_COPIED = new Set(['roomtag']);
   // A HOLE CUT BY HAND is bound to its floor or roof by id: not carried.
   NOT_COPIED.add('hole');
+  // A DECK STAIR is bound to its deck's edge: not carried.
+  NOT_COPIED.add('deckstair');
 
   // DELETE A POINT, NOT THE LINE (Movie, 20 Oct): "rather than the dimension
   // line disappearing only that 'point' will no longer be measured and the

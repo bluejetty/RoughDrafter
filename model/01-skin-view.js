@@ -250,9 +250,9 @@
   // refused record back on save, so refusing is declining to act on it rather
   // than deleting it from the drafter's file.
   const REFUSED_KEYS = ['walls', 'lines', 'floors', 'dimensions',
-    'beams', 'columns', 'shapes', 'fixtures'];
+    'beams', 'columns', 'shapes', 'fixtures', 'railings'];
   let refusedItems = { walls: [], lines: [], floors: [], dimensions: [],
-    beams: [], columns: [], shapes: [], fixtures: [] };
+    beams: [], columns: [], shapes: [], fixtures: [], railings: [] };
   // PAINT THE SUBSTITUTE, NEVER PERSIST IT (RULING-substitution-is-not-a-save,
   // Movie, 11 Sep). `LEGACY_WALL_TYPES` rewrites a retired wall type to the
   // nearest surviving assembly so the wall can be DRAWN — a reader's
@@ -594,6 +594,34 @@
   // that shows is a cross that catches. On the FOUNDATION view the pads'
   // corners catch too (build-house padGroups, the dashed squares). Snaps
   // only: nothing here is picked.
+  // A DECK'S OWN POSTS, piles too (jb, 30 Nov 2026). The floor layout leaves
+  // the level under's piles out because a pile there is the garage slab's
+  // concrete, not what the floor stands on -- but a post set under a DECK of
+  // this floor stands on whatever AUTO answered, and over 6 ft that is a 10"
+  // pile. So a pile inside a deck of the level, or within a foot of its edge
+  // (a post under the rim joist), is drawn with the deck's other posts.
+  const DECK_POST_REACH_FT = 1;
+  function deckPostOf(column, levelId) {
+    const p = column && column.point;
+    const G = window.DraftGeometry2D;
+    if (!p || !G || typeof G.deckFloors !== 'function') return false;
+    const floors = (drawing?.floors || []).filter(f => Number(f.levelId) === Number(levelId));
+    if (!floors.length) return false;
+    return G.deckFloors(floors, drawing?.walls || []).some(f => {
+      const pts = f.points || [];
+      let inside = false;
+      let near = Infinity;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.z > p.z) !== (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) inside = !inside;
+        const dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
+        const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / len2)) : 0;
+        near = Math.min(near, Math.hypot(p.x - (a.x + t * dx), p.z - (a.z + t * dz)));
+      }
+      return inside || near <= DECK_POST_REACH_FT;
+    });
+  }
+
   let columnSnapCache = { key: null, list: [] };
   function columnSnapPoints() {
     if (!drawing || !(drawing.columns || []).length || ghostLevelId != null || ghostViewId != null) return [];
@@ -628,7 +656,7 @@
       if (from != null && Number(from) !== levelId) {
         const view = Number(from) === FOUNDATION_LEVEL_ID ? 'foundation' : 'floor';
         (drawing.columns || []).filter(c => Number(c.levelId) === Number(from)
-          && (c.view === view || (c.view || 'plan') === 'plan') && !isPile(c))
+          && (c.view === view || (c.view || 'plan') === 'plan') && (!isPile(c) || deckPostOf(c, levelId)))
           .forEach(c => add(c.point));
       }
     }
@@ -1961,13 +1989,48 @@
         ctx.fillStyle = skin['draw-gable-wall'] || 'rgba(120,126,134,0.55)';
         ctx.strokeStyle = skin['draw-wall-edge'] || skin['draw-line'] || '#333';
         ctx.lineWidth = 1.25;
-        bands.forEach(({ quad }) => {
+        // THE PICKED ONE LIGHTS UP (jb, 30 Nov 2026: "it is selected but it
+        // didn't light up so i didn't notice"): the selection colour, filled
+        // and haloed, on the ROOF plan and the CEILING plan alike.
+        const held = ctx.canvas === canvas && selection.length === 1 && selection[0].type === 'roof'
+          ? selection[0].item : null;
+        const picked = band => held && band.roof === held && roofEdgeIdx === band.index;
+        const trace = quad => {
           ctx.beginPath();
           quad.forEach((pt, i) => { const q = toS(pt); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
           ctx.closePath();
+        };
+        bands.forEach(band => {
+          trace(band.quad);
+          if (band.open) {
+            ctx.save();
+            ctx.setLineDash([5, 4]);
+            ctx.stroke();
+            ctx.restore();
+            return;
+          }
           ctx.fill();
           ctx.stroke();
         });
+        if (ctx.canvas === canvas) canvas.dataset.gableWallsOpen = String(bands.filter(b => b.open).length);
+        const lit = skin['draw-selected'] || '#2f8cff';
+        bands.filter(picked).forEach(band => {
+          trace(band.quad);
+          ctx.save();
+          ctx.globalAlpha = 0.45;
+          ctx.fillStyle = lit;
+          ctx.fill();
+          ctx.restore();
+          ctx.save();
+          ctx.strokeStyle = lit;
+          ctx.lineWidth = 4;
+          ctx.shadowColor = lit;
+          ctx.shadowBlur = 10;
+          ctx.stroke();
+          ctx.restore();
+          if (ctx.canvas === canvas) canvas.dataset.gableWallPicked = `${band.roof.id}:${band.index}`;
+        });
+        if (ctx.canvas === canvas && !bands.some(picked)) delete canvas.dataset.gableWallPicked;
         ctx.restore();
         if (ctx.canvas === canvas) canvas.dataset.gableWalls = String(bands.length);
       }
@@ -2259,7 +2322,7 @@
     // The posts with it, and NOT the piles: a pile is concrete in the ground
     // under a garage slab, which is not what this floor stands on.
     const belowPosts = (drawing?.columns || []).filter(column => mine(column)
-      && !String(column.footing || '').startsWith('pile'));
+      && (!String(column.footing || '').startsWith('pile') || deckPostOf(column, activeLevelId())));
     canvas.setAttribute('data-posts-below', String(belowPosts.length));
     belowPosts.forEach(column => R.drawColumn2D(ctx, toS, column, {
         below: true, footing: B ? B.footingFor(column.footing) : null,

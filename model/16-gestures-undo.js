@@ -30,6 +30,7 @@
     if (d && d.active) {
       if (d.kind === 'opening' && d.opening) return Math.abs((Number(d.opening.offset) || 0) - (Number(d.was) || 0));
       if (d.kind === 'gablewall') return Math.abs((d.setback ?? d.from) - d.from);
+      if (d.kind === 'roofend') return Math.abs((d.over ?? d.from) - d.from);
       const first = Array.isArray(d.before) && d.before.find(b => b && b.vtx);
       if (first) return Math.hypot(first.vtx.x - first.x, first.vtx.z - first.z);
       if (d.grab && cursorWorld) return Math.hypot(cursorWorld.x - d.grab.x, cursorWorld.z - d.grab.z);
@@ -179,6 +180,7 @@
     if (typeof lineArcCancel === 'function') lineArcCancel();
     // ELEVATION POINTS being dropped (model/24) stop.
     if (window.ModelGround) window.ModelGround.cancelPlacing();
+    if (window.ModelRailings) window.ModelRailings.cancelPostMode();
     draftCommandsCancel();
     drawStart = null;
     stretchState = { a: null, b: null, base: null };
@@ -530,6 +532,7 @@
       return `DIM ${ftIn(Math.hypot(dx, dz))}`;
     }
     if (hit.type === 'stair') return 'STAIR';
+    if (hit.type === 'deckstair') return 'DECK STAIR -- press and drag along the deck';
     if (hit.type === 'shape') return 'SHAPE';
     if (hit.type === 'hole') return 'OPENING';
     if (hit.type === 'ground') return 'GROUND';
@@ -556,7 +559,15 @@
     if (!hoverName) return;
     if (e.pointerType === 'touch' || hoverBusy() || !drawing) { hideHoverName(); return; }
     const rect = canvas.getBoundingClientRect();
-    const says = hitSays(hitAt(toWorld(e.clientX - rect.left, e.clientY - rect.top)));
+    const overAt = toWorld(e.clientX - rect.left, e.clientY - rect.top);
+    // A GABLE WALL SAYS WHAT A PRESS ON IT DOES (jb, 30 Nov 2026: "the
+    // gables are there but can't select or move them").
+    const endOver = activeTool === RESTING_TOOL && typeof roofEndAt === 'function' ? roofEndAt(overAt) : null;
+    const gableOver = !endOver && activeTool === RESTING_TOOL && typeof gableWallBandAt === 'function'
+      && gableWallRoofs().length ? gableWallBandAt(overAt) : null;
+    canvas.classList.toggle('over-gable-wall', Boolean(gableOver || endOver));
+    const says = endOver ? 'GABLE END -- drag out or in to change the overhang'
+      : gableOver ? 'GABLE WALL -- press and drag in or out' : hitSays(hitAt(overAt));
     if (!says) { hideHoverName(); return; }
     hoverName.textContent = says;
     // BESIDE THE CURSOR, not under it, and flipped near the right edge so the
@@ -661,6 +672,8 @@
     // STAIR, BY HAND (Movie, 25 Oct): the first step, then the way it runs
     // (stairHandPress). AUTO STAIR stays in its properties panel.
     if (activeTool === 'stair') { stairHandPress(at); return; }
+    // DECK STAIR (jb, 30 Nov 2026), model/26: one click on a deck's edge.
+    if (activeTool === 'deckstair') { window.ModelDeckStairs?.place(at); return; }
     if (activeTool === 'cut') { cutPress(at); return; }
     if (activeTool === 'stretch') { stretchPress(at); return; }
     // THE CLASSIC EDITS (18-draft-commands.js): OFFSET, MIRROR, ROTATE
@@ -708,6 +721,27 @@
     // Under SELECT and with MOVE lit alike.
     // ELEVATION POINTS (jb, 29 Nov 2026), model/24: while + ELEVATION POINT
     // is lit a press drops one; a press on a picked one drags it.
+    // + POST / - POST on a RAILING (jb, 30 Nov 2026), model/25: the press
+    // is the post's; a press on a picked railing's post drags it along.
+    if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelRailings) {
+      if (window.ModelRailings.postPress(at)) { paint(); return; }
+      const post = window.ModelRailings.postGrab(at);
+      if (post) {
+        moveDrag = { kind: 'railpost', ...post, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    // A PICKED DECK STAIR (jb, 30 Nov 2026), model/26: a press on it slides
+    // it along its deck's edges.
+    if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelDeckStairs) {
+      const held = window.ModelDeckStairs.grab(at);
+      if (held) {
+        moveDrag = { kind: 'deckstair', ...held, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
     if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelGround) {
       if (window.ModelGround.placePress(at)) return;
       const spot = window.ModelGround.pointGrab(at);
@@ -724,6 +758,17 @@
     // square to itself: in, the roof edge stays and the rake overhangs it;
     // out past the edge, the edge comes with it (setGableWallAt, model/15).
     // It catches the faces of the walls below as it goes (loopEdgeSeek).
+    if (activeTool === RESTING_TOOL && !e.shiftKey) {
+      // THE GABLE END FIRST, THEN ITS WALL (jb, 30 Nov 2026): the roof's own
+      // edge line slides the overhang, the band inside it the wall.
+      const end = roofEndGrab(at);
+      if (end) {
+        moveDrag = { kind: 'roofend', ...end, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        paint();
+        return;
+      }
+    }
     if (activeTool === RESTING_TOOL && !e.shiftKey) {
       const grab = gableWallGrab(at);
       if (grab) {
@@ -918,13 +963,22 @@
     // edges either side stretch along their own lines, and one that runs
     // in line with it (the other half of a BREAK) gets a JOG corner
     // instead of a tilt. slideLoopEdge has the rule.
-    const edgeHeld = shapedTag && loopKind !== 'roomtag' ? roomEdgeAt(shapedTag, at) : null;
+    // AND A ROOM TAG'S FLOOR AREA (jb, 30 Nov 2026: "if i grab near middle
+    // (but not on the seperation notch) push and pull it parellel", "like
+    // the walls"). Its corners may be a wall's own node or linked to a
+    // wall's corner; the two the push carries off become plain points (the
+    // others keep their links), and one set down on a node or a wall's
+    // corner takes it again on the release (roomEdgeRelink).
+    const edgeHeld = shapedTag ? roomEdgeAt(shapedTag, at) : null;
     if (edgeHeld != null) {
       moveDrag = {
         kind: 'roomedge', loopKind, tag: shapedTag, before: { ...shapedTag, points: shapedTag.points.slice() },
         points: shapedTag.points.slice(), index: edgeHeld,
         grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false,
       };
+      // A ROOM'S RING SHARES WALL NODES: keeping those in the magnet's
+      // "own" list would take the walls standing on them out of reach.
+      if (loopKind === 'roomtag') moveDrag.magnet = magnetExcluding(shapedTag.points.filter(p => !wallsOnCorner(p).length));
       canvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -995,7 +1049,10 @@
       canvas.setPointerCapture(e.pointerId);
       return;
     }
-    const corner = cornerAt(at);
+    // AN END OF A PICKED SHELF OR ROD beats the wall corner it stands by:
+    // the press is on the piece's own grip (builtInEndAt).
+    const endGrip = builtInEndAt(at);
+    const corner = endGrip ? null : cornerAt(at);
     // ── SLIDING AN OPENING ALONG ITS WALL ────────────────────────────────
     //
     // The third of the three Movie asked for: "i'll change them if i need to
@@ -1008,7 +1065,7 @@
     // cannot be in the same place -- the bearing reserve keeps an opening off
     // both ends of its wall -- so the corner half is a rule stated rather
     // than a conflict resolved.
-    const slide = corner ? null : openingBodyAt(at);
+    const slide = corner || endGrip ? null : openingBodyAt(at);
     if (slide) {
       const host = walls().find(wall => String(wall.id) === String(slide.wallId));
       if (host) {
@@ -1030,7 +1087,7 @@
     // After the opening, before the wall body, for the opening's reason: a
     // fixture already in the selection is a grab, and it beats the wall it
     // stands against. fixtureMoveBegin / fixtureMoveTo say what moves.
-    const fixtureGrab = corner || slide ? null : fixtureBodyAt(at);
+    const fixtureGrab = endGrip ? endGrip.fixture : corner || slide ? null : fixtureBodyAt(at);
     if (fixtureGrab) {
       const held = fixtureMoveBegin(fixtureGrab, at);
       if (held) {
@@ -1172,7 +1229,10 @@
         const rect = canvas.getBoundingClientRect();
         const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
         if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
+        if (md.kind === 'railpost') { window.ModelRailings.postDragTo(md, raw); paint(); return; }
+        if (md.kind === 'deckstair') { window.ModelDeckStairs.dragTo(md, raw); paint(); return; }
         if (md.kind === 'gablewall') { gableWallDragTo(md, raw); cursorWorld = raw; paint(); return; }
+        if (md.kind === 'roofend') { roofEndDragTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'beamend') {
           md.cursor = raw;
           beamEndDragTo(md, raw);
@@ -1801,6 +1861,29 @@
         paint();
         return;
       }
+      if (md.kind === 'roofend') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        roofEndDragEnd(md);
+        paint();
+        return;
+      }
+      // A RAILING'S POST (model/25): dragged along it, or only pressed.
+      if (md.kind === 'railpost') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (md.active) window.ModelRailings.postDragEnd(md);
+        paint();
+        return;
+      }
+      // A DECK STAIR slid along its deck (model/26), or only pressed.
+      if (md.kind === 'deckstair') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (md.active) window.ModelDeckStairs.dragEnd(md);
+        paint();
+        return;
+      }
       // A grab that never armed moved nothing, so there is nothing to undo —
       // and a snapshot pushed for it would make one Ctrl+Z do nothing visible.
       if (md.active) {
@@ -1935,7 +2018,7 @@
         if (md.kind === 'roomedge') {
           const tag = md.tag;
           if (md.moved) {
-            const pts = tidyLoop(md.points);
+            const pts = md.loopKind === 'roomtag' ? roomEdgeRelink(md, tidyLoop(md.points)) : tidyLoop(md.points);
             const crossed = window.DraftGeometry2D.selfIntersects(pts);
             // PULLED ACROSS ITSELF, IT IS TWO (jb, 14 Nov 2026, ArchiCAD's
             // way): the lobes become their own shapes or floors, both picked.
@@ -1954,7 +2037,7 @@
               markDirty();
               const jogged = pts.length > md.before.points.length;
               sayOnStrip(`Edge ${md.dist > 0 ? 'pushed' : 'pulled'} ${feetLabel(Math.abs(md.dist))}${jogged ? ', a jog made at the break' : ''} — `
-                + `${md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.`);
+                + `${md.loopKind === 'roomtag' ? (tag.name || 'the room') : md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.`);
             }
           } else {
             tag.points = md.before.points;
