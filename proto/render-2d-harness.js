@@ -2416,6 +2416,25 @@ suite('clipSegToRegion2D', 'inside keeps the piece in the polygon, invert the pi
   expect('and dropped inside', clipXs(R.clipSegToRegion2D(-5, 20, 15, 20, CLIP_SQUARE, false)), '[]');
 });
 
+// ── clipSegToCover2D / coverSeen2D: the floor over a stair (jb, 1 Dec 2026) ──
+const COVER = {
+  floors: [[{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 10 }, { x: 0, y: 10 }]],
+  holes: [[{ x: 5, y: 2 }, { x: 10, y: 2 }, { x: 10, y: 8 }, { x: 5, y: 8 }]],
+};
+suite('clipSegToCover2D', 'keeps what is off the floor or in its opening, drops what is on the floor', R => {
+  expect('across floor, hole and floor', clipXs(R.clipSegToCover2D(-5, 5, 25, 5, COVER)), '[[-5,0],[5,10],[20,25]]');
+  expect('a stringer on the opening edge stays', clipXs(R.clipSegToCover2D(6, 2, 9, 2, COVER)), '[[6,9]]');
+  expect('wholly under the floor, gone', clipXs(R.clipSegToCover2D(12, 5, 18, 5, COVER)), '[]');
+  expect('no cover, whole', clipXs(R.clipSegToCover2D(-5, 5, 25, 5, null)), '[[-5,25]]');
+});
+suite('coverSeen2D', 'a point is seen off the floor, in an opening or on its edge', R => {
+  expect('off the floor', R.coverSeen2D(COVER, -1, 5), true);
+  expect('in the opening', R.coverSeen2D(COVER, 7, 5), true);
+  expect('on the opening edge', R.coverSeen2D(COVER, 7, 2), true);
+  expect('on the floor', R.coverSeen2D(COVER, 15, 5), false);
+  expect('no cover', R.coverSeen2D(null, 15, 5), true);
+});
+
 suite('drawStairs2D', 'a break clips the treads to its side and draws the Z once', R => {
   // Region: the first half of the 10 ft run (x 0..5), z band wide of the stair.
   const region = [{ x: -1, z: -3 }, { x: 5, z: -3 }, { x: 5, z: 3 }, { x: -1, z: 3 }];
@@ -2555,10 +2574,11 @@ suite('drawStairs2D', 'the floor a stair lands on reads it UP, at the foot, the 
   const lineTosAt = (c, p) => calls(c, 'lineTo').filter(a => a.length === 2
     && Math.abs(a[0] - toS(p).x) < 0.01 && Math.abs(a[1] - toS(p).y) < 0.01).length;
   expect('and the arrow points up the stair', lineTosAt(ctx, { x: 0.5, z: 1.5 }), 1);
-  // THE WALK LINE STOPS SHORT OF THE WORD: the foot of the walk is cut back
-  // a tread, so nothing reaches the old end.
+  // THE WALK LINE STOPS SHORT OF THE WORD AND THE WIDTH: the foot of the
+  // walk is cut back two treads (UP, then MODEL's width figure above it), so
+  // nothing reaches the old end.
   expect('the walk line no longer reaches the foot', lineTosAt(ctx, { x: 9.5, z: 1.5 }), 0);
-  expect('it stops a tread short', lineTosAt(ctx, { x: 9.5 - step, z: 1.5 }), 1);
+  expect('it stops two treads short', lineTosAt(ctx, { x: 9.5 - 2 * step, z: 1.5 }), 1);
   const own = recordingCtx();
   R.drawStairs2D(own, toS, stairsEnv({ roleFor: () => 'own' }));
   expect('its own floor still reads DN', calls(own, 'fillText')[0][0], 'DN');

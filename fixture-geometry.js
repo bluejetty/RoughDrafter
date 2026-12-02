@@ -55,6 +55,100 @@ if (!window.DraftFixtureGeometry) {
   // cabinet").
   const COUNTER_OVERHANG_FT = 0.5 / 12; // countertop edge past the cabinet face
 
+  // ── AN ISLAND'S OWN COUNTER (jb, 1 Dec 2026) ─────────────────────────
+  //
+  // "for ISLAND OBJ/PROP can we have the ability to change the OVERHANG of
+  // each end (all 4 ends) and show a dotted line where the lower cabinet
+  // edge [is] located" -- "make it default overhang 1" on all sides except
+  // make one side extra ft, cabinet 2' -- island 3'2"" -- "put in a 2x4 wall
+  // behind the cabinet actually ... make it 42" total" -- "make it 3.5"".
+  // WIDTH and DEPTH stay the CABINET. FRONT is the seating side, away from
+  // the counter the island stands off (its doors face that counter, its
+  // BACK); LEFT and RIGHT as a person standing at the FRONT facing the
+  // island sees them, the OBJ / PROP views' own convention. The 2x4 WALL
+  // stands against the cabinet's front, and FRONT overhang runs past it.
+  // An island saved with no `overhang` is how every island drew before: a
+  // half inch all round and no wall, so a drawing opens unchanged.
+  const ISLAND_SIDES = Object.freeze(['front', 'back', 'left', 'right']);
+  const ISLAND_WALL_FT = 3.5 / 12;
+  const ISLAND_DEFAULT_DEPTH_FT = 2;
+  // 1" + 24" cabinet + 3 1/2" wall + 13 1/2" = 42".
+  const ISLAND_DEFAULT_OVERHANG = Object.freeze({ front: 13.5 / 12, back: 1 / 12, left: 1 / 12, right: 1 / 12 });
+  const islandOverhang = fixture => {
+    const o = fixture && fixture.overhang;
+    const out = {};
+    ISLAND_SIDES.forEach(side => {
+      const n = o ? Number(o[side]) : NaN;
+      out[side] = Number.isFinite(n) && n >= 0 ? n : COUNTER_OVERHANG_FT;
+    });
+    return out;
+  };
+  const islandWallFt = fixture => (fixture && fixture.kneeWall === true ? ISLAND_WALL_FT : 0);
+  // Standing at the FRONT facing the island, is the low-along end on the
+  // left? World x right and z down, as the plan draws it.
+  const islandLeftIsLow = geo => {
+    const f = geo.frame;
+    const lo = f.at(geo.alongStart, geo.frontOff), hi = f.at(geo.alongEnd, geo.frontOff), back = f.at(geo.alongStart, geo.backOff);
+    const dx = back.x - lo.x, dy = back.z - lo.z;
+    return (dy * (hi.x - lo.x) - dx * (hi.z - lo.z)) < 0;
+  };
+  // THE COUNTER'S REACH past the cabinet, in the island's own terms: `lo`
+  // and `hi` along its wall past alongStart / alongEnd, `back` past the
+  // back face, `front` past the front face (the wall, when on, included).
+  // `wall` is the 2x4's thickness, 0 for none.
+  const islandReach = (fixture, geo) => {
+    const oh = islandOverhang(fixture);
+    const wall = islandWallFt(fixture);
+    const leftLow = geo && geo.frame ? islandLeftIsLow(geo) : true;
+    return { lo: leftLow ? oh.left : oh.right, hi: leftLow ? oh.right : oh.left,
+      back: oh.back, front: wall + oh.front, wall, leftIsLow: leftLow, overhang: oh };
+  };
+  // THE COUNTER'S OUTLINE in plan, world feet: a press anywhere on the
+  // top picks the island, overhang and all.
+  const islandCounterRing = (fixture, geo) => {
+    if (!fixture || fixture.kind !== 'island' || !geo || !geo.frame) return null;
+    const r = islandReach(fixture, geo);
+    const dir = geo.frontOff >= geo.backOff ? 1 : -1;
+    const a0 = geo.alongStart - r.lo, a1 = geo.alongEnd + r.hi;
+    const c0 = geo.backOff - dir * r.back, c1 = geo.frontOff + dir * r.front;
+    return [geo.frame.at(a0, c0), geo.frame.at(a1, c0), geo.frame.at(a1, c1), geo.frame.at(a0, c1)];
+  };
+  // AN ISLAND SEEN IN A SECTION (jb, 1 Dec 2026: "doesn't show a wall in
+  // elev ... should be an actual pony wall to underside of counter"), in
+  // inches as fixture-profiles.js faces are: 'front' across its width,
+  // centred on the cabinet, `a` running with its wall (alongStart low);
+  // 'side' out from the cabinet's back (its door side, toward the counter
+  // it stands off). The counter 1 1/2" thick on top at 36", the cabinet
+  // with its toe kick under the doors, the 2x4 PONY WALL floor to the
+  // underside of the counter.
+  const ISLAND_COUNTER_TOP_IN = 36, ISLAND_BODY_TOP_IN = 34.5, ISLAND_KICK_IN = 4, ISLAND_KICK_BACK_IN = 3;
+  const islandFace = (fixture, view, geo) => {
+    if (!fixture || fixture.kind !== 'island') return null;
+    const r = islandReach(fixture, geo);
+    const w = (Number(fixture.width) || 0) * 12, d = (Number(fixture.depth) || 0) * 12;
+    const wall = r.wall * 12;
+    const T = ISLAND_COUNTER_TOP_IN, B = ISLAND_BODY_TOP_IN, K = ISLAND_KICK_IN;
+    const box = (x0, x1, y0, y1) => [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0];
+    if (view === 'front') {
+      const c0 = -w / 2 - r.lo * 12, c1 = w / 2 + r.hi * 12;
+      const top = box(c0, c1, B, T);
+      const body = box(-w / 2, w / 2, 0, B);
+      const polys = [top, body];
+      if (!(wall > 0)) polys.push([-w / 2, K, w / 2, K]);
+      return { w: c1 - c0, sil: [top, body], polys };
+    }
+    const c0 = -r.back * 12, c1 = d + r.front * 12;
+    const top = box(c0, c1, B, T);
+    const cab = box(0, d, K, B), kick = box(ISLAND_KICK_BACK_IN, d, 0, K);
+    const polys = [top, cab, kick];
+    const sil = [top, cab, kick];
+    if (wall > 0) { const pw = box(d, d + wall, 0, B); polys.push(pw); sil.push(pw); }
+    return { w: c1 - c0, sil, polys, ponyWall: wall > 0 ? [d, d + wall] : null };
+  };
+  // A SINK IN THE ISLAND: 'double' (a double drop-in, centred on the
+  // cabinet) or none. Only the double for now (jb, 1 Dec 2026).
+  const islandSinkOf = fixture => (fixture && fixture.kind === 'island' && fixture.sink === 'double' ? 'double' : null);
+
   // HALF AN INCH OFF THE WALLS IT STANDS AGAINST (Movie, 23 Oct: "for the
   // BATHRUB / SHOWER / and SINK / KITCHEN CABINETS.. can you add 1/2" to the
   // sides of the item (for example a 60X30 bathtub show it 60x30 but add 1/2"
@@ -318,6 +412,10 @@ if (!window.DraftFixtureGeometry) {
       ],
       center: frame.at(along, (backOff + frontOff) / 2),
     };
+    // A PLAIN TUB'S TAP END (jb, 1 Dec 2026, FLIP): the far end of its line
+    // unless `tapStart` puts it at the near one. Only the near one is said,
+    // so a tub that never flipped draws as it always did.
+    if (fixture.kind === 'tub' && fixture.tapStart === true) geo.faucetAlong = geo.alongStart;
     // THE CORNER PIECE'S OTHER LEG: out along the crossing wall to its own
     // length off this wall, its depth deep off that one -- the box is the leg
     // on this wall, the deck the 4" of the other leg past it, so a pick takes
@@ -801,6 +899,17 @@ if (!window.DraftFixtureGeometry) {
     TUB_MIN_LENGTH_FT,
     TUB_STRETCH_MAX_FT,
     COUNTER_OVERHANG_FT,
+    ISLAND_SIDES,
+    ISLAND_WALL_FT,
+    ISLAND_DEFAULT_DEPTH_FT,
+    ISLAND_DEFAULT_OVERHANG,
+    islandOverhang,
+    islandWallFt,
+    islandLeftIsLow,
+    islandReach,
+    islandSinkOf,
+    islandCounterRing,
+    islandFace,
   });
 })();
 }

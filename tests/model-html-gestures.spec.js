@@ -720,6 +720,9 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             'file-online', 'online-mode-save', 'online-mode-open', 'online-unlock',
             'online-save-go', 'online-forget', 'online-cancel-lock', 'online-cancel-save',
             'online-cancel-open',
+            // TAKE OVER AND SAVE ONLINE (jb, 1 Dec 2026): the banner's TAKE
+            // OVER, repeated in the card when another tab has the drawing.
+            'online-take-over',
             // REAL ESTATE LAYOUT LEFT THIS ROW FOR `anchors` ON 27 SEP, when
             // the page arrived: an unbuilt chip is a disabled BUTTON and a
             // built one is a LINK, which is the row's own rule working rather
@@ -1030,6 +1033,10 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // each arms the FIXTURE tool with that piece, so no absence row
             // moves.
             'CLOSET SHELF', 'PANTRY SHELF', 'SIDE PANEL', 'ROD',
+            // THE VANITY CHIP'S POP-UP (jb, 1 Dec 2026: "when scroll over
+            // vanity ask for SINK / DRAWERS"): each arms the FIXTURE tool
+            // with that vanity, so no absence row moves.
+            'SINK', 'DRAWERS',
             // THE BONE'S SECOND PRESS (Movie, 19 Sep): "on 2nd always offer
             // choice between drivetrhu or house build". Two answers to one
             // question, like every other card on this page -- and neither

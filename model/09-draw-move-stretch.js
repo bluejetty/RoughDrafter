@@ -180,10 +180,18 @@
   // already left behind by an earlier turn comes back around its flight.
   // A NEW ring is written so the undo keeps the old one. A shared well (two
   // flights through one hole) stays, as a drag leaves it.
-  const recutWells = entries => {
+  // A WELL SHAPED BY HAND (handShaped) IS NOT CUT AGAIN, which would throw
+  // the drafter's edits away: it goes round, or over, with its flight by
+  // the same `carry` the flight's own points took.
+  const recutWells = (entries, carry) => {
     const wells = [];
     entries.filter(entry => entry.type === 'stair').forEach(({ item }) => {
       const hole = stairWellOf(item).hole;
+      if (hole && hole.handShaped && typeof carry === 'function') {
+        wells.push({ hole, points: hole.points });
+        hole.points = hole.points.map(pt => { const q = { ...pt }; carry(q); return q; });
+        return;
+      }
       const ring = hole && stairOpeningFootprint(item);
       if (!ring || ring.length < 3) return;
       wells.push({ hole, points: hole.points });
@@ -234,7 +242,7 @@
     const framing = turnFraming(entries, points);
     framing.forEach(vtx => before.push({ vtx, x: vtx.x, z: vtx.z }));
     framing.forEach(turnPoint);
-    const wells = recutWells(entries);
+    const wells = recutWells(entries, turnPoint);
     points.forEach(relinkVertex);
     // AND ITS FRAMING IS LAID AGAIN (reframeStair), not left as it turned: a
     // run turned to lie with the joists needs no side beam, and one turned
@@ -278,6 +286,134 @@
   // fixture crosses to the other face, a door swings the other way, and a
   // stair that turned left turns right. A door's hinge is measured from the
   // wall's start, which mirrored with it, so it keeps its jamb.
+  // ── A FIXTURE ON A WALL FLIPS IN PLACE (jb, 1 Dec 2026) ──────────────
+  //
+  // "can i make it so the FLIP works ... on the tub i mean ... other cabinets
+  // too probably and fixtures etc". A piece on a wall has no points of its
+  // own -- it rides the wall by an offset -- so the mirror above found
+  // nothing and refused. jb's ruling, by the button pressed:
+  //   ALONG ITS WALL (L/R on a wall across the sheet, U/D on one up it): it
+  //     stays put and swaps its hand -- a tub's tap and drain go to the other
+  //     end (taking the wall there as its tap wall when there is one), a
+  //     CORNER's leg goes to the other end, and several picked on one wall
+  //     swap places end for end.
+  //   ACROSS ITS WALL: it goes to the wall's other face, into the next room.
+  // Either way a mirror reverses the hand, so ATTACH LEFT / RIGHT, an
+  // island's LEFT / RIGHT overhang and a 60/40 sink's big bowl swap names.
+  // Returns the props edits for one UNDO, and how many went each way. An
+  // alcove tub whose other face has no alcove stands there as a plain tub.
+  // A MIRROR REVERSES THE HAND: what a piece calls its left is now its right.
+  const swapHand = f => {
+    if (f.attach === 'left' || f.attach === 'right') f.attach = f.attach === 'left' ? 'right' : 'left';
+    if (f.bowls === 'right' || f.bowls === 'left') f.bowls = f.bowls === 'right' ? 'left' : 'right';
+    const o = f.overhang;
+    if (o && typeof o === 'object' && (o.left != null || o.right != null)) {
+      const next = { ...o };
+      delete next.left; delete next.right;
+      if (o.right != null) next.left = o.right;
+      if (o.left != null) next.right = o.left;
+      f.overhang = next;
+    }
+  };
+  const flipWallFixtures = (list, axis) => {
+    const FG = window.DraftFixtureGeometry;
+    const edits = [];
+    let along = 0, across = 0;
+    if (!FG || !list.length) return { edits, along, across };
+    const all = drawing.walls || [];
+    const keep = f => { if (!edits.some(e => e.item === f)) edits.push({ item: f, before: { ...f } }); };
+    const near = (a, b) => Math.hypot(a.x - b.x, a.z - b.z) < 0.05;
+    // AN ALCOVE TUB'S TAP TO THE OTHER END: the wall standing at its far
+    // end becomes its tap wall, the tub where it was; with none there it
+    // stands as a plain tub on its wall, its tap at that end.
+    const tubEndSwap = (f, wall, frame) => {
+      if (f.endWallId == null) {
+        if (f.tapStart === true) delete f.tapStart; else f.tapStart = true;
+        return;
+      }
+      const geo = FG.tubGeometry(all, f, wall, frame);
+      if (!geo) return;
+      const centre = geo.center;
+      // A WALL RIGHT AT ITS HEAD, not one across the room past a long deck.
+      const tol = FG.wallGapOf(f) + 0.1;
+      const head = geo.faucetAlong + geo.dir * geo.tubLen;
+      const ends = all.filter(other => other !== wall && String(other.id) !== String(f.endWallId)
+        && other.start && other.end
+        && String(other.levelId) === String(wall.levelId) && (other.view || 'plan') === (wall.view || 'plan'))
+        .map(other => {
+          const hit = FG.wallCross(wall, frame, other);
+          if (!hit || hit.s < -0.05 || hit.s > 1.05) return null;
+          const d = Math.min(...FG.facesAlong(frame, other, hit.along).map(a => Math.abs(a - head)));
+          return d <= tol ? { other, d } : null;
+        }).filter(Boolean).sort((a, b) => a.d - b.d);
+      for (const { other } of ends) {
+        const tryRec = { ...f, endWallId: other.id, dir: geo.dir === -1 ? 1 : -1, offset: Math.max(0, geo.gap - geo.slide) };
+        const g = FG.tubGeometry(all, tryRec, wall, frame);
+        if (g && near(g.center, centre)) { Object.assign(f, { endWallId: tryRec.endWallId, dir: tryRec.dir, offset: tryRec.offset }); return; }
+      }
+      // NO WALL AT THAT END: a plain tub of the length it stood, its tap
+      // at the end that was its head.
+      const tapAlong = head;
+      delete f.endWallId; delete f.dir;
+      f.width = geo.tubLen;
+      f.offset = geo.along;
+      if (tapAlong < geo.along) f.tapStart = true; else delete f.tapStart;
+    };
+    const byWall = new Map();
+    list.forEach(f => {
+      const key = String(f.wallId);
+      if (!byWall.has(key)) byWall.set(key, []);
+      byWall.get(key).push(f);
+    });
+    byWall.forEach(pieces => {
+      const wall = all.find(w => String(w.id) === String(pieces[0].wallId));
+      const frame = wall && FG.wallFrame(wall);
+      if (!frame) return;
+      const runsAlong = axis === 'x' ? Math.abs(frame.ux) >= Math.abs(frame.uz) : Math.abs(frame.uz) > Math.abs(frame.ux);
+      if (runsAlong) {
+        // END FOR END about the middle of what is picked on this wall; an
+        // alcove tub keeps its alcove and swaps its tap end where it stands.
+        const geos = pieces.map(f => ({ f, g: FG.fixtureGeometry(all, f, wall) })).filter(x => x.g);
+        const movers = geos.filter(({ f }) => !(f.kind === 'tub' && f.endWallId != null));
+        const lo = Math.min(...movers.map(({ g }) => g.alongStart)), hi = Math.max(...movers.map(({ g }) => g.alongEnd));
+        geos.forEach(({ f, g }) => {
+          keep(f);
+          if (f.kind === 'tub') tubEndSwap(f, wall, frame);
+          if (movers.some(m => m.f === f) && movers.length > 1) f.offset = Math.max(0, lo + hi - g.along);
+          if (f.kind === 'cornerbase') f.corner = f.corner === -1 ? 1 : -1;
+          swapHand(f);
+          along += 1;
+        });
+      } else {
+        // TO THE WALL'S OTHER FACE, where it stood along it.
+        pieces.forEach(f => {
+          keep(f);
+          f.side = f.side === -1 ? 1 : -1;   // to the other face
+          swapHand(f);
+          if (f.kind === 'tub' && f.endWallId != null && !FG.tubGeometry(all, f, wall, frame)) {
+            // The other face has no alcove for it: a plain tub there.
+            const was = edits.find(e => e.item === f).before;
+            const g = FG.tubGeometry(all, was, wall, frame);
+            if (g) {
+              const tapAlong = g.faucetAlong;
+              delete f.endWallId; delete f.dir;
+              f.width = g.tubLen;
+              f.offset = g.along;
+              if (tapAlong < g.along) f.tapStart = true; else delete f.tapStart;
+            }
+          }
+          across += 1;
+        });
+      }
+    });
+    return { edits, along, across };
+  };
+  // THE PICKED PIECE'S PANEL AND OBJ / PROP VIEWS drawn again: a tub's TOP
+  // view shows its drain where the flip put it.
+  const flipRedrawProps = () => {
+    if (typeof showSelectionProps === 'function') showSelectionProps();
+    if (typeof renderObjProp === 'function') renderObjProp();
+  };
   var flipState = { open: false };
   const flipButton = document.getElementById('model-flip');
   const flipBar = document.getElementById('flip-bar');
@@ -285,9 +421,24 @@
     if (!selection.length || (axis !== 'x' && axis !== 'z')) return;
     const { entries, detached, points, linked } = turnSet();
     const holos = entries.filter(e => e.type === 'hologram').map(e => e.item);
+    // THE PIECES ON WALLS THAT STAY, flipped in place (flipWallFixtures);
+    // one on a wall that flips crosses with it, below.
+    const turningWalls = new Set(entries.filter(e => e.type === 'wall').map(e => String(e.item.id)));
+    const onWalls = [...new Set(entries.filter(e => e.type === 'fixture' && e.item.wallId != null
+      && !turningWalls.has(String(e.item.wallId))).map(e => e.item))];
     if (!points.length && !holos.length) {
       detached.forEach(d => { d.wall[d.key] = d.orig; });
-      sayOnStrip('Nothing in the selection can be flipped on its own -- doors, windows and fixtures flip with their walls.');
+      const done = flipWallFixtures(onWalls, axis);
+      if (!done.edits.length) {
+        sayOnStrip('Nothing in the selection can be flipped on its own -- doors and windows flip with their walls.');
+        return;
+      }
+      undoStack.push({ kind: 'props', edits: done.edits });
+      markDirty();
+      paint();
+      flipRedrawProps();
+      sayOnStrip(`${done.along ? 'Flipped end for end where it stands' : 'Flipped to the other face of its wall'}`
+        + `${done.along && done.across ? ' (and the rest to the other face of their walls)' : ''}. UNDO flips it back.`);
       return;
     }
     // A FREE FIXTURE MIRRORS ABOUT ITS BODY, as it turns about it.
@@ -309,7 +460,7 @@
     const framing = turnFraming(entries, points);
     framing.forEach(vtx => before.push({ vtx, x: vtx.x, z: vtx.z }));
     framing.forEach(mirror);
-    const wells = recutWells(entries);
+    const wells = recutWells(entries, mirror);
     points.forEach(relinkVertex);
     // THE SIDES SWAP.
     const edits = [];
@@ -331,11 +482,14 @@
     (drawing.fixtures || []).filter(f => wallIds.has(String(f.wallId)) || freeOnes.includes(f)).forEach(f => {
       edits.push({ item: f, before: { ...f } });
       f.side = f.side === -1 ? 1 : -1;
+      swapHand(f);
     });
     (drawing.fenestrations || []).filter(o => wallIds.has(String(o.wallId)) && o.type === 'door').forEach(o => {
       edits.push({ item: o, before: { ...o } });
       o.swingFlip = o.swingFlip !== true;
     });
+    // THE PIECES ON WALLS THAT STAY flip where they stand.
+    edits.push(...flipWallFixtures(onWalls, axis).edits);
     entries.filter(e => e.type === 'stair').forEach(({ item }) => {
       if (item.turn !== 'left' && item.turn !== 'right') return;
       edits.push({ item, before: { ...item } });
@@ -363,6 +517,7 @@
     undoStack.push(steps.length > 1 ? { kind: 'batch', steps } : flipped);
     markDirty();
     paint();
+    flipRedrawProps();
     sayOnStrip(`Flipped ${axis === 'x' ? 'left for right' : 'top for bottom'} about its middle.${stairFramingSaid(reframed)} UNDO flips it back.`);
   };
   const setFlipOpen = open => { flipState.open = !!open; paint(); };
@@ -1773,6 +1928,9 @@
       // nodes, T corners and wall faces (jb, 15 Nov 2026).
       stairOutlines: entries.filter(e => e.type === 'stair').map(e => stairOutlineOf(e.item)),
       holos: entries.filter(e => e.type === 'hologram').map(e => e.item),
+      // THE FIXTURES IN HAND WHOSE WALL STAYS go with it as a block (jb, 1
+      // Dec 2026), lifted off their walls and landed again on the release.
+      fixtureCarry: selectionFixtureCarry(entries),
       before: [...points.map(vtx => ({ vtx, x: vtx.x, z: vtx.z,
         ...(vtx.offX !== undefined ? { offX: vtx.offX, offZ: vtx.offZ } : {}) })),
         // A HOLOGRAM MOVES BY ITS OWN x AND z -- its offset on this drawing,
@@ -2101,9 +2259,21 @@
       // points of its own, so the selection move carried nothing and said
       // "Moved." -- MOVE now drives fixtureMoveBegin / fixtureMoveTo by the
       // press's travel, wherever on the sheet the press began.
-      // TWO OR MORE JOINED WITH Y SLIDE TOGETHER (Movie, 25 Oct: "ONE at a
-      // time unless the user connects 2 with Y ASSEMBLY (2 or mor)"): an
-      // assembly of pieces on one wall goes along it as one, its gaps kept.
+      // TWO OR MORE IN HAND GO TOGETHER (jb, 1 Dec 2026: "select them and
+      // move as a block but keep them 'UNASSEMBLED'"), picked or joined with
+      // Y: along their wall as one, gaps kept, or off it as a block
+      // (fixtureSetSlide).
+      // A DECK STAIR RIDES ITS DECK'S EDGES (model/26): MOVE slides it along
+      // them as its SELECT drag does -- it has no points for the selection
+      // move to carry, so MOVE said "Moved." and it stood still (jb, 1 Dec
+      // 2026: "i don't think i can move these stairs back and forth").
+      const deckStair = selection.length === 1 && selection[0].type === 'deckstair' && window.ModelDeckStairs
+        ? selection[0].item : null;
+      if (deckStair) {
+        moveState.drag = { kind: 'deckstair', at, md: { kind: 'deckstair', ...window.ModelDeckStairs.moveGrab(deckStair, at) }, moved: false };
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
       const set = fixtureSetSlide(at);
       if (set) {
         moveState.drag = set;
@@ -2197,6 +2367,12 @@
       paint();
       return;
     }
+    if (d.kind === 'deckstair') {
+      window.ModelDeckStairs.dragTo(d.md, at);
+      d.lit = d.md.lit;
+      paint();
+      return;
+    }
     if (d.kind === 'fixtures') {
       fixtureSetTo(d, at);
       paint();
@@ -2261,6 +2437,7 @@
         if (seek) { dx = seek.dx; dz = seek.dz; }
       }
       d.set.before.forEach(b => { b.vtx.x = b.x + dx; b.vtx.z = b.z + dz; });
+      if (d.set.fixtureCarry) fixtureCarryTo(d.set.fixtureCarry, dx, dz);
       d.dx = dx; d.dz = dz;
       if (d.set.run) reclipRun(d.set.run, d.set.runFree);
       d.set.wells.forEach(w => { w.hole.points = w.points.map(p => ({ ...p, x: p.x + dx, z: p.z + dz })); });
@@ -2399,14 +2576,14 @@
       paint();
       return;
     }
+    if (d.kind === 'deckstair') {
+      if (d.moved) window.ModelDeckStairs.dragEnd(d.md);
+      finishTypedMidDrag();
+      paint();
+      return;
+    }
     if (d.kind === 'fixtures') {
-      if (d.moved) {
-        const edits = [...d.edits];
-        settleFixtureGaps().forEach(e => { if (!edits.some(x => x.item === e.item)) edits.push(e); });
-        undoStack.push({ kind: 'props', edits });
-        markDirty();
-        sayOnStrip(`${d.pieces.length} pieces slid along their wall together. UNDO puts them back.`);
-      }
+      fixtureSetRelease(d);
       setSelection([...selection]);
       paint();
       return;
@@ -2418,9 +2595,14 @@
       return;
     }
     if (d.kind === 'selection') {
-      if (!d.moved) { d.set.detached.forEach(x => { x.wall[x.key] = x.orig; }); finishTypedMidDrag(); paint(); return; }
+      if (!d.moved) {
+        d.set.detached.forEach(x => { x.wall[x.key] = x.orig; });
+        if (d.set.fixtureCarry) fixtureCarryRevert(d.set.fixtureCarry);
+        finishTypedMidDrag(); paint(); return;
+      }
       if (d.set.column?.pinned) {
         d.set.before.forEach(b => { b.vtx.x = b.x; b.vtx.z = b.z; });
+        if (d.set.fixtureCarry) fixtureCarryRevert(d.set.fixtureCarry);
         d.set.detached.forEach(x => { x.wall[x.key] = x.orig; });
         sayOnStrip(d.set.column.say);
         finishTypedMidDrag(); paint(); return;
@@ -2439,12 +2621,13 @@
       }
       d.set.points.forEach(relinkVertex);
       const moveStep = { kind: 'rotate', before: d.set.before, detached: d.set.detached, wells: d.set.wells };
+      const carried = fixtureCarryFinish(d.set.fixtureCarry);
       const settled = settleSelectionMove(d.set);
       // THE AUTO STRINGS GO WITH IT (jb, 30 Nov 2026: "when i moved the walls
       // the dimensions didn't follow them"): a SELECT drag re-laid them, MOVE
       // did not, so they stood over where the walls had been.
       foldRedim(moveStep);
-      const steps = [moveStep, ...settled.steps];
+      const steps = [moveStep, ...(carried ? [carried.step] : []), ...settled.steps];
       undoStack.push(steps.length > 1 ? { kind: 'batch', steps } : moveStep);
       // A TYPED LENGTH MAY FINISH IT -- see moveTyped.
       // THE WAY A TYPED LENGTH GOES is the hand's own travel, press to

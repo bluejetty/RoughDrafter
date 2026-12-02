@@ -56,7 +56,7 @@
     // ONE CHIP, ITS KINDS IN A POP-UP BESIDE IT: the SINK chip's way, kept
     // for the BUILT-INS chip too (jb, 29 Nov 2026), so the BUILD pane gains
     // no row. `ids[0]` is what a press on the chip itself arms.
-    const fixturePopChip = ({ ids, popId, popKey, chipText, menuLabel }) => {
+    const fixturePopChip = ({ ids, popId, popKey, chipText, menuLabel, popLabels = {} }) => {
       const pop = document.createElement('div');
       pop.id = popId;
       pop.dataset[popKey] = '';
@@ -85,7 +85,7 @@
         btn.type = 'button';
         btn.dataset.fixtureKind = id;
         btn.setAttribute('role', 'menuitem');
-        btn.textContent = kind.label;
+        btn.textContent = popLabels[id] || kind.label;
         btn.title = kind.note;
         btn.addEventListener('click', () => { close(); armFixtureKind(id); });
         pop.append(btn);
@@ -143,6 +143,10 @@
       fixturePopChip({ ids: SINK_IDS, popId: 'sink-pop', popKey: 'sinkPop', chipText: 'SINK', menuLabel: 'Sinks' }),
       fixturePopChip({ ids: K.BUILT_IN_KIND_IDS || [], popId: 'built-in-pop', popKey: 'builtInPop',
         chipText: 'BUILT-INS', menuLabel: 'Built-ins' }),
+      // THE VANITY (jb, 1 Dec 2026): a press arms the VANITY with its sink,
+      // hover offers SINK or DRAWERS (the VANITY DRAWERS, no sink).
+      fixturePopChip({ ids: K.VANITY_KIND_IDS || [], popId: 'vanity-pop', popKey: 'vanityPop',
+        chipText: 'VANITY', menuLabel: 'Vanities', popLabels: K.VANITY_POP_LABELS || {} }),
     ].filter(p => p.ids.length);
 
     K.GROUPS.forEach(group => {
@@ -1657,6 +1661,60 @@
           openings.every(o => o.swingFlip === true),
           which => applyToOpenings(openings, o => (which === 'hinge'
             ? { hingeFlip: o.hingeFlip !== true } : { swingFlip: o.swingFlip !== true }))));
+        // 2D OPEN ANGLE (jb, 1 Dec 2026: "default 90 as they are" but
+        // "allow to go down to 0 closed", and "lets go 175 fully open"). How
+        // far the leaf is drawn open on plan; only doors that swing have one.
+        const DF = window.DraftDrawingFormat;
+        const SWINGS = ['single', 'french', 'garden', 'sidelight'];
+        if (DF && DF.doorOpenAngleDeg && openings.every(o => SWINGS.includes(o.doorStyle || 'single'))) {
+          const angle = agreedOn(openings, o => DF.doorOpenAngleDeg(o.openAngle));
+          const row = document.createElement('div');
+          row.dataset.propRow = '2d open angle';
+          const name = document.createElement('div');
+          name.className = 'props-title';
+          name.textContent = '2D OPEN ANGLE';
+          const input = document.createElement('input');
+          input.type = 'text';
+          input.className = 'prop-field';
+          input.dataset.propField = '2d open angle';
+          input.setAttribute('aria-label', '2D OPEN ANGLE');
+          input.value = angle == null ? '' : `${angle}°`;
+          if (angle == null) input.placeholder = '\u2014';
+          const apply = () => {
+            const text = input.value.trim().replace(/°|deg(rees)?/gi, '').trim();
+            if (angle == null && !text) return;
+            const n = Number(text);
+            if (!text || !Number.isFinite(n) || n < 0 || n > DF.DOOR_OPEN_ANGLE_MAX) {
+              sayOnStrip(`2D OPEN ANGLE is 0 (shut) to ${DF.DOOR_OPEN_ANGLE_MAX} (fully open); 90 is square to the wall.`);
+              input.value = angle == null ? '' : `${angle}°`;
+              return;
+            }
+            const deg = Math.round(n * 10) / 10;
+            if (deg === angle) { input.value = `${deg}°`; return; }
+            applyToOpenings(openings, () => ({
+              openAngle: deg === DF.DOOR_OPEN_ANGLE_DEFAULT ? undefined : deg }));
+          };
+          input.addEventListener('blur', apply);
+          input.addEventListener('keydown', event => {
+            if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
+          });
+          row.append(name, input);
+          box.append(row);
+        }
+        // FROM FLOOR (jb, 1 Dec 2026, the side door over a dropped landing:
+        // "the door needs to be down 14"" -- "default at floor level but can
+        // move up and down"). The whole door moves, its head with it; minus
+        // is down. Elevations, sections and 3D all stand it there.
+        if (DF && DF.doorFromFloorFt) {
+          const MAX = DF.DOOR_FROM_FLOOR_MAX_FT || 4;
+          box.append(propField('FROM FLOOR', agreedOn(openings, o => DF.doorFromFloorFt(o)), feet => {
+            if (!(Math.abs(feet) <= MAX + 1e-9)) {
+              return `FROM FLOOR goes ${sizeText(MAX)} down (-) or up at most; 0 is on the floor.`;
+            }
+            applyToOpenings(openings, () => ({ fromFloor: Math.abs(feet) < 1 / 96 ? undefined : feet }));
+            return null;
+          }, refreshOpeningProps, { inches: true }));
+        }
         // SHOW HEIGHT (Movie, 24 Oct: "doors only mark WIDTH, but allow them
         // to add X 80"): the mark says the height on this door even at the
         // standard 80". Off the height is said only when it is not 80".
@@ -2936,7 +2994,10 @@
       const edits = [{ item: stair, before }];
       const said = [];
       const well = stairWellOf(stair);
-      if (well.hole) {
+      if (well.hole && well.hole.handShaped) {
+        // SHAPED BY HAND (model/11 stairWellHole): the drafter's edges stand.
+        said.push('its opening kept as you shaped it');
+      } else if (well.hole) {
         const points = stairOpeningFootprint(stair);
         if (points && points.length >= 3) {
           // THE OLD RING IS KEPT BY REFERENCE in `before` and a NEW array is
@@ -2967,7 +3028,7 @@
       const nowSplit = SG.stairShapeSplit(stair, layout);
       sayOnStrip(`STAIR ${stair.shape === 'straight' ? 'STRAIGHT'
         : `${stair.shape} turning ${stair.turn}`}`
-        + (nowSplit ? ` · UPPER FLIGHT ${nowSplit.t1}, LOWER ${nowSplit.t2} treads` : '')
+        + (nowSplit ? ` · UPPER FLIGHT ${nowSplit.t1 + 1}, LOWER ${nowSplit.t2 + 1} risers` : '')
         + (nowSplit?.shape === 'U' && !nowSplit.merged
           ? ` · ${nowSplit.midRisers} step${nowSplit.midRisers === 1 ? '' : 's'} between the landings` : '')
         + `${stair.winders ? ` with ${stair.winders} winders` : ''}`
@@ -3114,8 +3175,11 @@
       };
       const avail = split.t1 + split.t2;
       // FLIGHTS: + takes a tread from the lower flight into the upper.
-      box.append(stepper('FLIGHTS (TREADS)', 'flights', `UPPER ${split.t1} \u00b7 LOWER ${split.t2}`,
-        split.t1 > 1 ? () => write({ splitTreads: split.t1 - 1 }) : null,
+      // COUNTED IN RISERS -- NOSINGS (jb, 1 Dec 2026: "tread is basically
+      // number of nosings"): a flight of n risers has n - 1 treads, so UPPER
+      // 1 is the floor's nosing and the landing one rise down, no tread.
+      box.append(stepper('FLIGHTS (RISERS)', 'flights', `UPPER ${split.t1 + 1} \u00b7 LOWER ${split.t2 + 1}`,
+        split.t1 > 0 ? () => write({ splitTreads: split.t1 - 1 }) : null,
         split.t2 > 1 ? () => write({ splitTreads: split.t1 + 1 }) : null));
       box.lastElementChild.querySelector('.chip-row').append(matchBox());
       // A landing's chips. What the rise can afford is the geometry's to say
@@ -3132,7 +3196,7 @@
         const mid = split.midRisers;
         box.append(stepper('STEPS BETWEEN LANDINGS', 'steps between', mid === 0 ? 'LEVEL' : `${mid} RISER${mid === 1 ? '' : 'S'}`,
           mid > 0 ? () => write({ midRisers: mid - 1, splitTreads: split.t1 + 1 }) : null,
-          avail > 2 ? () => write({ midRisers: mid + 1, splitTreads: Math.max(1, split.t1 - 1) }) : null));
+          avail > 2 ? () => write({ midRisers: mid + 1, splitTreads: Math.max(0, split.t1 - 1) }) : null));
         landingChips('LOWER LANDING', 'lowerWinders', split.lowerWinders);
       }
 
@@ -3193,6 +3257,16 @@
         const flightsIn = widIn - split.sepFt * 12;
         box.append(inchRow(`LANDING WIDTH (${across})`, 'landing width', widIn, '"',
           Math.ceil(flightsIn), Math.floor(flightsIn + 96), v => write({ uGapIn: Math.max(0, Math.round((v - flightsIn) * 8) / 8) })));
+        // THE SPARE BETWEEN THE LANDINGS (jb, 1 Dec 2026: "extra should go
+        // to the top and bottom landings even it out or allow the user to
+        // adjust that"): what the middle flight does not take, half to each
+        // landing unless set here -- the upper landing's share, the rest to
+        // the lower.
+        if (F.spareIn > 1e-6) {
+          const spare = Math.round(F.spareIn * 8) / 8;
+          box.append(inchRow('UPPER LANDING EXTRA', 'upper landing extra', F.upperExtraIn, `" OF ${spare}" (REST TO LOWER)`,
+            0, Math.floor(spare * 8) / 8, v => write({ upperLandExtraIn: v })));
+        }
       }
     }
 
@@ -5455,12 +5529,44 @@
             patch: { kind: id, ...(id === 'sink' || id === 'sinkbase' ? {} : { bowls: null }) } })));
         }));
     }
+    // A VANITY'S FRONT AND ITS SINK (jb, 1 Dec 2026: "in OBJ - PROP allow
+    // them to switch to the drawers / and also allow them to turn on and off
+    // the sink so they can have a cabinet with doors and no sink"). FRONT
+    // swaps DOORS (the VANITY) and 4 DRAWERS (the VANITY DRAWERS) in place --
+    // same width, depth and spot on the wall, the sink as it was; the SINK
+    // chip takes the basin and tap off the top or puts them on. One UNDO each.
+    const KV = window.DraftFixtureKinds;
+    const VANITIES = KV?.VANITY_KIND_IDS || [];
+    if (VANITIES.length && KV.vanityHasSink && items.every(f => VANITIES.includes(f.kind))) {
+      box.append(propSelect('FRONT', [['vanity', 'DOORS'], ['vanitydrawers', '4 DRAWERS']],
+        agreedOn(items, f => f.kind), id => {
+          // The sink key only when it is not the new kind's own (no key is).
+          commitFixtureEdits(items.map(f => {
+            const sink = KV.vanityHasSink(f);
+            return { item: f, patch: { kind: id, sink: sink === (id === 'vanity') ? null : sink } };
+          }));
+        }));
+      const on = items.every(f => KV.vanityHasSink(f));
+      const row = document.createElement('div');
+      row.className = 'chip-row';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sel-chip';
+      btn.dataset.vanitySink = on ? 'remove' : 'add';
+      btn.textContent = on ? 'REMOVE SINK' : 'ADD SINK';
+      btn.title = on ? 'Take the sink and tap off this vanity: a plain top (UNDO puts it back)'
+        : 'Put a sink and tap in this vanity\'s top (UNDO takes it out)';
+      btn.addEventListener('click', () => commitFixtureEdits(items.map(f => ({ item: f,
+        patch: { sink: !on === (f.kind === 'vanity') ? null : !on } }))));
+      row.append(btn);
+      box.append(row);
+    }
     // A SINK CABINET'S BOWLS (Movie, 24 Oct: "add double sink right bowl
     // option"): one bowl, two equal, or two with the bigger, 60/40, on the
     // right. The equal double is what a sink base always was.
     const R2 = window.DraftRender2D;
     if (R2 && items.every(f => f.kind === 'sinkbase' || f.kind === 'sink')) {
-      box.append(propSelect('BOWLS', [['double', 'DOUBLE'], ['single', 'SINGLE'], ['right', 'DOUBLE, BIG RIGHT 60/40']],
+      box.append(propSelect('BOWLS', [['double', 'DOUBLE'], ['single', 'SINGLE'], ['right', 'DOUBLE, BIG RIGHT 60/40'], ['left', 'DOUBLE, BIG LEFT 60/40']],
         agreedOn(items, f => R2.sinkBowlsOf(f)), id => {
           commitFixtureEdits(items.map(f => ({ item: f, patch: { bowls: id } })));
         }));
@@ -5511,6 +5617,33 @@
           ...FG.islandPieces(fixtures(), f).map(item => ({ item, patch: { standoff } }))]));
         return null;
       }));
+      // ITS COUNTER'S OVERHANG EACH SIDE (jb, 1 Dec 2026: "the ability to
+      // change the OVERHANG of each end (all 4 ends)"): past the cabinet --
+      // FRONT past the pony wall when it has one. FRONT is the seating side,
+      // away from the counter the island faces; LEFT and RIGHT as seen
+      // standing at the FRONT, as the views above. One UNDO each.
+      if (FG.islandOverhang) {
+        FG.ISLAND_SIDES.forEach(side => {
+          box.append(field(`OVERHANG ${side.toUpperCase()}`, f => FG.islandOverhang(f)[side], feet => {
+            if (!(feet >= 0)) return 'An overhang is how far the counter runs past the cabinet: zero or more.';
+            if (feet > 4) return 'An overhang past 4\'-0" needs legs, not a cabinet.';
+            commitFixtureEdits(items.map(f => ({ item: f, patch: { overhang: { ...FG.islandOverhang(f), [side]: feet } } })));
+            return null;
+          }));
+        });
+        // THE 2x4 PONY WALL behind the cabinet, under the seating side
+        // (jb, 1 Dec 2026: "put in a 2x4 wall behind the cabinet").
+        box.append(propRow('PONY WALL', [['on', 'ON'], ['off', 'OFF']],
+          agreedOn(items, f => (f.kneeWall === true ? 'on' : 'off')), id => {
+            commitFixtureEdits(items.map(f => ({ item: f, patch: { kneeWall: id === 'on' ? true : null } })));
+          }));
+        // A SINK IN IT (jb, 1 Dec 2026: "also need option to have SINK in
+        // the Island. just a double drop in for now"), centred on the cabinet.
+        box.append(propSelect('SINK', [['none', 'NONE'], ['double', 'DOUBLE DROP-IN']],
+          agreedOn(items, f => (FG.islandSinkOf(f) || 'none')), id => {
+            commitFixtureEdits(items.map(f => ({ item: f, patch: { sink: id === 'double' ? 'double' : null } })));
+          }));
+      }
     }
     return box;
   };
@@ -5651,7 +5784,7 @@
         const env = fixturePaintEnv();
         const geo = env.fixtureGeometry(fx);
         if (!geo || !geo.frame) return;
-        const { toS } = V.topFrame(geo, box);
+        const { toS } = V.topFrame(geo, box, 0.25, fx.kind === 'island' && FG.islandReach ? FG.islandReach(fx, geo) : null);
         const wall = (drawing?.walls || []).find(wl => wl.id === fx.wallId);
         R.drawFixture2D(c, toS, fx, {}, wall, { ...env, meldCounters: false });
         if (env.hasUppers(fx) && R.drawUpperCabinets2D) R.drawUpperCabinets2D(c, toS, fx, wall, { ...env, meldCounters: false });

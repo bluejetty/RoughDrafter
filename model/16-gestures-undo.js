@@ -385,8 +385,13 @@
     box.step = '1';
     // The mark says the first leg as drawn, wider beside an exterior wall
     // (legWiden); the box edits the flight's own width under it.
-    const extra = Number(mark.stair.legWiden?.[0]?.in) || 0;
-    box.value = String(Math.round((Number(mark.stair.widthFt) || 3) * 12 + extra));
+    // EACH FLIGHT ITS OWN (jb, 1 Dec 2026: "when i change middle landing
+    // width the bottom changes, should stay as is"): the figure's flight
+    // alone changes; the others stay where they are.
+    const leg = Number.isInteger(mark.leg) ? mark.leg : 0;
+    const extra = Number.isFinite(mark.extraIn) ? mark.extraIn : (Number(mark.stair.legWiden?.[0]?.in) || 0);
+    const ownIn = window.DraftStairGeometry.stairFlightWidthFt(mark.stair, leg) * 12;
+    box.value = String(Math.round(ownIn + extra));
     box.style.cssText = `position:fixed;left:${clientX - 30}px;top:${clientY - 12}px;width:60px;z-index:60;`;
     let done = false;
     const settle = keep => {
@@ -394,7 +399,11 @@
       done = true;
       const value = box.value;
       box.remove();
-      if (keep) { setStairWidth(mark.stair, Number(value) - extra); showSelectionProps(); renderObjProp(); }
+      if (keep && Math.abs(Number(value) - Math.round(ownIn + extra)) > 1e-6) {
+        setStairFlightWidth(mark.stair, leg, Number(value) - extra);
+        showSelectionProps();
+        renderObjProp();
+      }
       paint();
     };
     box.addEventListener('keydown', ev => {
@@ -532,7 +541,7 @@
       return `DIM ${ftIn(Math.hypot(dx, dz))}`;
     }
     if (hit.type === 'stair') return 'STAIR';
-    if (hit.type === 'deckstair') return 'DECK STAIR -- press and drag along the deck';
+    if (hit.type === 'deckstair') return 'DECK STAIR -- press and drag along the deck (the square at its top carries it by its middle)';
     if (hit.type === 'shape') return 'SHAPE';
     if (hit.type === 'hole') return 'OPENING';
     if (hit.type === 'ground') return 'GROUND';
@@ -1088,6 +1097,15 @@
     // fixture already in the selection is a grab, and it beats the wall it
     // stands against. fixtureMoveBegin / fixtureMoveTo say what moves.
     const fixtureGrab = endGrip ? endGrip.fixture : corner || slide ? null : fixtureBodyAt(at);
+    // TWO OR MORE FIXTURES IN HAND GO TOGETHER (jb, 1 Dec 2026), the one
+    // under the hand among them -- the MOVE verb's block (fixtureSetSlide).
+    // Not by a shelf's end (that end alone) nor its centre tab.
+    const block = fixtureGrab && !endGrip && selection.some(entry => entry.item === fixtureGrab) ? fixtureSetSlide(at) : null;
+    if (block && block.carry.moving.includes(fixtureGrab)) {
+      moveDrag = { ...block, sx: e.clientX, sy: e.clientY, active: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     if (fixtureGrab) {
       const held = fixtureMoveBegin(fixtureGrab, at);
       if (held) {
@@ -1130,6 +1148,13 @@
           itemsOfGroupAnywhere(rigidGroup));
         moveDrag = {
           kind: 'group', body, group: rigidGroup, grab: at, slide: anchorSlide(rigidGroup),
+          // ITS FIXTURES GO WITH IT (jb, 1 Dec 2026: "just the wall seems to
+          // move and the cabinets stay where they are"): a piece on one of
+          // its walls rides that wall; any other is carried as a block.
+          carry: selectionFixtureCarry([
+            ...itemsOfGroupAnywhere(rigidGroup).filter(item => (drawing.walls || []).includes(item)).map(item => ({ type: 'wall', item })),
+            ...fixtures().filter(f => (rigidGroup.members || []).some(m => m.type === 'fixture' && String(m.id) === String(f.id)))
+              .map(item => ({ type: 'fixture', item }))]),
           before: pts.map(v => ({ vtx: v, x: v.x, z: v.z, offX: v.offX, offZ: v.offZ })),
           // THE SIBLINGS GO IN THE UNDO SNAPSHOT TOO, taken here at arm time
           // while nothing has moved yet. Undo restores from `before`, and a
@@ -1481,6 +1506,7 @@
           return;
         }
         if (md.kind === 'fixture') { fixtureMoveTo(md, raw); carryFixtureLinks(md); paint(); return; }
+        if (md.kind === 'fixtures') { fixtureSetTo(md, raw); paint(); return; }
         if (md.kind === 'opening') {
           const G = window.DraftGeometry2D;
           // PAST A JOINT IN A STRAIGHT WALL, onto the next piece (jb, 29 Nov
@@ -1536,6 +1562,7 @@
           if (footOn && !md.slide) { dx = quantiseFeet(dx); dz = quantiseFeet(dz); }
           md.before.forEach(b => { b.vtx.x = b.x + dx; b.vtx.z = b.z + dz; });
           md.before.forEach(b => relinkVertex(b.vtx));
+          if (md.carry) fixtureCarryTo(md.carry, dx, dz);
           // THE LOCKED SIBLINGS DO NOT MOVE HERE. They move ONCE, on the
           // release, by the drag's TOTAL displacement -- which is what
           // MODEL.dc.html does (:7059, inside the pointerup handler at :6973,
@@ -1998,13 +2025,14 @@
               sayOnStrip('That corner would make the shape cross itself, so it goes back.');
             } else {
               tag.points = pts;
+              if (md.loopKind === 'hole' && stairWellHole(tag)) tag.handShaped = true;
               const linked = md.loopKind === 'roomtag' && pts.includes(md.points[i]) && wallsOnCorner(md.points[i]).length > 0;
               const byFace = linked && !!md.points[i].link;
               undoStack.push({ kind: 'props', edits: [{ item: tag, before: md.before }] });
               markDirty();
               sayOnStrip(linked
                 ? `Corner linked to the wall\u2019s ${byFace ? 'corner' : 'node'} \u2014 the floor follows the wall now. UNDO frees it.`
-                : `${md.loopKind === 'roomtag' ? (tag.name || 'ROOM') : md.loopKind === 'floor' ? 'The floor' : md.loopKind === 'hole' ? 'The opening' : md.loopKind === 'ground' ? 'The ground' : 'The shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}.`);
+                : `${md.loopKind === 'roomtag' ? (tag.name || 'ROOM') : md.loopKind === 'floor' ? 'The floor' : md.loopKind === 'hole' ? 'The opening' : md.loopKind === 'ground' ? 'The ground' : 'The shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}.${md.loopKind === 'hole' ? tallWallNote(tag) : ''}`);
             }
           } else {
             tag.points = md.before.points;
@@ -2033,11 +2061,12 @@
               sayOnStrip('That push would make the shape cross itself, so it goes back.');
             } else {
               tag.points = pts;
+              if (md.loopKind === 'hole' && stairWellHole(tag)) tag.handShaped = true;
               undoStack.push({ kind: 'props', edits: [{ item: tag, before: md.before }] });
               markDirty();
               const jogged = pts.length > md.before.points.length;
               sayOnStrip(`Edge ${md.dist > 0 ? 'pushed' : 'pulled'} ${feetLabel(Math.abs(md.dist))}${jogged ? ', a jog made at the break' : ''} — `
-                + `${md.loopKind === 'roomtag' ? (tag.name || 'the room') : md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.`);
+                + `${md.loopKind === 'roomtag' ? (tag.name || 'the room') : md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : md.loopKind === 'hole' ? 'the opening' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.${md.loopKind === 'hole' ? tallWallNote(tag) : ''}`);
             }
           } else {
             tag.points = md.before.points;
@@ -2128,6 +2157,14 @@
           paint();
           return;
         }
+        if (md.kind === 'fixtures') {
+          fixtureSetRelease(md);
+          moveDrag = null;
+          if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+          setSelection([...selection]);
+          paint();
+          return;
+        }
         if (md.kind === 'fixture') {
           fixtureMoveRelease(md);
           moveDrag = null;
@@ -2173,6 +2210,9 @@
         // AN END DRAGGED SETTLES ITS WALLS' OPENINGS (settleOpeningsPut): the
         // steps ride the move's as one batch, so one UNDO puts it all back.
         const settledOpenings = md.kind === 'corner' ? settleOpeningsPut(md) : [];
+        // AN ASSEMBLY'S CARRIED FIXTURES land, in the same step.
+        const carried = md.kind === 'group' ? fixtureCarryFinish(md.carry) : null;
+        if (carried) settledOpenings.push(carried.step);
         undoStack.push(settledOpenings.length ? { kind: 'batch', steps: [moveStep, ...settledOpenings] } : moveStep);
         markDirty();
         // §5: the bone moved, so what the storey above covers has changed and
@@ -2238,7 +2278,9 @@
         // empty when no level lock carries siblings, and `!md.lockBefore`
         // refused the typed length to every one of them -- which is why L
         // mid-drag under SELECT moved nothing until 20 Oct.
+        // NOR ONE THAT CARRIED FIXTURES, which landed where it let go.
         moveTyped = !offered && !md.loose && !(md.lockBefore && md.lockBefore.length) && !master
+          && !carried
           && (md.kind === 'wall' || md.kind === 'group' || md.kind === 'corner') && Math.hypot(ddx, ddz) > 1e-6
           ? { drag: true, before: md.before, dx: ddx, dz: ddz, step: moveStep } : null;
         if (moveTyped) stripRefresh();
@@ -2484,6 +2526,12 @@
   const NUDGE_FT = 1 / 12;
   const nudgeSelection = (dx, dz) => {
     if (!selection.length) return false;
+    // A DECK STAIR slides along its deck's edge (model/26).
+    if (selection.length === 1 && selection[0].type === 'deckstair' && window.ModelDeckStairs) {
+      if (!window.ModelDeckStairs.nudge(selection[0].item, dx, dz)) sayOnStrip('DECK STAIR: it slides along its deck edge only, and that edge ends there.');
+      paint();
+      return true;
+    }
     const set = selectionMoveSet();
     if (!set.before.length) {
       set.detached.forEach(x => { x.wall[x.key] = x.orig; });

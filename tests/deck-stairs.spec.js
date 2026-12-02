@@ -191,10 +191,12 @@ test('DECK STAIR: it saves and opens again key for key; a file without any write
 
 test('DECK STAIR on the elevations: the flight and the pad, in front of the house wall on its side', async ({ page }) => {
   const seen = {};
+  const overDeck = {};
   for (const id of ['E1', 'E2', 'E3', 'E4']) {
     await open(page, `cut:${id}`, WITH_STAIR);
     await expect.poll(() => attr(page, 'data-deck-stairs-elev')).not.toBeNull();
     seen[id] = await attr(page, 'data-deck-stairs-elev');
+    overDeck[id] = await attr(page, 'data-deck-stairs-over-deck');
     await shot(page, `4-elevation-${id}`);
   }
   for (const id of ['E1', 'E2', 'E3', 'E4']) {
@@ -204,6 +206,17 @@ test('DECK STAIR on the elevations: the flight and the pad, in front of the hous
     expect(s.top, id).toBeLessThanOrEqual(-2 / 12 - 0.0001 + 1e-3);
     expect(s.top - s.bottom, id).toBeGreaterThan(1.5);
   }
+  // Round the back (E2 here, the house between) every piece is behind the
+  // foundation wall and clipped off by it (jb, 1 Dec 2026); in front (E4)
+  // none is.
+  expect(seen.E2[0].behindFoundation).toBeGreaterThan(0);
+  expect(seen.E4[0].behindFoundation).toBe(0);
+  // Coming toward you (E4), the stair's top -- its nosing board, backer
+  // and the stringers' heads -- stands in front of the deck's band and is
+  // laid back over it after the deck pass (jb, 1 Dec 2026, TIMBER E3);
+  // round the back nothing of it is in front of the deck.
+  expect(overDeck.E4).toBeGreaterThan(0);
+  expect(overDeck.E2 ?? 0).toBe(0);
   // From the side the flight and pad run out from the deck; end on, 4' across.
   const widths = Object.values(seen).map(([s]) => Math.round((s.hi - s.lo) * 12) / 12).sort((a, b) => a - b);
   expect(widths[0]).toBeCloseTo(4, 3);
@@ -299,7 +312,7 @@ test('DECK STAIR and railings: no guard wanted across its top; RAIL BOTH SIDES s
     expect(r.kind).toBe('guard');
     expect(r.style).toBe('wood');
     expect(r.start.x).toBeCloseTo(8, 4);
-    expect(r.end.x - r.start.x).toBeCloseTo(lay.runFt, 4);
+    expect(r.end.x - r.start.x).toBeCloseTo(lay.runFt + 1.5 / 12, 4);   // from the deck edge
   });
   expect(rails.map(r => r.start.z).sort((p, q) => p - q)).toEqual([expect.closeTo(-11.75, 4), expect.closeTo(-8.25, 4)]);
   // Their top rail falls with the stair, 3'-0" over the deck at the top.
@@ -312,9 +325,105 @@ test('DECK STAIR and railings: no guard wanted across its top; RAIL BOTH SIDES s
   expect(prof.length).toBe(2);
   prof.forEach(top => {
     const hi = Math.max(...top), lo = Math.min(...top);
-    expect(hi - lo).toBeCloseTo((lay.treads * lay.riserIn) / 12, 1);
+    expect(hi - lo).toBeCloseTo((lay.treads * lay.riserIn) / 12 + (1.5 / 12) * (lay.riserIn / 12) / (lay.runFt / lay.treads), 2);
   });
   // One UNDO takes both off.
   await page.evaluate(() => { undoOnce(); paint(); });
   expect(await page.evaluate(() => drawing.railings.length)).toBe(0);
+});
+
+test('DECK STAIR top: a 1 1/2" backer on the deck face, the top riser 1 1/2" out and the top board\'s edge 2" out', async ({ page }) => {
+  await open(page, 'floor', WITH_STAIR);
+  const top = await page.evaluate(() => {
+    const DS = window.DraftDeckStairs;
+    const stair = drawing.deckStairs[0];
+    const lay = window.ModelDeckStairs.layoutOf(stair);
+    const sol = DS.solids(stair, lay);
+    const xs = part => sol.filter(x => x.part === part && x.type === 'box').map(x => {
+      const v = x.ring.map(p => p.x);
+      return { x0: Math.min(...v), x1: Math.max(...v), y0: x.y0, y1: x.y1 };
+    });
+    const stringer = sol.find(x => x.part === 'stringer');
+    return { lay, backer: xs('backer'), nose: xs('nose'), treads: xs('tread'),
+      stringerTopU: Math.min(...stringer.prof.map(p => p[0])), outline: DS.planParts(stair, lay).outline.map(p => p.x) };
+  });
+  // Deck edge at x 8, the stair going +x.
+  expect(top.backer.length).toBe(1);
+  expect(top.backer[0].x0).toBeCloseTo(8, 4);
+  expect(top.backer[0].x1).toBeCloseTo(8 + 1.5 / 12, 4);
+  expect(top.backer[0].y1).toBeCloseTo(top.lay.deckTopFt - 1 / 12, 4);
+  expect(top.nose[0].x0).toBeCloseTo(8, 4);
+  expect(top.nose[0].x1).toBeCloseTo(8 + 2 / 12, 4);
+  expect(top.nose[0].y1).toBeCloseTo(top.lay.deckTopFt, 4);
+  // The first tread starts at the top riser, the backer's face.
+  expect(Math.min(...top.treads.map(t => t.x0))).toBeCloseTo(8 + 1.5 / 12, 4);
+  expect(top.stringerTopU).toBeCloseTo(0, 6);
+  expect(Math.min(...top.outline)).toBeCloseTo(8, 4);
+});
+
+test('DECK STAIR grab and snaps: a click on it beats a LINE across it; its points are nodes; the centre tab carries it onto a deck edge middle', async ({ page }) => {
+  // jb, 1 Dec 2026: "can we have a centered 'grab' piece for the ext.
+  // stairs so i can position it easily. also make sure the snaps will
+  // work ... the snapping to pick the stairs doesn't seem to work".
+  const file = { ...FIXTURE, deckStairs: [{ ...PLACED, start: { x: 8, z: -7 } }],
+    lines: [{ id: 'line-x', start: { x: 6, y: 0, z: -7 }, end: { x: 16, y: 0, z: -7 }, levelId: 3, view: 'floor' }] };
+  await open(page, 'floor', file);
+  const f = await h.planFrame(page);
+  // A click on the treads, right on the LINE drawn across them, picks the stair.
+  await page.mouse.click(...f.at(9.2, -7));
+  expect(await page.evaluate(() => selection.map(e => e.type))).toEqual(['deckstair']);
+  // Its points are nodes for every tool: the top's middle on the deck edge.
+  const node = await page.evaluate(() => snapNodeAt({ x: 8.04, z: -7.03 }));
+  expect(node.x).toBeCloseTo(8, 6);
+  expect(node.z).toBeCloseTo(-7, 6);
+  // The centre tab: pressed, it carries the stair by its middle; let go a
+  // hair off the deck edge's middle (8, -10), the middle catches it exactly.
+  await page.mouse.move(...f.at(8, -7));
+  await page.mouse.down();
+  await page.mouse.move(...f.at(8.3, -8.5), { steps: 4 });
+  await page.mouse.move(...f.at(8.1, -10.08), { steps: 4 });
+  await page.mouse.up();
+  const st = await page.evaluate(() => drawing.deckStairs[0]);
+  expect(st.start.x).toBeCloseTo(8, 6);
+  expect(st.start.z).toBeCloseTo(-10, 6);
+  // One UNDO puts it back.
+  await page.evaluate(() => { undoOnce(); paint(); });
+  expect((await page.evaluate(() => drawing.deckStairs[0])).start.z).toBeCloseTo(-7, 6);
+});
+
+test('DECK STAIR with MOVE and the arrows: a 10 ft stair slides along its 12 ft edge and stops at its ends', async ({ page }) => {
+  // jb, 1 Dec 2026, a 120" stair: "i don't think i can move these stairs
+  // back and forth even" -- MOVE said "Moved." and it stood still.
+  const file = { ...FIXTURE, deckStairs: [{ ...PLACED, widthIn: 120 }] };
+  await open(page, 'floor', file);
+  const f = await h.planFrame(page);
+  const st = () => page.evaluate(() => drawing.deckStairs[0].start);
+  await page.evaluate(() => { setSelection([{ type: 'deckstair', item: drawing.deckStairs[0] }]); paint(); });
+  await page.locator('#model-move').click();
+  // Pressed off the stair, carried 0.7 ft up the sheet: it goes 0.7 ft along the edge.
+  await page.mouse.move(...f.at(12, -12));
+  await page.mouse.down();
+  await page.mouse.move(...f.at(12, -11.6), { steps: 4 });
+  await page.mouse.move(...f.at(12, -11.3), { steps: 4 });
+  await page.mouse.up();
+  let s = await st();
+  expect(s.x).toBeCloseTo(8, 6);
+  expect(s.z).toBeCloseTo(-9.3, 1);
+  // Carried far past the edge's end, it stops with its side at the end (z -4).
+  await page.mouse.move(...f.at(12, -12));
+  await page.mouse.down();
+  await page.mouse.move(...f.at(12, -9), { steps: 6 });
+  await page.mouse.up();
+  s = await st();
+  expect(s.z).toBeCloseTo(-9, 6);
+  // One UNDO puts the last move back.
+  await page.evaluate(() => { undoOnce(); paint(); });
+  expect((await st()).z).toBeCloseTo(-9.3, 1);
+  // The arrows nudge it an inch along the edge.
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { setSelection([{ type: 'deckstair', item: drawing.deckStairs[0] }]); paint(); });
+  const was = (await st()).z;
+  await page.keyboard.press('ArrowUp');
+  expect((await st()).z).toBeCloseTo(was - 1 / 12, 6);
+  expect((await st()).x).toBeCloseTo(8, 6);
 });

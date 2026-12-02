@@ -542,6 +542,23 @@ if (!window.DraftDrawingFormat) {
   // DOOR_LEAF_DESIGNS says what each looks like; proto/door-style-harness
   // keeps the two lists the same).
   const DOOR_LEAF_DESIGNS = Object.freeze(['panel', 'halfglass']);
+  // A swinging door's 2D OPEN ANGLE: 0 is shut, 175 is as far as it goes.
+  // A door's FROM FLOOR: how far its bottom sits off its floor, feet, up
+  // positive, held to four feet either way. Garage doors keep their own rule.
+  const DOOR_FROM_FLOOR_MAX_FT = 4;
+  const doorFromFloorFt = opening => {
+    if (!opening || opening.type !== 'door' || opening.garage === true) return 0;
+    const n = Number(opening.fromFloor);
+    if (!Number.isFinite(n) || Math.abs(n) < 1 / 96) return 0;
+    return Math.min(DOOR_FROM_FLOOR_MAX_FT, Math.max(-DOOR_FROM_FLOOR_MAX_FT, n));
+  };
+  const DOOR_OPEN_ANGLE_DEFAULT = 90;
+  const DOOR_OPEN_ANGLE_MAX = 175;
+  const doorOpenAngleDeg = raw => {
+    const n = Number(raw);
+    if (raw == null || raw === '' || !Number.isFinite(n)) return DOOR_OPEN_ANGLE_DEFAULT;
+    return Math.min(DOOR_OPEN_ANGLE_MAX, Math.max(0, n));
+  };
   const DOOR_STYLES = Object.freeze(['single', 'french', 'pocket', 'barn', 'slide', 'bypass', 'garden', 'sidelight', 'overhead']);
   // A GARDEN DOOR IS ONE UNIT, a leaf beside a fixed window, and `width` is
   // the whole unit; this is the window's share. One missing, or one that
@@ -616,6 +633,18 @@ if (!window.DraftDrawingFormat) {
           ? { doorLeaf: opening.doorLeaf } : {}),
         hingeFlip: isDoor ? opening?.hingeFlip === true : null,
         swingFlip: isDoor ? opening?.swingFlip === true : null,
+        // 2D OPEN ANGLE (jb, 1 Dec 2026: "default 90 as they are" ... "down
+        // to 0 closed" ... "lets go 175 fully open"). How far a swinging
+        // leaf is drawn open on plan, in degrees. Only a door that changed it
+        // carries the key; absent is the 90 every door has always had.
+        // FROM FLOOR (jb, 1 Dec 2026: the side door "needs to be down 14"" for
+        // a dropped landing -- "default at floor level but can move up and
+        // down"). Feet, up positive: the whole door moves, its head with it.
+        // Only a door that moved carries the key.
+        ...(isDoor && !isGarage && doorFromFloorFt(opening) !== 0
+          ? { fromFloor: doorFromFloorFt(opening) } : {}),
+        ...(isDoor && !isGarage && doorOpenAngleDeg(opening?.openAngle) !== DOOR_OPEN_ANGLE_DEFAULT
+          ? { openAngle: doorOpenAngleDeg(opening.openAngle) } : {}),
         // SHOW HEIGHT (Movie, 24 Oct): the door's mark says its height at the
         // standard 80" too. Only a door that asked carries the key.
         ...(isDoor && opening?.showHeight === true ? { showHeight: true } : {}),
@@ -644,8 +673,8 @@ if (!window.DraftDrawingFormat) {
   // island records a standoff: the clear distance from the host wall face to
   // the island's near edge, so it stands free of the wall but still rides it.
   // The last five are Movie's kitchen pieces (KITCHENITEMS1/2.DXF, 9 Oct).
-  const SINK_BOWLS = ['single', 'double', 'right'];
-  const FIXTURE_KINDS = ['cabinet', 'vanity', 'sink', 'fridge', 'stove', 'dish', 'island', 'pantry', 'sinkbase', 'drawerbase', 'doorbase', 'cornerbase', 'tallcab', 'fridge30', 'washer', 'dryer', 'laundrysink', 'mopsink', 'fireplace', 'pantryshelf', 'closetshelf', 'sidepanel', 'rod', 'toilet', 'tub', 'shower', 'stall', 'closet', 'pedestal', 'pedestal30'];
+  const SINK_BOWLS = ['single', 'double', 'right', 'left'];
+  const FIXTURE_KINDS = ['cabinet', 'vanity', 'vanitydrawers', 'sink', 'fridge', 'stove', 'dish', 'island', 'pantry', 'sinkbase', 'drawerbase', 'doorbase', 'cornerbase', 'tallcab', 'fridge30', 'washer', 'dryer', 'laundrysink', 'mopsink', 'fireplace', 'pantryshelf', 'closetshelf', 'sidepanel', 'rod', 'toilet', 'tub', 'shower', 'stall', 'closet', 'pedestal', 'pedestal30'];
   // `env.drops` like walls, lines, floors and dimensions: a refused record is
   // REPORTED rather than silently gone. MODEL.html re-emits what it refused
   // on save (withRefused), so without this sink a caller that normalises
@@ -671,6 +700,21 @@ if (!window.DraftDrawingFormat) {
     if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelL === true) out.panelL = true;
     if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelR === true) out.panelR = true;
     if (kind === 'sidepanel' && pos(fixture?.height) != null) out.height = pos(fixture.height);
+    return out;
+  };
+  const islandRecord = fixture => {
+    const out = {};
+    const o = fixture?.overhang;
+    if (o && typeof o === 'object') {
+      const sides = {};
+      ['front', 'back', 'left', 'right'].forEach(side => {
+        const n = Number(o[side]);
+        if (o[side] !== null && o[side] !== '' && Number.isFinite(n) && n >= 0) sides[side] = n;
+      });
+      if (Object.keys(sides).length) out.overhang = sides;
+    }
+    if (fixture?.kneeWall === true) out.kneeWall = true;
+    if (fixture?.sink === 'double') out.sink = 'double';
     return out;
   };
   const fixtures = (rawFixtures, levelIds, env = {}) => collectRefusals(
@@ -720,15 +764,27 @@ if (!window.DraftDrawingFormat) {
         side: fixture?.side === -1 ? -1 : 1,
         ...(standoff !== null && standoff > 0 ? { standoff } : {}),
         ...(endWallId ? { endWallId, dir: fixture?.dir === -1 ? -1 : 1 } : {}),
+        // A PLAIN TUB FLIPPED END FOR END (jb, 1 Dec 2026): its tap at the
+        // near end of its line. No key is the far end, as it always drew.
+        ...(kind === 'tub' && !endWallId && fixture?.tapStart === true ? { tapStart: true } : {}),
         // THE CORNER PIECE'S CORNER: which end along its wall stands in it.
         ...(kind === 'cornerbase' ? { corner: fixture?.corner === -1 ? -1 : 1 } : {}),
         // A SINK BASE'S BOWLS (Movie, 24 Oct: "add double sink right bowl
         // option"): 'single', 'double', or 'right' -- a double with the
         // bigger bowl, 60/40, on the right. No key is how it always drew.
         ...((kind === 'sinkbase' || kind === 'sink') && SINK_BOWLS.includes(fixture?.bowls) ? { bowls: fixture.bowls } : {}),
+        // A VANITY'S SINK switched from its kind's own (jb, 1 Dec 2026): a
+        // VANITY with none, a VANITY DRAWERS with one. No key is the kind's.
+        ...((kind === 'vanity' || kind === 'vanitydrawers') && typeof fixture?.sink === 'boolean'
+          && fixture.sink !== (kind === 'vanity') ? { sink: fixture.sink } : {}),
         // ITS UPPERS SWITCHED OFF (Movie, 24 Oct: "allow the lower cabinets
         // to turn on or off upper cabinet"). Only OFF is written; no key is ON.
         ...(fixture?.uppers === false ? { uppers: false } : {}),
+        // AN ISLAND'S COUNTER (jb, 1 Dec 2026): its overhang past the cabinet
+        // on each side, FRONT / BACK / LEFT / RIGHT in feet; the 2x4 PONY
+        // WALL behind the cabinet; a double drop-in SINK. No key is how an
+        // island always drew (fixture-geometry.js islandOverhang).
+        ...(kind === 'island' ? islandRecord(fixture) : {}),
         // A FIREPLACE'S OPENING (the glass, along the wall) and THRESHOLD
         // (the hearth strip in front, 0 for none) -- jb, 27 Nov 2026. No key
         // is the catalogue's 3'-0" and 4".
@@ -778,6 +834,9 @@ if (!window.DraftDrawingFormat) {
           && opening.stairIds.length > 1
           && opening.stairIds.every(id => Number.isInteger(Number(id)) && Number(id) > 0)
           ? { stairIds: opening.stairIds.map(Number) } : {}),
+        // A STAIR'S WELL SHAPED BY HAND (jb, 1 Dec 2026): a change to the
+        // stair no longer cuts it fresh over the drafter's edges.
+        ...(hostType === 'floor' && opening?.handShaped === true ? { handShaped: true } : {}),
       };
     }).filter(Boolean);
 
@@ -980,6 +1039,14 @@ if (!window.DraftDrawingFormat) {
     // in EXT. FINISH, riding with the wall -- each point `s` feet along it
     // from its start and `h` feet above its floor. Any finish on the wall
     // table, or PFM.
+    // A SIDE FACE'S OWN FINISH (jb, 1 Dec 2026): `left` / `right` of the
+    // stored line, a whole-face finish. Absent = the wall's own.
+    const sides = {};
+    ['left', 'right'].forEach(side => {
+      const raw = wall?.sideFinishes && typeof wall.sideFinishes === 'object' ? wall.sideFinishes[side] : null;
+      const asked = legacy[raw] || raw;
+      if (ids.includes(asked)) sides[side] = asked;
+    });
     const specials = (Array.isArray(wall?.finishSpecials) ? wall.finishSpecials : []).map(sp => {
       const finishId = legacy[sp?.finishId] || sp?.finishId;
       if (!(ids.includes(finishId) || finishId === 'pfm')) return null;
@@ -996,6 +1063,7 @@ if (!window.DraftDrawingFormat) {
       ...(bands.length ? { finishBands: bands } : {}),
       ...(gable ? { gableFinish: gable } : {}),
       ...(heel ? { heelFinish: heel } : {}),
+      ...(Object.keys(sides).length ? { sideFinishes: sides } : {}),
       ...(specials.length ? { finishSpecials: specials } : {}),
     };
   };
@@ -1822,7 +1890,7 @@ if (!window.DraftDrawingFormat) {
         ...(shape === 'U' && Number.isInteger(Number(stair?.midRisers)) && Number(stair?.midRisers) > 0
           ? { midRisers: Number(stair.midRisers) } : {}),
         auto: stair?.auto === true,
-        ...(Number.isInteger(splitTreads) && splitTreads > 0 ? { splitTreads } : {}),
+        ...(Number.isInteger(splitTreads) && splitTreads >= 0 ? { splitTreads } : {}),
         ...(Number.isInteger(riserCount) && riserCount > 0 ? { riserCount } : {}),
         // THE UNDERSIDE (jb, 28 Nov 2026): closed with a 1/2" board on the
         // slope, wood ("DEFAULT WOOD for backing") or GYP painted white, or
@@ -1868,6 +1936,17 @@ if (!window.DraftDrawingFormat) {
           && Number(stair[k]) <= 48 ? { ...o, [k]: Number(stair[k]) } : o), {})),
         ...(stair?.uGapIn != null && Number(stair.uGapIn) >= 0 && Number(stair.uGapIn) <= 96
           ? { uGapIn: Number(stair.uGapIn) } : {}),
+        // EACH FLIGHT ITS OWN WIDTH (jb, 1 Dec 2026): inches per leg after
+        // the top (an L's second flight; a U's middle and return flights),
+        // null where it is the stair's own; `upperLandExtraIn` the upper
+        // landing's share of a U's spare between its flights (half unset).
+        ...(Array.isArray(stair?.flightWidthIn) && stair.flightWidthIn.some(v => v != null && Number(v) >= 24 && Number(v) <= 120)
+          ? { flightWidthIn: [0, 1, 2].map(i => {
+            const v = stair.flightWidthIn[i];
+            return i > 0 && v != null && Number(v) >= 24 && Number(v) <= 120 ? Number(v) : null;
+          }) } : {}),
+        ...(stair?.upperLandExtraIn != null && Number(stair.upperLandExtraIn) >= 0 && Number(stair.upperLandExtraIn) <= 96
+          ? { upperLandExtraIn: Number(stair.upperLandExtraIn) } : {}),
         // CHANGE BOTH FLIGHTS (jb, 25 Nov 2026): an edit to this flight is
         // matched on the flights stacked over and under it. Written only when
         // set; absent (an older file) = this flight alone.
@@ -3546,6 +3625,11 @@ if (!window.DraftDrawingFormat) {
     openingLookRecord,
     openingLook,
     resolveOpeningLook,
+    doorOpenAngleDeg,
+    doorFromFloorFt,
+    DOOR_FROM_FLOOR_MAX_FT,
+    DOOR_OPEN_ANGLE_DEFAULT,
+    DOOR_OPEN_ANGLE_MAX,
     DOOR_DEFAULT_COLOURS,
     DOOR_TYPES,
     DOOR_STYLES,

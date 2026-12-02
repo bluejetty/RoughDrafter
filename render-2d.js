@@ -2292,6 +2292,14 @@ if (!window.DraftRender2D) {
   // dishwasher and the sink base and stops at the stove and the fridge.
   const MELD_KINDS = Object.freeze(['cabinet', 'sinkbase', 'drawerbase', 'doorbase', 'cornerbase', 'dish', 'island']);
   const MELD_EPS_FT = 0.03;
+  // AN ISLAND'S COUNTER past its cabinet (fixture-geometry.js islandReach);
+  // the old half inch all round where that module is not loaded.
+  const islandReachOf = (fixture, geo) => {
+    const FG = typeof window !== 'undefined' ? window.DraftFixtureGeometry : null;
+    if (FG && FG.islandReach) return FG.islandReach(fixture, geo);
+    const o = 0.5 / 12;
+    return { lo: o, hi: o, back: o, front: o, wall: 0 };
+  };
   const insideRing = (p, ring) => {
     let inside = false;
     for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
@@ -2361,8 +2369,10 @@ if (!window.DraftRender2D) {
     const dir = geo.frontOff >= geo.backOff ? 1 : -1;
     const o = overhang || 0;
     if (fixture.kind === 'island') {
-      const c0 = Math.min(geo.backOff, geo.frontOff), c1 = Math.max(geo.backOff, geo.frontOff);
-      return [geoRect(geo, geo.alongStart - o, geo.alongEnd + o, c0 - o, c1 + o)];
+      // ITS OWN OVERHANG EACH SIDE, the pony wall under the front (jb, 1 Dec
+      // 2026; fixture-geometry.js islandReach).
+      const r = islandReachOf(fixture, geo);
+      return [geoRect(geo, geo.alongStart - r.lo, geo.alongEnd + r.hi, geo.backOff - dir * r.back, geo.frontOff + dir * r.front)];
     }
     const front = geo.frontOff + dir * o;
     // THE COUNTER STILL MEETS THE WALL: the cabinet stands its half inch
@@ -2506,7 +2516,8 @@ if (!window.DraftRender2D) {
   // A SINK BASE'S BOWLS, as spans along the wall, and which bowl carries the
   // mark (Movie, 24 Oct: "kitchen sinks number left bowl (right if bigger) or
   // centre if single"). 'single' is one bowl; 'right' a double with the
-  // bigger, 60/40, on the drafter's right; anything else the equal double.
+  // bigger, 60/40, on the drafter's right; 'left' the same on the left (a
+  // 'right' FLIPPED, jb 1 Dec 2026); anything else the equal double.
   // A SINK's bowls when it does not say: one up to 26 1/2", two past it --
   // how the drop-in SINK has always drawn. A SINK BASE is two unless told.
   function sinkBowlsOf(fixture) {
@@ -2526,7 +2537,7 @@ if (!window.DraftRender2D) {
     if (inset != null) {
       const lo = a0 + inset, hi = a1 - inset, w = hi - lo;
       if (bowls === 'single') return { spans: [[lo, hi]], mark: 0 };
-      const cut = lo + w * (bowls === 'right' ? (leftIsLow ? 0.4 : 0.6) : 0.5);
+      const cut = lo + w * (bowls === 'right' ? (leftIsLow ? 0.4 : 0.6) : bowls === 'left' ? (leftIsLow ? 0.6 : 0.4) : 0.5);
       return { spans: [[lo, cut - 0.05], [cut + 0.05, hi]],
         mark: bowls === 'right' ? (leftIsLow ? 1 : 0) : (leftIsLow ? 0 : 1) };
     }
@@ -2536,7 +2547,7 @@ if (!window.DraftRender2D) {
     const lo = rim[0] + SINK_LIP_FT, hi = rim[1] - SINK_LIP_FT, w = hi - lo;
     if (bowls === 'single') return { spans: [[lo, hi]], mark: 0, rim };
     const gap = Math.min(SINK_DIVIDER_FT, w / 6) / 2;
-    const cut = lo + w * (bowls === 'right' ? (leftIsLow ? 0.4 : 0.6) : 0.5);
+    const cut = lo + w * (bowls === 'right' ? (leftIsLow ? 0.4 : 0.6) : bowls === 'left' ? (leftIsLow ? 0.6 : 0.4) : 0.5);
     return { spans: [[lo, cut - gap], [cut + gap, hi]],
       mark: bowls === 'right' ? (leftIsLow ? 1 : 0) : (leftIsLow ? 0 : 1), rim };
   }
@@ -2676,6 +2687,33 @@ if (!window.DraftRender2D) {
     // placed by `along` (inches -> feet along the wall) and `out` (inches off
     // the back, toward the room).
     const dirC = cFront >= cBack ? 1 : -1;
+    // WHAT STANDS UNDER A COUNTER, DOTTED (jb, 1 Dec 2026: "show a dotted
+    // line where the lower cabinet edge [is]" -- "pony wall underneath
+    // dotted lines"): `trace` lays the path, this strokes it.
+    const underCounter = trace => {
+      ctx.save();
+      ctx.lineWidth = 0.9;
+      ctx.setLineDash([3, 2.5]);
+      trace();
+      ctx.stroke();
+      ctx.restore();
+    };
+    // A DOUBLE DROP-IN SINK centred on [b0, b1] along and [c0, c1] across:
+    // the rim, the bowls inside it and a drain in each (the SINK CABINET's).
+    const dropInSink = (b0, b1, c0, c1, bowls) => {
+      const left = viewerLeftIsLow(P, b0, b1, cBack, cFront);
+      const sink = sinkBowlSpans(b0, b1, bowls, left);
+      const m = (c0 + c1) / 2;
+      const rimD = Math.max(0.3, Math.min(SINK_RIM_DEPTH_FT, Math.abs(c1 - c0) - 2 / 12));
+      const r0 = m - rimD / 2, r1 = m + rimD / 2;
+      roundRect(sink.rim[0], sink.rim[1], r0, r1, 1.5 / 12); ctx.stroke();
+      sink.spans.forEach(([s0, s1]) => {
+        const q0 = r0 + SINK_LIP_FT, q1 = r1 - SINK_LIP_FT;
+        roundRect(s0, s1, q0, q1, 2 / 12); ctx.stroke();
+        // The drain toward the back, clear of the size mark at the middle.
+        oval((s0 + s1) / 2, (q0 + q1) / 2 - dirC * (q1 - q0) * 0.25, 1.75 / 12, 1.75 / 12); ctx.stroke();
+      });
+    };
     const tracePath = (flat, along, out) => {
       ctx.beginPath();
       for (let i = 0; i < flat.length; i += 2) {
@@ -2702,7 +2740,11 @@ if (!window.DraftRender2D) {
           P(geo.legAlong, geo.legOff), P(geo.cornerAlong, geo.legOff)]);
       } else rect(a0, a1, cBack, cFront);
       ctx.fill();
-      ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; ctx.stroke(); ctx.restore();
+      // AN ISLAND'S CABINET IS UNDER ITS COUNTER: dotted (jb, 1 Dec 2026).
+      if (kind === 'island') underCounter(() => rect(a0, a1, cBack, cFront));
+      else { ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; ctx.stroke(); ctx.restore(); }
+    } else if (kind === 'island') {
+      // Drawn whole below: the counter, then what stands under it.
     } else if (kind !== 'toilet' && !PEDESTAL_KINDS.includes(kind) && !joined && !window.DraftFixtureGeometry?.isBuiltIn?.(fixture)) {
       // A FIREPLACE SET INTO ITS WALL opens the wall where it passes: the
       // paper, opaque, first, so the wall's faces and hatch stop at its sides.
@@ -2749,14 +2791,19 @@ if (!window.DraftRender2D) {
       ctx.stroke();
       ctx.restore();
     }
-    if (kind === 'vanity') {
+    if (kind === 'vanity' || kind === 'vanitydrawers') {
+      // THE VANITY, doors or drawers (jb, 1 Dec 2026), its backsplash line
+      // and, when it has its sink, the basin -- none on a plain top.
       const widthIn = (a1 - a0) * 12, depthIn = (cMax - cMin) * 12;
       const back = P(a0, cBack + dirC * BACKSPLASH_IN / 12), backEnd = P(a1, cBack + dirC * BACKSPLASH_IN / 12);
       ctx.beginPath(); ctx.moveTo(back.x, back.y); ctx.lineTo(backEnd.x, backEnd.y); ctx.stroke();
-      const s = Math.min(1, depthIn / BASIN_D_IN, widthIn / (BASIN_W_IN + 4));
-      const centre = (a0 + a1) / 2;
-      const lift = (depthIn - BASIN_D_IN * s) / 2;
-      BASIN.forEach(flat => { tracePath(flat, x => centre + x * s / 12, o => (lift + o * s) / 12); ctx.stroke(); });
+      const K = typeof window !== 'undefined' ? window.DraftFixtureKinds : null;
+      if (K && K.vanityHasSink ? K.vanityHasSink(fixture) : kind === 'vanity') {
+        const s = Math.min(1, depthIn / BASIN_D_IN, widthIn / (BASIN_W_IN + 4));
+        const centre = (a0 + a1) / 2;
+        const lift = (depthIn - BASIN_D_IN * s) / 2;
+        BASIN.forEach(flat => { tracePath(flat, x => centre + x * s / 12, o => (lift + o * s) / 12); ctx.stroke(); });
+      }
     } else if (PEDESTAL_KINDS.includes(kind)) {
       // THE PEDESTAL SINK: no cabinet, so no box -- a ledge along the back,
       // the basin's rim round the front, the bowl inside it and the drain.
@@ -2787,17 +2834,7 @@ if (!window.DraftRender2D) {
         // the cabinet, the bowls inside it (an equal double unless the piece
         // says one bowl or the bigger on the right, sinkBowlSpans), and a
         // drain in each. The cabinet's own box and counter line stay round it.
-        const left = viewerLeftIsLow(P, a0, a1, cBack, cFront);
-        const sink = sinkBowlSpans(a0, a1, sinkBowlsOf(fixture), left);
-        const rimD = Math.max(0.3, Math.min(SINK_RIM_DEPTH_FT, (cMax - cMin) - 2 / 12));
-        const r0 = mid - rimD / 2, r1 = mid + rimD / 2;
-        roundRect(sink.rim[0], sink.rim[1], r0, r1, 1.5 / 12); ctx.stroke();
-        sink.spans.forEach(([b0, b1]) => {
-          const c0 = r0 + SINK_LIP_FT, c1 = r1 - SINK_LIP_FT;
-          roundRect(b0, b1, c0, c1, 2 / 12); ctx.stroke();
-          // The drain toward the back, clear of the size mark at the middle.
-          oval((b0 + b1) / 2, (c0 + c1) / 2 - dirC * (c1 - c0) * 0.25, 1.75 / 12, 1.75 / 12); ctx.stroke();
-        });
+        dropInSink(a0, a1, cMin, cMax, sinkBowlsOf(fixture));
       }
     } else if (kind === 'tallcab') {
       // A full-height piece reads by its cross, the plan convention for a
@@ -2919,8 +2956,39 @@ if (!window.DraftRender2D) {
       // IT (Movie, 20 Oct: "don't need the ISLAND mark on the island (no
       // title) its obvious to a person looking of what it is"): the sink and
       // the dishwasher it holds say what it is.
-      const o = env.COUNTER_OVERHANG_FT;
-      if (!melded) { rect(a0 - o, a1 + o, cMin - o, cMax + o); ctx.stroke(); }
+      //
+      // ITS OWN OVERHANG EACH SIDE (jb, 1 Dec 2026), the counter solid and
+      // what stands under it dotted: the cabinet, and the 2x4 PONY WALL
+      // against its front when it has one. A double drop-in SINK, centred
+      // on the cabinet, when it has one.
+      const r = islandReachOf(fixture, geo);
+      if (!melded) {
+        rect(a0 - r.lo, a1 + r.hi, cBack - dirC * r.back, cFront + dirC * r.front);
+        ctx.fill(); ctx.stroke();
+        underCounter(() => rect(a0, a1, cBack, cFront));
+      }
+      if (r.wall > 0) {
+        // THE PONY WALL READS AS A WALL (jb, 1 Dec 2026: "should be an
+        // actual pony wall"): hatched like a cut wall, light, inside its
+        // dotted faces, the cabinet's back against it.
+        const pts = [P(a0, cFront), P(a1, cFront), P(a1, cFront + dirC * r.wall), P(a0, cFront + dirC * r.wall)];
+        ctx.save();
+        rect(a0, a1, cFront, cFront + dirC * r.wall);
+        ctx.clip();
+        const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        const step = Math.max(3, Math.min(8, pxPerFt * r.wall / 2));
+        ctx.lineWidth = 0.6;
+        ctx.globalAlpha *= 0.55;
+        ctx.beginPath();
+        for (let k = x0 - (y1 - y0); k < x1; k += step) { ctx.moveTo(k, y1); ctx.lineTo(k + (y1 - y0), y0); }
+        ctx.stroke();
+        ctx.restore();
+        underCounter(() => rect(a0, a1, cFront, cFront + dirC * r.wall));
+      }
+      const FGs = window.DraftFixtureGeometry;
+      const sinkKind = FGs && FGs.islandSinkOf ? FGs.islandSinkOf(fixture) : null;
+      if (sinkKind) dropInSink(a0, a1, cMin, cMax, sinkKind);
     } else if (kind === 'pantry') {
       // Corner walk-in pantry: shelves dashed along the back, and the classic
       // 45° angled door across the open front corner — the end away from the
@@ -3554,6 +3622,63 @@ if (!window.DraftRender2D) {
     return out;
   }
 
+  // A screen segment cut to what a floor over it leaves seen (jb, 1 Dec
+  // 2026; stair-geometry stairCoversOn): the pieces off every `floors` ring,
+  // or in a `holes` ring. A piece on an opening's edge -- a stringer drawn
+  // right along the well -- counts as in the opening, so it stays.
+  const COVER_EDGE_PX = 0.75;
+  function pointInRing2D(ring, x, y) {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) hit = !hit;
+    }
+    return hit;
+  }
+  function nearRingEdge2D(ring, x, y, tol) {
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+      const t = L2 > 1e-12 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0;
+      if (Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t)) <= tol) return true;
+    }
+    return false;
+  }
+  function coverSeen2D(cover, x, y) {
+    if (!cover) return true;
+    if (cover.holes.some(ring => pointInRing2D(ring, x, y) || nearRingEdge2D(ring, x, y, COVER_EDGE_PX))) return true;
+    return !cover.floors.some(ring => pointInRing2D(ring, x, y));
+  }
+  function clipSegToCover2D(ax, ay, bx, by, cover) {
+    if (!cover) return [[{ x: ax, y: ay }, { x: bx, y: by }]];
+    const dx = bx - ax, dy = by - ay;
+    const ts = [0, 1];
+    [...cover.floors, ...cover.holes].forEach(ring => {
+      for (let i = 0; i < ring.length; i++) {
+        const p = ring[i], q = ring[(i + 1) % ring.length];
+        const ex = q.x - p.x, ey = q.y - p.y;
+        const den = dx * ey - dy * ex;
+        if (Math.abs(den) < 1e-12) continue;
+        const t = ((p.x - ax) * ey - (p.y - ay) * ex) / den;
+        const u = ((p.x - ax) * dy - (p.y - ay) * dx) / den;
+        if (t > 0 && t < 1 && u >= 0 && u <= 1) ts.push(t);
+      }
+    });
+    ts.sort((m, n) => m - n);
+    const out = [];
+    for (let i = 0; i + 1 < ts.length; i++) {
+      const t0 = ts[i], t1 = ts[i + 1];
+      if (t1 - t0 < 1e-9) continue;
+      const tm = (t0 + t1) / 2;
+      if (!coverSeen2D(cover, ax + dx * tm, ay + dy * tm)) continue;
+      const p = { x: ax + dx * t0, y: ay + dy * t0 }, q = { x: ax + dx * t1, y: ay + dy * t1 };
+      const prev = out[out.length - 1];
+      if (prev && Math.abs(prev[1].x - p.x) < 1e-9 && Math.abs(prev[1].y - p.y) < 1e-9) prev[1] = q;
+      else out.push([p, q]);
+    }
+    return out;
+  }
+
   // The walk line cut back from its labelled end -- the top for DN, the foot
   // for UP -- so the word sits clear of it. Only the end segment is cut, and
   // only when it is long enough to keep some of itself; a short one is left.
@@ -3597,10 +3722,23 @@ if (!window.DraftRender2D) {
       // a canvas clip -- the DXF and PDF writers clip to a box at most.
       const brk = typeof env.breakFor === 'function' ? env.breakFor(stair) : null;
       const region = brk ? brk.region.map(pt) : null;
+      // THE FLOOR OVER IT (jb, 1 Dec 2026; stair-geometry stairCoversOn):
+      // what lies under this level's floor, off its openings, is hidden.
+      const coverW = typeof env.coverFor === 'function' ? env.coverFor(stair) : null;
+      const cover = coverW ? {
+        floors: coverW.floors.map(ring => ring.map(pt)),
+        holes: coverW.holes.map(ring => ring.map(pt)),
+      } : null;
       const line = (ax, ay, bx, by) => {
-        if (!region) { ctx.moveTo(ax, ay); ctx.lineTo(bx, by); return; }
-        clipSegToRegion2D(ax, ay, bx, by, region, brk.invert).forEach(([p, q]) => {
-          ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+        const pieces = region
+          ? clipSegToRegion2D(ax, ay, bx, by, region, brk.invert)
+          : [[{ x: ax, y: ay }, { x: bx, y: by }]];
+        pieces.forEach(([p0, q0]) => {
+          clipSegToCover2D(p0.x, p0.y, q0.x, q0.y, cover).forEach(([p, q]) => {
+            // A crumb left at the floor's edge is not a line.
+            if (cover && Math.hypot(q.x - p.x, q.y - p.y) < 1.5) return;
+            ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+          });
         });
       };
       const path = (points, closed) => {
@@ -3699,7 +3837,10 @@ if (!window.DraftRender2D) {
       const up = role === 'lands';
       const tag = (() => {
         const runs = parts.runs || [];
-        const run = up ? runs[runs.length - 1] : runs[0];
+        // A top flight of one riser has no tread (jb, 1 Dec 2026: UPPER 1):
+        // DN goes on the first flight down that has one.
+        const run = up ? runs[runs.length - 1]
+          : [runs[0], parts.middle, runs[1]].find(r => r && r.lenFt > 0);
         if (!run || !(run.lenFt > 0)) return null;
         const step = (env.treadRunIn || 10) / 12;
         const treads = Math.max(1, Math.round(run.lenFt / step));
@@ -3710,7 +3851,9 @@ if (!window.DraftRender2D) {
         const w = (Number(run.widthFt) || stair.widthFt || 3) / 2;
         const side = { x: -run.dir.z * w, z: run.dir.x * w };
         // How far in from the labelled end of the walk the word reaches.
-        const clear = up ? step : (treads >= 2 ? step * 2 : step);
+        // The tread next to the word holds the width figure (MODEL's
+        // stairWidthMarks): tread 1 at a DN top, the one above UP at a foot.
+        const clear = treads >= 2 ? step * 2 : step;
         return {
           a: pt({ x: c.x - side.x, z: c.z - side.z }),
           b: pt({ x: c.x + side.x, z: c.z + side.z }),
@@ -3722,18 +3865,32 @@ if (!window.DraftRender2D) {
       if (showTag) walk = trimWalkEnd2D(walk, up, tag.clearPx);
       ctx.lineWidth = 1;
       ctx.beginPath();
-      walk.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      if (cover) {
+        // Under the floor the walk line goes too.
+        for (let i = 0; i + 1 < walk.length; i++) {
+          clipSegToCover2D(walk[i].x, walk[i].y, walk[i + 1].x, walk[i + 1].y, cover).forEach(([p, q]) => {
+            ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+          });
+        }
+      } else {
+        walk.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      }
       ctx.stroke();
       const wa = up ? walk[1] : walk[walk.length - 2];
       const wb = up ? walk[0] : walk[walk.length - 1];
       const wd = Math.hypot(wb.x - wa.x, wb.y - wa.y) || 1;
       const wux = (wb.x - wa.x) / wd, wuy = (wb.y - wa.y) / wd;
       const wpx = -wuy, wpy = wux;
-      ctx.beginPath();
-      ctx.moveTo(wb.x - wux * 8 - wpx * 4, wb.y - wuy * 8 - wpy * 4); ctx.lineTo(wb.x, wb.y);
-      ctx.lineTo(wb.x - wux * 8 + wpx * 4, wb.y - wuy * 8 + wpy * 4);
-      ctx.stroke();
-      if (showTag) labelAlongLine2D(ctx, tag.a, tag.b, up ? 'UP' : 'DN', { font, offset: 0 });
+      // The arrowhead only where its point is seen.
+      if (coverSeen2D(cover, wb.x, wb.y)) {
+        ctx.beginPath();
+        ctx.moveTo(wb.x - wux * 8 - wpx * 4, wb.y - wuy * 8 - wpy * 4); ctx.lineTo(wb.x, wb.y);
+        ctx.lineTo(wb.x - wux * 8 + wpx * 4, wb.y - wuy * 8 + wpy * 4);
+        ctx.stroke();
+      }
+      if (showTag && coverSeen2D(cover, (tag.a.x + tag.b.x) / 2, (tag.a.y + tag.b.y) / 2)) {
+        labelAlongLine2D(ctx, tag.a, tag.b, up ? 'UP' : 'DN', { font, offset: 0 });
+      }
       ctx.restore();
     });
   }
@@ -5071,9 +5228,17 @@ if (!window.DraftRender2D) {
       // A leaf standing open off a hinge at s = sHinge, `len` long, toward
       // +s (dir 1) or -s (dir -1), and the quarter arc back to where it
       // closes. The single door is exactly this call with (0, W, 1).
+      // 2D OPEN ANGLE (jb, 1 Dec 2026): 90 is square to the wall, as every
+      // door has always been drawn; 0 is shut in the opening; 175 is as far
+      // as it goes, nearly back flat on the wall.
+      const openRaw = Number(opening.openAngle);
+      const openDeg = opening.openAngle == null || opening.openAngle === '' || !Number.isFinite(openRaw)
+        ? 90 : Math.min(175, Math.max(0, openRaw));
+      const openRad = openDeg * Math.PI / 180;
       const swing = (sHinge, len, dir) => {
         const hinge = P(sHinge, 0);
-        const tip = P(sHinge, len);
+        const tip = openDeg === 90 ? P(sHinge, len)
+          : P(sHinge + dir * len * Math.cos(openRad), len * Math.sin(openRad));
         const latch = P(sHinge + dir * len, 0);
         ctx.lineWidth = 1.5;
         line(hinge, tip);
@@ -5083,6 +5248,7 @@ if (!window.DraftRender2D) {
         let sweep = a1 - a0;
         while (sweep > Math.PI) sweep -= 2 * Math.PI;
         while (sweep < -Math.PI) sweep += 2 * Math.PI;
+        if (!(openDeg > 0)) return;
         ctx.lineWidth = 1.25;
         ctx.beginPath(); ctx.arc(hinge.x, hinge.y, r, a0, a0 + sweep, sweep < 0); ctx.stroke();
       };
@@ -5297,6 +5463,8 @@ if (!window.DraftRender2D) {
     drawOrigin2D,
     drawStairs2D,
     clipSegToRegion2D,
+    clipSegToCover2D,
+    coverSeen2D,
     drawFloor2D,
     drawBoneyardMark2D,
     drawDimension2D,

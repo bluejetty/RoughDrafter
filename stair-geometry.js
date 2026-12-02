@@ -188,6 +188,20 @@ if (!window.DraftStairGeometry) {
     const n = Number(v);
     return v != null && Number.isFinite(n) && n >= 0 && n <= 48 ? n : STAIR_LANDING_EXTRA_IN;
   };
+  // ── EACH FLIGHT ITS OWN WIDTH (jb, 1 Dec 2026) ─────────────────────────
+  //
+  // "when i change middle landing width the bottom changes, should stay as
+  // is". `widthFt` is the TOP flight's width; `flightWidthIn` holds a later
+  // flight's own, numbered as `legWiden` (an L's second flight at 1; a U's
+  // middle flight -- its landings' depth -- at 1 and its return flight at
+  // 2). Absent, a flight is `widthFt` wide, as before. The widening beside
+  // an exterior wall (legWiden) still goes on top.
+  const stairFlightWidthFt = (stair, i) => {
+    const w = Number(stair?.widthFt) || 3;
+    if (!i) return w;
+    const own = Number(Array.isArray(stair?.flightWidthIn) ? stair.flightWidthIn[i] : NaN);
+    return Number.isFinite(own) && own >= 24 && own <= 120 ? own / 12 : w;
+  };
   const stairShapeSplit = (stair, layout) => {
     const shape = STAIR_SHAPE_OPTIONS.some(option => option.id === stair.shape) ? stair.shape : 'straight';
     if (shape === 'straight' || layout.treads < 3) return null;
@@ -219,10 +233,14 @@ if (!window.DraftStairGeometry) {
     // upper portion (delete from lower) or vice versa"). Clamped so both legs
     // keep at least one tread; absent = the even split, unchanged.
     const avail = layout.treads - landTreads;
-    const override = Number.isInteger(stair.splitTreads) && stair.splitTreads > 0
+    // UPPER 1 IS ONE RISER (jb, 1 Dec 2026: "i asked for 1 rise which
+    // should only be 1 step ... but it shows the entire top tread"): 0 is a
+    // top flight of no treads at all -- the floor's nosing, then the landing
+    // one rise down.
+    const override = Number.isInteger(stair.splitTreads) && stair.splitTreads >= 0
       ? Math.min(stair.splitTreads, avail - 1)
       : null;
-    const t1 = override != null ? Math.max(1, override)
+    const t1 = override != null ? Math.max(0, override)
       : Math.max(1, Math.floor(avail / 2));
     const t2 = Math.max(1, avail - t1);
     const runStep = stairStandards().treadRunIn / 12;
@@ -239,7 +257,9 @@ if (!window.DraftStairGeometry) {
     // directions"): `landExtraU` past the flights along the first flight's
     // run (an L's or a U's landing length), `landExtraV` past the first
     // flight's side toward the turn (an L only). 3" each when not set.
-    const landFt = widthFt + stairLandExtraIn(stair.landExtraU) / 12;
+    // A U's landing runs as deep as its middle flight is wide, and that
+    // flight may have a width of its own (stairFlightWidthFt).
+    const landFt = (shape === 'U' ? stairFlightWidthFt(stair, 1) : widthFt) + stairLandExtraIn(stair.landExtraU) / 12;
     const landSideFt = stairLandExtraIn(stair.landExtraV) / 12;
     return { shape, winders: w1, lowerWinders: w2, midRisers: shape === 'U' ? midRisers : 0, midTreads, merged,
       landTreads, t1, t2, landFt, landSideFt, turn: stair.turn === 'left' ? 'left' : 'right',
@@ -299,6 +319,12 @@ if (!window.DraftStairGeometry) {
     const v = Number(Array.isArray(stair?.flightShift) ? stair.flightShift[i] : 0);
     return Number.isFinite(v) ? Math.max(-STAIR_FLIGHT_SHIFT_MAX_IN, Math.min(STAIR_FLIGHT_SHIFT_MAX_IN, v)) : 0;
   };
+  // The upper landing's share of the spare, in inches: half unless set.
+  const stairUpperLandExtraIn = (stair, spareIn) => {
+    const v = Number(stair?.upperLandExtraIn);
+    const want = stair?.upperLandExtraIn != null && Number.isFinite(v) ? v : spareIn / 2;
+    return Math.max(0, Math.min(spareIn, want));
+  };
   const stairLegFrame = (stair, split) => {
     const base = stairLegFrameBase(stair, split);
     if (!split) {
@@ -324,15 +350,24 @@ if (!window.DraftStairGeometry) {
     const mid = split.midTreads > 0;
     const push = Math.max(0, a);
     const bm = Math.max(0, b);
-    const midV0 = base.hi1 + push;
+    // THE LANDINGS SHARE WHAT THE MIDDLE FLIGHT DOES NOT TAKE (jb, 1 Dec
+    // 2026: "i expanded the stairs and extra should go to the top and bottom
+    // landings even it out or allow the user to adjust that"): a U wider
+    // between its flights than its middle flight is long gives half the
+    // spare to each landing, or `upperLandExtraIn` to the upper and the rest
+    // to the lower. The middle flight starts where the upper landing ends
+    // and the lower landing starts at its foot -- no gap either end.
+    const spareIn = mid ? Math.max(0, (split.sepFt - split.midTreads * stairStandards().treadRunIn / 12) * 12) : 0;
+    const upX = stairUpperLandExtraIn(stair, spareIn) / 12;
+    const midV0 = base.hi1 + push + upX;
     const floor3 = mid ? base.lo3 + push : hi1;
     const lo3 = Math.max(floor3, base.lo3 + push + c);
     const hi3 = lo3 + (base.hi3 - base.lo3);
     const upTop0 = mid ? midV0 : base.hi1 + split.sepFt / 2 + push;
     const upTop = mid ? upTop0 : Math.max(hi1, Math.min(upTop0, lo3));
-    const lowBot = mid ? base.lo3 + push : upTop;
+    const lowBot = mid ? midV0 + split.midTreads * stairStandards().treadRunIn / 12 : upTop;
     return { ...base, lo1, hi1, landLo, lo3, hi3, landU: base.landU + bm,
-      upTop, lowBot, landHi: hi3,
+      upTop, lowBot, landHi: hi3, spareIn, upperExtraIn: upX * 12,
       midU0: bm, midW: base.landU, midV0 };
   };
   const stairLegFrameBase = (stair, split) => {
@@ -361,7 +396,7 @@ if (!window.DraftStairGeometry) {
       // -- landExtraU by landExtraV -- is not landing.
       const wallNear = near2 > 0 && !(far2 > 0)
         || (!(near2 > 0) && !(far2 > 0) && stairLegWallNear(stair, s));
-      const w2 = w + near2 + far2;
+      const w2 = stairFlightWidthFt(stair, 1) + near2 + far2;
       const exU = L0 - w;
       const landU = w2 + exU;
       const u2lo = wallNear ? 0 : exU;
@@ -374,7 +409,7 @@ if (!window.DraftStairGeometry) {
     // flight when the stair turns right.
     const in3 = s > 0 ? e3.R : e3.L, out3 = s > 0 ? e3.L : e3.R;
     const lo3 = hi1 + split.sepFt;
-    return { w, s, lo1, hi1, landU, lo3, hi3: lo3 + w + in3 + out3 };
+    return { w, s, lo1, hi1, landU, lo3, hi3: lo3 + stairFlightWidthFt(stair, 2) + in3 + out3 };
   };
 
   // THE DESCENT UNFOLDED along the walk line, top to bottom: `{ treads }` for
@@ -845,8 +880,70 @@ if (!window.DraftStairGeometry) {
     return out;
   };
 
+  // ── THE FLOOR OVER A STAIR HIDES IT (jb, 1 Dec 2026) ──────────────────
+  //
+  // "i need to cut off showing the bottom of the upper flight under the 2nd
+  // floor (where the bedroom is) ... maybe use the FLOOR LAYOUT to make the
+  // cut". Looking down at a level's plan, the stair going DN from it -- and
+  // any stair wholly under it -- is seen only through the hole in that
+  // level's floor. Where a flight runs on under the floor itself (a U's
+  // foot under the bedroom over it) it is hidden.
+  //
+  // THE CUT IS THE FLOOR LAYOUT: the level's floors (not its foundation or
+  // garage slab) and the openings cut in them. A line is kept where it is
+  // off every floor, or in an opening; it is hidden where it is on a floor
+  // and in no opening. The stair coming UP to the level stands on it and is
+  // never cut.
+  //
+  // ONLY A STAIR AN OPENING REACHES IS CUT: a level whose floor has no hole
+  // over the stair at all (a floor laid with no well yet) draws it whole, as
+  // before, rather than making it vanish.
+  const STAIR_COVER_ROLES = new Set(['own', 'below']);
+  const ringBox = ring => ring.reduce((box, p) => ({
+    x0: Math.min(box.x0, p.x), x1: Math.max(box.x1, p.x),
+    z0: Math.min(box.z0, p.z), z1: Math.max(box.z1, p.z),
+  }), { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
+  const boxesOverlap = (a, b) => a.x0 < b.x1 - 1e-6 && b.x0 < a.x1 - 1e-6
+    && a.z0 < b.z1 - 1e-6 && b.z0 < a.z1 - 1e-6;
+  const ringOf = points => (Array.isArray(points) ? points : [])
+    .filter(p => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.z)))
+    .map(p => ({ x: Number(p.x), z: Number(p.z) }));
+  // The level's floor layout as rings: { floors, holes }, or null when it has
+  // no floor. `floors` and `openings` are the drawing's own lists.
+  const levelFloorCover = (levelId, floors, openings) => {
+    const here = (Array.isArray(floors) ? floors : []).filter(floor => floor
+      && Number(floor.levelId) === Number(levelId) && !floor.garage
+      && (floor.view || 'floor') !== 'foundation' && (floor.points || []).length >= 3);
+    if (!here.length) return null;
+    const ids = new Set(here.map(floor => String(floor.id)));
+    const holes = (Array.isArray(openings) ? openings : []).filter(o => o
+      && o.hostType === 'floor' && ids.has(String(o.hostId)) && (o.points || []).length >= 3)
+      .map(o => ringOf(o.points)).filter(ring => ring.length >= 3);
+    return { floors: here.map(floor => ringOf(floor.points)).filter(ring => ring.length >= 3), holes };
+  };
+  // Every cover on a plan: a Map from stair to { floors, holes } for the
+  // stairs stairsShownOn gave this level that its floor layout cuts.
+  const stairCoversOn = (shown, levels, levelId, floors, openings) => {
+    const out = new Map();
+    const cover = levelFloorCover(levelId, floors, openings);
+    if (!cover || !cover.holes.length) return out;
+    const holeBoxes = cover.holes.map(ringBox);
+    (Array.isArray(shown) ? shown : []).forEach(entry => {
+      if (!entry || !entry.stair || !STAIR_COVER_ROLES.has(entry.role)) return;
+      let parts = null;
+      try { parts = stairPlanParts(entry.stair, stairCurrentLayout(entry.stair, levels)); } catch (_) { parts = null; }
+      if (!parts || !parts.runs || !parts.runs.length) return;
+      const boxes = stairFootprintRings(parts, entry.stair).map(ringBox);
+      if (!boxes.some(b => holeBoxes.some(hb => boxesOverlap(b, hb)))) return;
+      out.set(entry.stair, cover);
+    });
+    return out;
+  };
+
   window.DraftStairGeometry = Object.freeze({
     stairBreaksOn,
+    stairCoversOn,
+    levelFloorCover,
     stairBreakFor,
     stairFootprintRings,
     stairLandingLevelId,
@@ -863,6 +960,8 @@ if (!window.DraftStairGeometry) {
     stairPlanParts,
     stairLegWiden,
     stairLegFrame,
+    stairFlightWidthFt,
+    stairUpperLandExtraIn,
     stairFlightShiftIn,
     STAIR_FLIGHT_SHIFT_MAX_IN,
     stairLandExtraIn,
