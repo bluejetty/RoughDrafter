@@ -53,6 +53,8 @@
     hardware: [196, 200, 204],
     overhead: [74, 80, 88],
     deck: [176, 150, 116],
+    // A window well's granular rock fill (jb, 2 Dec 2026).
+    gravel: [158, 156, 148],
     ground: [139, 156, 104],
     // The dirt under the grass (jb, 29 Nov 2026: "about 3 feet of brown dirt
     // under the grass layer"), its sides wearing the soil hatch.
@@ -580,12 +582,12 @@
         const bar = (a, b, y0, y1, kind, col) => {
           if (b - a > 1e-4 && y1 - y0 > 1e-4) wallBox(at, frame.u, frame.n, [a, b, a, b], f0, f1, y0, y1, kind, col, out);
         };
-        const sill = h.type === 'window';
+        const sill = h.type === 'window' && !h.openBottom;
         bar(h.t0, h.t0 + fw, h.y0, h.y1, 'frame', fc);
         bar(h.t1 - fw, h.t1, h.y0, h.y1, 'frame', fc);
-        bar(h.t0 + fw, h.t1 - fw, h.y1 - fw, h.y1, 'frame', fc);
+        if (!h.openTop) bar(h.t0 + fw, h.t1 - fw, h.y1 - fw, h.y1, 'frame', fc);
         if (sill) bar(h.t0 + fw, h.t1 - fw, h.y0, h.y0 + fw, 'frame', fc);
-        g0 = h.t0 + fw; g1 = h.t1 - fw; gy1 = h.y1 - fw; if (sill) gy0 = h.y0 + fw;
+        g0 = h.t0 + fw; g1 = h.t1 - fw; if (!h.openTop) gy1 = h.y1 - fw; if (sill) gy0 = h.y0 + fw;
         const panes = h.panes || 1;
         if (h.type === 'window' && panes > 1) {
           const mw = Math.min(2 / 12, (g1 - g0) / panes / 3);
@@ -841,12 +843,23 @@
       const inside = sg => loops.some(pts => G.pointInLoop({ x: px - uz * off * sg, z: pz + ux * off * sg }, pts));
       return inside(1) !== inside(-1);
     };
-    const holesFor = (wall, floor, top, garage) => (fenByWall.get(String(wall.id)) || []).map(f => {
+    // A WINDOW RUN INTO THE WALL ABOVE OR BELOW (jb, 2 Dec 2026): each wall
+    // it reaches is cut where it passes (cut-view stackedWindowPieces), with
+    // its sill and head off that wall's floor, and the floor band between
+    // is cut too (jb: "no floor band in the window area").
+    let stackedPieces = new Map();
+    try { if (CV.stackedWindowPieces) stackedPieces = CV.stackedWindowPieces(env, stack); } catch (e) { stackedPieces = new Map(); }
+    const holesFor = (wall, floor, top, garage) => [...(fenByWall.get(String(wall.id)) || []),
+      ...(stackedPieces.get(String(wall.id)) || []).filter(p => !p.own).map(p => ({ ...p.f, wallId: wall.id,
+        offset: p.offset, width: p.width, sillHeight: p.sill, headHeight: p.head, stackPiece: p }))].map(f => {
       const width = num(f.width);
       if (!(width > 0)) return null;
-      const head = f.headHeight > 0 ? f.headHeight : HEAD_FT;
-      const sill = f.sillHeight > 0 ? f.sillHeight : SILL_FT;
-      let y0 = floor + sill;
+      const head = f.stackPiece ? f.headHeight : f.headHeight > 0 ? f.headHeight : HEAD_FT;
+      const sill = f.stackPiece ? f.sillHeight
+        : CV && CV.windowSillFt ? CV.windowSillFt(f, SILL_FT) : f.sillHeight > 0 ? f.sillHeight : SILL_FT;
+      // A piece run on down through the floor under its wall (jb, 2 Dec
+      // 2026) opens the band down to the top of the wall below.
+      let y0 = floor + (f.stackPiece && f.stackPiece.bandSill < 0 ? f.stackPiece.bandSill : sill);
       // FROM FLOOR (jb, 1 Dec 2026): the whole door set down or up off its
       // floor (drawing-format doorFromFloorFt), its head with it.
       const rise = f.type === 'door' && format.doorFromFloorFt ? format.doorFromFloorFt(f) : 0;
@@ -861,7 +874,12 @@
         y0 = stands + (f.garage ? 0 : THRESHOLD_FT) + rise;
       }
       const c = num(f.offset);
+      // Where the window runs on into the wall above or below, no frame
+      // across the join: one glass from sill to head.
+      const piece = f.stackPiece || (f.type === 'window'
+        ? (stackedPieces.get(String(wall.id)) || []).find(p => p.own && p.f === f) : null);
       return { t0: c - width / 2, t1: c + width / 2, y0, y1: Math.min(floor + head + rise, top),
+        openTop: !!(piece && !piece.hasHead), openBottom: !!(piece && !piece.hasSill),
         type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
         // Its frame, mullions and colours (drawing-format resolveOpeningLook).
         // A door unpicked takes its side's colours (jb, 29 Nov 2026): SLATE
@@ -1609,6 +1627,18 @@
         const holes = (Array.isArray(saved.surfaceOpenings) ? saved.surfaceOpenings : [])
           .filter(o => o && o.hostType === 'floor' && o.hostId === floor.id && Array.isArray(o.points) && o.points.length >= 3)
           .map(o => o.points.map(p => ({ x: p.x, z: p.z })));
+        // A WINDOW RUN DOWN THROUGH THIS FLOOR'S BAND (jb, 2 Dec 2026: "the
+        // floor level isn't creating the hole"): the floor's edge is notched
+        // across its wall's thickness where the window passes, so the
+        // opening reads as one hole from outside, no floor showing in it.
+        stackedPieces.forEach(list => list.forEach(piece => {
+          const w = piece.wall;
+          if (!w || piece.own || !(piece.bandSill < 0) || Number(w.levelId) !== Number(floor.levelId)) return;
+          const fr = wallFrame(w, wallThick(w));
+          if (!fr) return;
+          const t0 = piece.offset - piece.width / 2, t1 = piece.offset + piece.width / 2;
+          holes.push([fr.p(t0, fr.lo - 0.01), fr.p(t1, fr.lo - 0.01), fr.p(t1, fr.hi + 0.01), fr.p(t0, fr.hi + 0.01)]);
+        }));
         // CEILINGS AND THE STAIR WELL WHITE (jb, 28 Nov 2026: "make the
         // ceiling and inside of stair opening default to WHITE (GYP
         // Painted)"): the floor's top stays wood, what is seen from below
@@ -1698,16 +1728,17 @@
       let list = [];
       try { list = G.roofFaces(roof, G.roofSkeleton(roof)) || []; } catch (e) { list = []; }
       const eave = CV.roofEaveElev(roof, stack, env);
+      const sheets = [];
       list.forEach(face => {
         const poly = face.points || [];
         if (poly.length < 3) return;
         const pts = poly.map(p => ({ x: p.x, y: eave + G.roofFaceRise(face, p, roof.pitch || 4), z: p.z }));
         if (PRINT) sheetSlab(pts, Math.max(PRINT.minFt, PRINT_ROOF_FT), 'roof', COLOURS.roof, faces);
-        else faces.push({ pts, kind: 'roof', colour: COLOURS.roof, twoSided: true });
+        else { const f = { pts, kind: 'roof', colour: COLOURS.roof, twoSided: true }; faces.push(f); sheets.push(f); }
       });
       if (list.length) {
         counts.roofs += 1;
-        solved.push({ roof, list, eave, base: CV.roofBaseElev(roof, stack, env) });
+        solved.push({ roof, list, eave, sheets, base: CV.roofBaseElev(roof, stack, env) });
       }
     });
     // ── WHAT A GABLE WEARS (jb, 28 Nov 2026) ─────────────────────────────
@@ -1766,6 +1797,41 @@
         high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, null) : finishColour(atPlate.id, atPlate.color) },
       };
     };
+    // ── WHAT THE WALLS UNDER AN EAVE BOARD WEAR (jb, 2 Dec 2026) ─────────
+    // Along the wall line from (wa) to (wb), the walls of the storey the
+    // roof bears on that stand on it, each as the stretch (t0..t1, 0 at wa)
+    // it covers and what it wears at its plate. dressRoof stops a fascia in
+    // a wall finish where its own walls end (see there).
+    const wearsUnderEave = (wa, wb, base) => {
+      if (PRINT || !WT || !WT.finishAtFt) return [];
+      const gx = wb.x - wa.x, gz = wb.z - wa.z;
+      const gLen = Math.hypot(gx, gz);
+      if (!(gLen > 1e-6)) return [];
+      const spans = [];
+      env.walls().forEach(wall => {
+        if (!wall || !wall.start || !wall.end || (wall.view || 'plan') !== 'plan') return;
+        const storey = levelById[wall.levelId];
+        if (!storey || Math.abs(storey.wallTop - base) > 0.6) return;
+        const wx = wall.end.x - wall.start.x, wz = wall.end.z - wall.start.z;
+        const wLen = Math.hypot(wx, wz);
+        if (!(wLen > 1e-6) || Math.abs(wx * gz - wz * gx) / (wLen * gLen) > 0.02) return;
+        const off = p => Math.abs((p.x - wa.x) * gz - (p.z - wa.z) * gx) / gLen;
+        if (off(wall.start) > 0.25 || off(wall.end) > 0.25) return;
+        const tOf = p => ((p.x - wa.x) * gx + (p.z - wa.z) * gz) / (gLen * gLen);
+        const t0 = Math.max(0, Math.min(tOf(wall.start), tOf(wall.end)));
+        const t1 = Math.min(1, Math.max(tOf(wall.start), tOf(wall.end)));
+        if (!((t1 - t0) * gLen > 0.05)) return;
+        let sill = storey.floorBottom;
+        try { sill = CV.faceSillFt(env, { level: storey, garage: null }, stack); } catch (e) { /* the floor's underside */ }
+        const plate = storey.wallTop;
+        const lines = { sill, plate, head: plate };
+        const at = WT.finishAtFt(carriedWall(wall, lines), plate - 0.01, lines);
+        if (!at || !at.id) return;
+        spans.push({ t0, t1, id: at.id, colour: finishColour(at.id, at.color),
+          tex: { ax: { x: wx / wLen, z: wz / wLen }, ox: wall.start.x, oz: wall.start.z } });
+      });
+      return spans.sort((p, q) => p.t0 - q.t0);
+    };
     // Where a gable wall stands out past the wall below (cut-view.js
     // gableSoffitSpans), shared with the elevation's light line.
     // ── A ROOF STANDING MOSTLY OUT PAST THE BUILDING: ITS CEILING ─────────
@@ -1807,7 +1873,7 @@
       if (item && canopyOf(item)) return [];   // the canopy's ceiling closes it
       return CV.gableSoffitSpans ? CV.gableSoffitSpans(env, stack, roof, i) : [];
     };
-    solved.forEach(item => dressRoof(item, solved, G, faces, counts, gableWear, gableSoffits, canopyOf(item)));
+    solved.forEach(item => dressRoof(item, solved, G, faces, counts, gableWear, gableSoffits, canopyOf(item), wearsUnderEave));
     mark(roofFrom, 'roof');
 
     // ── BEAMS AND POSTS ──────────────────────────────────────────────────
@@ -1846,9 +1912,41 @@
       });
     }
 
+    // ── WINDOW WELLS (jb, 2 Dec 2026) ────────────────────────────────────
+    // "elevations and 3D ... yes": the three 1 1/2" walls in the deck's
+    // wood, 2" over the grass, and the granular rock fill at the bottom --
+    // the same solids the sections cut (cut-view.js windowWellBuilds). The
+    // drain pipe runs on down in the dirt, out of sight. The grass is cut
+    // open over each well (wellHoles, below) so the well can be seen into.
+    const wellHoles = [];
+    if (CV.windowWellBuilds && window.DraftWindowWells) {
+      let builds = [];
+      try { builds = CV.windowWellBuilds(env, stack); } catch (e) { builds = []; }
+      builds.forEach(build => {
+        const n0 = faces.length;
+        try {
+          build.solids.forEach(sol => {
+            if (sol.part === 'pipe') return;
+            const ring = sol.ring.map(p => ({ x: p.x, z: p.z }));
+            if (sol.part === 'fill') prism(ring, sol.y0, sol.y1, 'slab', COLOURS.gravel, faces);
+            else prism(ring, sol.y0, sol.y1, 'stringer', COLOURS.deck, faces);
+          });
+        } catch (e) { faces.length = n0; return; }
+        if (faces.length > n0) {
+          counts.windowWells = (counts.windowWells || 0) + 1;
+          mark(n0, 'fdn');
+          const F = build.plan.frame, L = build.lay;
+          wellHoles.push([F.at(-0.05, -L.W / 2), F.at(L.A, -L.W / 2), F.at(L.A, L.W / 2), F.at(-0.05, L.W / 2)]
+            .map(p => ({ x: p.x, z: p.z })));
+        }
+      });
+    }
+
     // ── RAILINGS (jb, 30 Nov 2026) ───────────────────────────────────────
     const railFrom = faces.length;
     buildRailings(env, stack, faces, counts);
+    // AND THE PONY WALLS (jb, 2 Dec 2026), the env hands them apart from the walls.
+    buildPonyWalls(env, stack, faces, counts);
     for (let i = railFrom; i < faces.length; i += 1) if (!faces[i].group) faces[i].group = faces[i].groupHint || 'fdn';
 
     // ── FIXTURES (jb, 1 Dec 2026: "start the 3D cabinets toilet etc") ───
@@ -1905,7 +2003,7 @@
         const surf = tin ? { tris: tin.tris, at: (x, z) => grade + tin.heightAt(x, z) / 12 } : null;
         const low = surf ? Math.min(top, ...tin.tris.flat().map(v => grade + v.h / 12)) : top;
         dirt = { box, edge, top, bottom: low - deep, surf,
-          rings: [...houses, ...handHoles], handHoles };
+          rings: [...houses, ...handHoles, ...wellHoles], handHoles };
         groundFaces(dirt, faces);
         dirtFaces(dirt, faces);
         mark(n0, 'ground');
@@ -2066,7 +2164,12 @@
       if (f.twoSided || f.pts.length < 3) return;
       const n = normalOf(f.pts);
       const d = n.x * f.pts[0].x + n.y * f.pts[0].y + n.z * f.pts[0].z;
-      const key = `${n.x.toFixed(3)},${n.y.toFixed(3)},${n.z.toFixed(3)}`;
+      // Rounded to a thousandth, -0 read as 0: a face whose normal came out
+      // a hair under zero (a gable's, wound by its slope) is in the same
+      // plane as one a hair over (jb, 2 Dec 2026: the line between the
+      // back gable and the wall under it).
+      const r3 = v => (Math.round(v * 1000) + 0) / 1000;
+      const key = `${r3(n.x)},${r3(n.y)},${r3(n.z)}`;
       if (!buckets.has(key)) buckets.set(key, { n, list: [] });
       // The colour, and the finish when the face wears one: with siding and
       // stucco both white now (jb, 29 Nov 2026 defaults) the colour alone no
@@ -3048,6 +3151,38 @@
     });
   }
 
+  // ── PONY WALLS (jb, 2 Dec 2026) ────────────────────────────────────────
+  //
+  // "call it PONY WALL": a half wall whose top the stair beside it sets --
+  // 3'-0" over the nosings along a flight, 3'-6" level elsewhere, or the
+  // drafter's own (pony-walls.js). cut-view.js ponyWallProfiles answers the
+  // top and the base along it, the same answer the sections draw, and this
+  // stands the wall's thickness up under it: one solid, sloped where the
+  // stair is, standing on the floor below beside a flight going down.
+  function buildPonyWalls(env, stack, out, counts) {
+    const CV = window.DraftCutView;
+    const G = window.DraftGeometry2D;
+    if (!CV || !CV.ponyWallProfiles) return;
+    let pws = [];
+    try { pws = CV.ponyWallProfiles(env, stack); } catch (e) { pws = []; }
+    counts.ponyWalls = 0;
+    pws.forEach(({ wall, profile, halfFt }) => {
+      const a = wall.start, b = wall.end;
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      if (!(len > 0.05) || profile.points.length < 2) return;
+      const u = { x: (b.x - a.x) / len, z: (b.z - a.z) / len }, n = { x: -u.z, z: u.x };
+      const faces = G && G.wallFaceOffsets ? G.wallFaceOffsets(wall, halfFt * 2) : { startOff: -halfFt, endOff: halfFt };
+      const at = (t, v, y) => ({ x: a.x + u.x * t + n.x * v, y, z: a.z + u.z * t + n.z * v });
+      const pts = profile.points;
+      const prof = [...pts.map(p => [p.t, p.top]), ...pts.slice().reverse().map(p => [p.t, p.base])]
+        .filter((p, i, arr) => i === 0 || Math.hypot(p[0] - arr[i - 1][0], p[1] - arr[i - 1][1]) > 1e-7);
+      const n0 = out.length;
+      extrudeProfile(prof, at, faces.startOff, faces.endOff, 'wall', COLOURS.wall, out);
+      for (let i = n0; i < out.length; i += 1) out[i].groupHint = `L${wall.levelId}`;
+      if (out.length > n0) counts.ponyWalls += 1;
+    });
+  }
+
   // ── HOLOGRAMS, STOOD WHERE THE PLAN PUTS THEM ───────────────────────────
   //
   // Each hologram as hologram.js draws it (drawn(): its own holograms come
@@ -3120,6 +3255,17 @@
   const SOFFIT_TUCK_FT = 1 / 96;
   const VENTED_SOFFIT = Object.freeze({ id: 'soffit_vented', name: 'VENTED SOFFIT', pattern: 'vented', params: [] });
   const GABLE_THICK_FT = 5.5 / 12;
+  // THE ROOFING RUNS OUT OVER THE FASCIA (jb, 2 Dec 2026: "can we make it
+  // so the roof covers the fascia board (the shingles would overlap the
+  // edge with a drip edge at the edge that would be same color as fascia
+  // and overlap the fascia"). As a roofer finishes an edge: a drip edge in
+  // the fascia's own material and colour laps 2" down over the board's
+  // face, standing 1/4" off it, and the shingles run on 1/2" past the drip
+  // edge, their own 1/4" edge showing.
+  const DRIP_OUT_FT = 0.25 / 12;
+  const DRIP_DROP_FT = 2 / 12;
+  const SHINGLE_PAST_FT = 0.5 / 12;
+  const SHINGLE_EDGE_FT = 0.25 / 12;
   const roofFasciaFt = roof => (Number(roof.fascia) > 0 ? Number(roof.fascia) : 5.5) / 12;
 
   // The roof surface's height along a -> b, as runs of {t, y} where the
@@ -3303,8 +3449,9 @@
       return { x: P.p.x + P.d.x * u, z: P.p.z + P.d.z * u };
     });
   };
-  function dressRoof(item, solved, G, out, counts, gableWear, gableSoffits, canopy) {
+  function dressRoof(item, solved, G, out, counts, gableWear, gableSoffits, canopy, wearsUnderEave) {
     const { roof, list, eave, base } = item;
+    const sheets = item.sheets || [];
     const pts = roof.points;
     const n = pts.length;
     const edges = Array.isArray(roof.edges) ? roof.edges : [];
@@ -3599,6 +3746,134 @@
         if (boxHi) drop(1, tHi);
         return st;
       };
+      // A BOARD IN A WALL FINISH STOPS WHERE ITS WALLS END (jb, 2 Dec 2026,
+      // TIMBER's front entry: "there are extra lines on the side of the
+      // front gable, opposite side doesn't have these lines"). The entry
+      // roof's Stucco Dark eave boards run 1 ft past the stub walls to the
+      // house. On one side that foot is over a 1 ft Stucco Dark wall and the
+      // two blend; on the long-wall side it is over the siding, and a dark
+      // box stood out at the top of the siding, lines round it. jb's pick:
+      // the dark board ends at the stub's corner, and over a wall in
+      // another finish the board wears that wall's finish, so the wall runs
+      // on up to the roof. Only where the edge also runs over walls in the
+      // board's own finish, and only a board on the wall line: a dark board
+      // chosen over siding all along, or out on an overhang, stays dark.
+      let eaveWears = [], under = [];
+      if (kind === 'eave' && fasciaWears && wearsUnderEave) {
+        const wa = { x: a.x + inward.x * overHere, z: a.z + inward.z * overHere };
+        const wb = { x: b.x + inward.x * overHere, z: b.z + inward.z * overHere };
+        under = wearsUnderEave(wa, wb, base);
+        // (Only a board standing on the wall line, no soffit: a board out
+        // on an overhang is a fascia whatever the walls in under it wear.)
+        if (overHere < FASCIA_THICK_FT + 0.02 && under.some(w => w.id === fasciaWears)) {
+          eaveWears = under.filter(w => w.id !== fasciaWears && !under.some(o => o.id === fasciaWears && o.t0 < w.t1 - 1e-6 && o.t1 > w.t0 + 1e-6))
+            .map(w => ({ ...w,
+              outFt: (Number(WTs.finishById(w.id).thicknessIn) || 0) / 12 + FASCIA_PROUD_FT,
+              textured: WTs.finishTextureOn ? WTs.finishTextureOn(w.id) : true }));
+        }
+      }
+      // ── THE ROOFING'S LIP AND THE DRIP EDGE (jb, 2 Dec 2026) ─────────────
+      // The roof surface carried on out past the board, in its own plane
+      // (level over a board stood out in a wall finish, so the board's face
+      // meets it), to the drip edge and half an inch past.
+      // How far this edge's outer line runs on past its end (feet per foot
+      // out; less than nothing at an inside corner) to meet the neighbour's
+      // on a mitre, or null where the neighbour has no board of its own.
+      const mitreAt = end => {
+        const kk = ((end === 0 ? i - 1 : i + 1) + n) % n;
+        const nk = edges[kk] || 'eave';
+        if (nk !== 'eave' && nk !== 'gable') return null;
+        const na = pts[kk], nb = pts[(kk + 1) % n];
+        const nl = Math.hypot(nb.x - na.x, nb.z - na.z);
+        if (!(nl > 1e-6)) return null;
+        const nd = { x: (nb.x - na.x) / nl, z: (nb.z - na.z) / nl };
+        const nin = { x: -nd.z * sign, z: nd.x * sign };
+        const d = { x: (b.x - a.x) / len, z: (b.z - a.z) / len };
+        // The two outer lines a foot out, c - inward + d s and c - nin + nd u.
+        const rx = inward.x - nin.x, rz = inward.z - nin.z;
+        const den = d.x * -nd.z - d.z * -nd.x;
+        if (Math.abs(den) < 1e-6) return null;
+        const sAlong = (rx * -nd.z - rz * -nd.x) / den;
+        const m = end === 0 ? -sAlong : sAlong;
+        return Math.max(-4, Math.min(4, m));
+      };
+      // `standFt`: how far the board's face stands out past the roof's edge
+      // (the most of any piece of it).
+      const roofingLip = (run, freeCorner, standFt) => {
+        let st = run.map(s => ({ t: s.t, y: s.top }));
+        st = st.filter((s, k) => {
+          if (k === 0 || k === st.length - 1) return true;
+          const p = st[k - 1], q = st[k + 1];
+          const ux = (s.t - p.t) * len, uy = s.y - p.y, vx = (q.t - s.t) * len, vy = q.y - s.y;
+          return Math.abs(ux * vy - uy * vx) > 1e-6 * Math.max(1, Math.hypot(ux, uy) * Math.hypot(vx, vy));
+        });
+        const k1 = st.length - 1;
+        if (k1 < 1) return null;
+        // How fast the roof falls going out across the edge at each station
+        // (an eave its pitch, a rake nothing), read a few inches in.
+        const fall = st.map(s => {
+          const tt = Math.min(1 - 1e-3, Math.max(1e-3, s.t));
+          const q = { x: a.x + (b.x - a.x) * tt + inward.x * 0.25, z: a.z + (b.z - a.z) * tt + inward.z * 0.25 };
+          const rise = G.roofRiseAt(roof, q, list);
+          return rise != null && Number.isFinite(rise) ? Math.max(0, (eave + rise - s.y) / 0.25) : 0;
+        });
+        // And going on past each end along the edge (a rake's foot falls).
+        const fallLo = (st[1].y - st[0].y) / Math.max(1e-9, (st[1].t - st[0].t) * len);
+        const fallHi = (st[k1 - 1].y - st[k1].y) / Math.max(1e-9, (st[k1].t - st[k1 - 1].t) * len);
+        const m0 = Math.abs(st[0].t) < 1e-6 && freeCorner(a) ? mitreAt(0) : null;
+        const m1 = Math.abs(st[k1].t - 1) < 1e-6 && freeCorner(b) ? mitreAt(1) : null;
+        const outFt = standFt + DRIP_OUT_FT + SHINGLE_PAST_FT;
+        // Station k, d feet out past the edge (on along the edge at a mitred end).
+        const P = (k, d, dy = 0) => {
+          const m = k === 0 ? m0 : k === k1 ? m1 : null;
+          const e = m != null ? m * d : 0;
+          const t = st[k].t + (k === 0 ? -e : k === k1 ? e : 0) / len;
+          const f = k === 0 ? fallLo : fallHi;
+          const y = st[k].y - (e > 0 ? f * Math.max(0, e - standFt) : 0) - fall[k] * Math.max(0, d - standFt);
+          return at(t, y + dy, -d);
+        };
+        const faces = [];
+        const ds = standFt > 1e-4 ? [0, standFt, outFt] : [0, outFt];
+        for (let r = 0; r + 1 < ds.length; r += 1) {
+          const last = r + 2 === ds.length;
+          for (let k = 0; k < k1; k += 1) {
+            faces.push({ pts: [P(k, ds[r]), P(k + 1, ds[r]), P(k + 1, ds[r + 1]), P(k, ds[r + 1])],
+              kind: 'roof', colour: COLOURS.roof, twoSided: true, lip: true, seams: [true, k + 1 < k1, !last, k > 0] });
+          }
+        }
+        // The shingles' own edge, turned down at the lip.
+        for (let k = 0; k < k1; k += 1) {
+          faces.push({ pts: [P(k, outFt), P(k + 1, outFt), P(k + 1, outFt, -SHINGLE_EDGE_FT), P(k, outFt, -SHINGLE_EDGE_FT)],
+            kind: 'roof', colour: COLOURS.roof, twoSided: true, lip: true, seams: [true, k + 1 < k1, false, k > 0] });
+        }
+        // The drip edge: its face 1/4" off the board's, down 2" over it,
+        // its top tucked 3/8" under the shingles (so its edge is never inked
+        // through them). A slab with no top (under the shingles) and no back
+        // (on the board's face).
+        const dOut = standFt + DRIP_OUT_FT;
+        const drop = Math.min(DRIP_DROP_FT, fasciaFt * 0.6);
+        const tops = st.map((_, k) => P(k, dOut, -0.03));
+        const front = [...tops, ...tops.slice().reverse().map(p => ({ ...p, y: p.y - drop }))];
+        const drip = [];
+        slab(front, inward, DRIP_OUT_FT, 'fascia', fasciaColour, drip);
+        drip.forEach(f => {
+          const nn = normalOf(f.pts);
+          if (nn.y > 0.2 || nn.x * inward.x + nn.z * inward.z > 0.9) return;
+          f.drip = true;
+          faces.push(f);
+        });
+        // The roof's own edge is now inside the roofing: not inked.
+        const tt = v => ((v.x - a.x) * (b.x - a.x) + (v.z - a.z) * (b.z - a.z)) / (len * len);
+        const off = v => Math.abs((v.x - a.x) * (b.z - a.z) - (v.z - a.z) * (b.x - a.x)) / len;
+        sheets.forEach(f => f.pts.forEach((p, j) => {
+          const q = f.pts[(j + 1) % f.pts.length];
+          if (!(off(p) < 0.01 && off(q) < 0.01)) return;
+          if (Math.min(tt(p), tt(q)) < st[0].t - 1e-3 || Math.max(tt(p), tt(q)) > st[k1].t + 1e-3) return;
+          if (!f.seams) f.seams = f.pts.map(() => false);
+          f.seams[j] = true;
+        }));
+        return faces;
+      };
       // The fascia board: the surface along the edge, hung down by its depth.
       surfaceAlong(roof, list, eave, a, b, inward, G, null, alsoLists).forEach(whole => {
         // The board shows wherever its top stands above the other roof, and
@@ -3621,11 +3896,71 @@
               .some(([dx, dz]) => G.pointInLoop({ x: p.x + dx, z: p.z + dz }, ring));
           });
           const runA = fasciaSkinFt > 0 && freeCorner(a), runB = fasciaSkinFt > 0 && freeCorner(b);
-          const runOn = q => (runA && q.t < 1e-9 ? { ...q, t: q.t - fasciaSkinFt / len }
-            : runB && q.t > 1 - 1e-9 ? { ...q, t: q.t + fasciaSkinFt / len } : q);
-          slab(tidyRing(ringOf(board), len).map(runOn).map(q => at(q.t, q.y)).map(p => ({ x: p.x - inward.x * fasciaSkinFt, y: p.y, z: p.z - inward.z * fasciaSkinFt })),
-            inward, FASCIA_THICK_FT + fasciaSkinFt, 'fascia', fasciaColour, out);
-          wearFasciaFinish(out, n0);
+          // The board in pieces where it passes over a wall in another
+          // finish (eaveWears, below): each piece its own slab.
+          const pieces = [];
+          let from = board[0].t;
+          eaveWears.forEach(w => {
+            const lo = Math.max(from, w.t0), hi = Math.min(board[board.length - 1].t, w.t1);
+            if (!(hi - lo > 1e-6)) return;
+            if (lo > from + 1e-6) pieces.push({ lo: from, hi: lo, wear: null });
+            pieces.push({ lo, hi, wear: w });
+            from = hi;
+          });
+          if (board[board.length - 1].t > from + 1e-6) pieces.push({ lo: from, hi: board[board.length - 1].t, wear: null });
+          pieces.forEach(piece => {
+            const part = pieces.length > 1 ? clipStations(board, piece.lo, piece.hi) : board;
+            if (part.length < 2) return;
+            const m0 = out.length;
+            const outFt = piece.wear ? piece.wear.outFt : fasciaSkinFt;
+            const runOn = q => (runA && q.t < 1e-9 ? { ...q, t: q.t - outFt / len }
+              : runB && q.t > 1 - 1e-9 ? { ...q, t: q.t + outFt / len } : q);
+            slab(tidyRing(ringOf(part), len).map(runOn).map(q => at(q.t, q.y)).map(p => ({ x: p.x - inward.x * outFt, y: p.y, z: p.z - inward.z * outFt })),
+              inward, FASCIA_THICK_FT + outFt, 'fascia', piece.wear ? piece.wear.colour : fasciaColour, out);
+            // Under the roofing's lip the board's top is never seen; left
+            // in, it lay in the roof's own plane up a rake and came through
+            // the shingles in a ragged white strip.
+            if (!PRINT) {
+              for (let k = out.length - 1; k >= m0; k -= 1) {
+                if (normalOf(out[k].pts).y > 0.2) out.splice(k, 1);
+              }
+            }
+            // STANDING ON THE WALL (no overhang, walls right under it all
+            // along), the board's underside is only a sliver the hair it
+            // stands proud of the wall's skin, which runs on up behind the
+            // board. Looking up at it, the sliver and its edges came
+            // through as a dotted line along the board's foot: it is left
+            // out, and the skin behind shows there.
+            const covered = (lo, hi) => {
+              let reach = lo;
+              under.forEach(w => { if (w.t0 <= reach + 1e-4 && w.t1 > reach) reach = w.t1; });
+              return reach >= hi - 1e-4;
+            };
+            if (outFt > 0 && overHere < FASCIA_THICK_FT + 0.02 && covered(piece.lo, piece.hi)) {
+              for (let k = out.length - 1; k >= m0; k -= 1) {
+                if (normalOf(out[k].pts).y < -0.99) out.splice(k, 1);
+              }
+            }
+            if (!piece.wear) { wearFasciaFinish(out, m0); return; }
+            // Over the other wall the board wears that wall's finish, its
+            // pattern run from the wall's own start, so the wall carries on
+            // up its face (the siding's courses run on up to the roof).
+            for (let k = m0; k < out.length; k += 1) {
+              const f = out[k];
+              f.finish = piece.wear.id;
+              if (piece.wear.textured && Math.abs(normalOf(f.pts).y) <= 0.7) f.tex = piece.wear.tex;
+            }
+          });
+          if (!PRINT) {
+            const standFt = Math.max(fasciaSkinFt, ...eaveWears.map(w => w.outFt));
+            const lip = roofingLip(run, freeCorner, standFt);
+            if (lip) {
+              // The drip edge in the fascia's own material: one with the board.
+              wearFasciaFinish(lip.filter(f => f.drip), 0);
+              out.push(...lip);
+              counts.dripEdges = (counts.dripEdges || 0) + 1;
+            }
+          }
           counts.fascia = (counts.fascia || 0) + 1;
           soffitUnder(run);
         });
@@ -3680,7 +4015,18 @@
             [...(wear.away ? [[lo, wear.low]] : []), [hi, wear.high]].forEach(([poly, w]) => {
               if (poly.length < 3) return;
               const n0 = out.length;
-              slab(poly, inward, GABLE_THICK_FT, 'gable', w.colour, out);
+              // ITS FACE IN THE WALL'S SKIN (jb, 2 Dec 2026, TIMBER's entry:
+              // "the line between the back gable and wall showing"). The
+              // wall's finish stands its thickness proud of the wall line
+              // (finishSkin); the gable stood on the bare line, half an inch
+              // behind, so the skin's top edge drew a line across the face.
+              // The gable stands out by its finish's thickness too: one plane
+              // with the wall under it, and blendSeams joins them where the
+              // finish runs on.
+              const skin = !PRINT && w.id && WTs && WTs.finishById && WTs.finishById(w.id).id === w.id
+                ? (Number(WTs.finishById(w.id).thicknessIn) || 0) / 12 : 0;
+              const face = skin > 0 ? poly.map(q => ({ x: q.x - inward.x * skin, y: q.y, z: q.z - inward.z * skin })) : poly;
+              slab(face, inward, GABLE_THICK_FT + skin, 'gable', w.colour, out);
               // jb, 29 Nov 2026: "can we add the HATCH pattern for the cedar
               // shake" -- the gable wears its finish's texture (shake,
               // siding...) on its faces, not a flat colour.

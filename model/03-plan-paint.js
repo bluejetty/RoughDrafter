@@ -74,6 +74,9 @@
     openingColor: skin['draw-wall-edge'],
     openingGapColor: skin['surface-page'],
     selectColor: skin['accent'],
+    // FOUNDATION draws a window as its hole, BASEMENT as the whole window
+    // (jb, 2 Dec 2026) -- render-2d reads which plan this is.
+    slicePlan: slicePlanNow(),
   });
 
   // The openings that belong to the walls being drawn, each with its geometry
@@ -378,6 +381,9 @@
       CLOSET_SHELF_FT: CL.SHELF_FT, CLOSET_CLOTHES_FT: CL.CLOTHES_FT,
       COUNTER_OVERHANG_FT: FG.COUNTER_OVERHANG_FT,
       FIXTURE_COLOR: skin['draw-fixture'],
+      // THE SIZE MARKS' INK (02-holograms-tags.js paintFixtureMarks): what a
+      // word that sits with them is said in -- the FULL HT CAB's FULL HT.
+      markColor: skin['ink-quiet'] || skin['draw-wall-edge'],
       fixtureFill: fixtureFill(),
       // THE PAPER, opaque: a fireplace set into its wall knocks the wall out
       // where it passes through (jb, 27 Nov 2026).
@@ -969,6 +975,9 @@
       // EVERY DECK STAIR (jb, 30 Nov 2026), for the elevations and sections
       // (model/26-deck-stairs.js, deck-stairs.js).
       deckStairs: () => drawing?.deckStairs || [],
+      // EVERY WINDOW WELL (jb, 2 Dec 2026), for the elevations, sections and
+      // 3D (model/28-window-wells.js, window-wells.js).
+      windowWells: () => drawing?.windowWells || [],
       // EVERY LEVEL'S FIXTURES, for the bath pieces a section looks at.
       fixtures: () => drawing?.fixtures || [],
       // EVERY LEVEL'S RAILINGS (jb, 30 Nov 2026), for the elevations and
@@ -1035,7 +1044,10 @@
       // crossings where this one reported none — the third env existing is
       // what made the disagreement visible, and the spec now asserts the
       // crossing count rather than that something was drawn.
-      walls: () => drawing?.walls || [],
+      // A PONY WALL (jb, 2 Dec 2026) is handed apart: its top is the
+      // stair's (cut-view.js ponyWallProfiles), never a storey's wall height.
+      walls: () => (drawing?.walls || []).filter(w => !(w && w.pony)),
+      ponyWalls: () => (drawing?.walls || []).filter(w => w && w.pony),
       roofs: () => drawing?.roofs || [],
       // THE TRAYS AND VAULTS on the CEILING plan (jb, 29 Nov 2026), as
       // cut-view-env.js gives the sheets them.
@@ -2581,6 +2593,9 @@
         // THE DECK STAIRS (jb, 30 Nov 2026), model/26: off the deck's edge
         // down to their concrete pads.
         window.ModelDeckStairs?.paint(ctx);
+        // THE WINDOW WELLS (jb, 2 Dec 2026), model/28: outside the basement
+        // windows on BASEMENT and FOUNDATION; the footing drain tile too.
+        window.ModelWindowWells?.paint(ctx);
         // ── BEAMS AND COLUMNS ON TOP (jb, 28 Nov 2026: "can you bring the
         // BEAM and columns to the top layer") ─────────────────────────────
         // A beam running along a stairwell was buried under the stair's

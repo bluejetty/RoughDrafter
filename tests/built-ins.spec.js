@@ -4,7 +4,7 @@
 // have multiple shelves and for a clothes closet have the shelf at 6ft".
 //
 // A BUILT-INS row on the BUILD pane: PANTRY SHELF (two clicks along a wall,
-// 1'-10" deep, shelves at 3'-0", 4'-6" and 6'-0"), CLOSET SHELF (two clicks,
+// 1'-0" deep (1'-10" until 2 Dec 2026), both 3/4" sides on, shelves at 3'-0", 4'-6" and 6'-0"), CLOSET SHELF (two clicks,
 // one 1'-6" shelf at 6'-0" and a rod 1'-0" off the wall at 5'-6"), SIDE
 // PANEL (one click, a 3/4" board 1'-10" out and 6'-0" tall) and ROD (two
 // clicks, 1'-0" off the wall at 5'-6"). Tight to the wall, no half inch.
@@ -111,7 +111,10 @@ test('BUILT-INS chip on the BEDROOM row (the old CLOSET chip gone, jb 1 Dec 2026
   const d = await saved(page);
   const byKind = k => d.fixtures.find(f => f.kind === k);
   expect(d.fixtures.map(f => f.kind).sort()).toEqual(['closetshelf', 'pantryshelf', 'rod', 'sidepanel']);
-  expect([r3(byKind('pantryshelf').width), r3(byKind('pantryshelf').depth)]).toEqual([4, r3(22 / 12)]);
+  expect([r3(byKind('pantryshelf').width), r3(byKind('pantryshelf').depth)]).toEqual([4, 1]);
+  // A NEW PANTRY STANDS ON BOTH ITS SIDES (jb, 2 Dec 2026); a closet shelf does not.
+  expect([byKind('pantryshelf').panelL, byKind('pantryshelf').panelR]).toEqual([true, true]);
+  expect([byKind('closetshelf').panelL, byKind('closetshelf').panelR]).toEqual([undefined, undefined]);
   expect([r3(byKind('closetshelf').width), r3(byKind('closetshelf').depth)]).toEqual([5, 1.5]);
   expect([r3(byKind('rod').width), r3(byKind('rod').depth)]).toEqual([3, 1]);
   expect([r3(byKind('sidepanel').width * 12), r3(byKind('sidepanel').depth)]).toEqual([0.75, r3(22 / 12)]);
@@ -468,4 +471,79 @@ test('in a small closet: a shelf across the back runs from side wall face to sid
   const face = 1.75 / 12;
   // Along 'ext' from x = -14: the faces at x = -10.08 + 1 3/4" and -7.79 - 1 3/4".
   expect([r3(f.offset - f.width / 2), r3(f.offset + f.width / 2)]).toEqual([r3(14 - 10.08 + face), r3(14 - 7.79 - face)]);
+});
+
+// PANTRY SHELVES "AREN'T PLACING" (jb, 2 Dec 2026, TIMBER MAIN FL): a CORNER
+// cabinet picked and slid with MOVE, MOVE still lit, then BUILT-INS > PANTRY
+// SHELF armed -- every press on the wall went to MOVE and no shelf went in.
+// Arming the tool puts MOVE down. New pantries come 1'-0" deep with a 3/4"
+// side at each end down to the floor, even against a wall, and OBJ / PROP
+// takes either side off.
+test('pantry shelf with a picked cabinet still under MOVE: arming the tool ends MOVE and two presses place it, 1\'-0" deep, both sides on', async ({ page }) => {
+  const walls = [W('back', [-10, 0], [10, 0], 'stud_2x4'), W('front', [-10, -12], [10, -12], 'stud_2x4'),
+    W('part', [-6, 0], [-6, 6], 'stud_2x4')];
+  const cab = { id: 'cab', wallId: 'front', levelId: 3, view: 'plan', kind: 'cabinet', layer: 'A-FIXT', offset: 15, width: 3, depth: 2, side: 1 };
+  const { at } = await open(page, [cab], 'build', walls);
+  await pick(page, at, 'cab');
+  await page.locator('#model-move').click();
+  await expect(page.locator('#model-move')).toHaveAttribute('aria-pressed', 'true');
+  await h.showLeftPane(page, 'build');
+  await page.locator('[data-fixture-pop="built-ins"]').hover();
+  await page.locator('#built-in-pop [data-fixture-kind="pantryshelf"]').click();
+  await expect(page.locator('#model-move')).not.toHaveAttribute('aria-pressed', 'true');
+  // Along the short partition, ending at the back wall's face.
+  for (const [x, z] of [[-5.5, 0.5], [-5.5, 5]]) {
+    await page.mouse.move(...at(x, z));
+    await page.mouse.click(...at(x, z));
+  }
+  const d = await saved(page);
+  const pan = d.fixtures.find(f => f.kind === 'pantryshelf');
+  expect(pan, 'the pantry went in').toBeTruthy();
+  expect(pan.wallId).toBe('part');
+  expect(r3(pan.depth)).toBe(1);
+  expect([pan.panelL, pan.panelR]).toEqual([true, true]);
+  const cabNow = d.fixtures.find(f => f.id === 'cab');
+  expect(r3(cabNow.offset), 'the cabinet did not move').toBe(15);
+  const p = await parts(page, 'pantryshelf');
+  expect(p.ends).toEqual({ left: true, right: true });
+  expect(p.endH, 'the sides stand from the floor to the top shelf').toBe(6);
+
+  // OFF in OBJ / PROP takes one side away, and it stays away through a save.
+  await pick(page, at, pan.id);
+  await page.locator('[data-built-in-panel="left"] [data-prop-choice="off"], [data-built-in-panel="left"] button:has-text("OFF")').first().click();
+  const d2 = await saved(page);
+  const pan2 = d2.fixtures.find(f => f.kind === 'pantryshelf');
+  expect([pan2.panelL, pan2.panelR]).toEqual([undefined, true]);
+});
+
+// MIDDLE SUPPORT (jb, 2 Dec 2026: "allow th user to add "MIDDLE SUPPORT" and
+// divide the space evenly based on how many middle peices they ask for allow
+// for 0-3 middle peices"). OBJ / PROP 0 to 3; each a 3/4" board floor to the
+// top shelf, its depth deep, the space between the sides split evenly; the
+// shelves cut into bays between them, on its views and in 3D. UNDO; saved.
+test('OBJ / PROP: a PANTRY SHELF\'s MIDDLE SUPPORT 0-3 splits the run evenly; front view and 3D show the boards and the bays; UNDO; the file keeps it', async ({ page }) => {
+  const { at } = await open(page, [PANTRY({ width: 5, depth: 1, panelL: true, panelR: true })]);
+  await pick(page, at, 'pan');
+  const row = page.locator('[data-built-in-mids]').first();
+  await expect(row.locator('[data-prop-value="0"]')).toHaveAttribute('aria-pressed', 'true');
+  await row.locator('[data-prop-value="2"]').click();
+  await expect(row.locator('[data-prop-value="2"]')).toHaveAttribute('aria-pressed', 'true');
+  expect((await parts(page, 'pan')).mids).toBe(2);
+  // Inside the 3/4" sides, 5'-0" less 2 x 3/4" = 58 1/2"; two more boards
+  // leave 57", three bays of 19".
+  const spans = await page.evaluate(() => window.DraftFixtureGeometry.builtInMiddleSpans(0, 60, 0.75, 0.75, 0.75, 2));
+  expect(spans.map(s => s.map(r3))).toEqual([[19.75, 20.5], [39.5, 40.25]]);
+  const front = await page.evaluate(() => window.DraftFixtureGeometry.builtInFace(drawing.fixtures[0], 'front'));
+  // 2 sides + 2 middles + 3 shelves x 3 bays.
+  expect(front.polys ? front.polys.length : front.length).toBe(2 + 2 + 9);
+  // UNDO puts it back to none; REDO-free: pick 3 then 0.
+  await page.keyboard.press('Control+z');
+  expect((await parts(page, 'pan')).mids).toBe(0);
+  await pick(page, at, 'pan');
+  await page.locator('[data-built-in-mids] [data-prop-value="3"]').first().click();
+  let d = await saved(page);
+  expect(d.fixtures[0].mids).toBe(3);
+  await page.locator('[data-built-in-mids] [data-prop-value="0"]').first().click();
+  d = await saved(page);
+  expect(d.fixtures[0].mids).toBeUndefined();
 });

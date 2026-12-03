@@ -290,6 +290,7 @@
           ? `Press the other end of the ${kind.label.toLowerCase()} run.`
           : kind.note)
         : '';
+      refreshFixtureToolPanel();
     };
     syncFixturePanel();
   };
@@ -1377,7 +1378,9 @@
         else applyToWalls(walls, wall => topWithBands(wall, feet));
         return null;
       }, showSelectionProps);
-    box.append(height('base', 'BASE'), height('top', 'TOP'));
+    // A PONY WALL'S HEIGHTS ARE ITS OWN ROWS (model/27): the stair sets its
+    // base and top, so BASE and TOP would edit numbers nothing draws from.
+    if (!walls.every(wall => wall.pony)) box.append(height('base', 'BASE'), height('top', 'TOP'));
     // A SUITE'S HEIGHT IS SET WHERE IT IS PLACED, and PROPERTIES says so over
     // the stand-in it is drawn at (Movie, 20 Oct).
     const standIn = drawing?.suiteKind && walls.every(wall => Number(wall.levelId) < 0)
@@ -1443,6 +1446,8 @@
           return null;
         }, showSelectionProps));
     }
+    // PONY WALL (jb, 2 Dec 2026), model/27: ON/OFF, and its top AUTO or MANUAL.
+    box.append(...(window.ModelPonyWalls?.panelNodes(walls) || []));
     box.append(...finishSettingsNodes(walls));
     return box;
   };
@@ -1526,9 +1531,20 @@
         // which is the old page's rule at the point of writing the record
         // rather than a second number kept beside the first. So the switch
         // carries it, and the SILL row below goes away with it.
+        //
+        // AND A DOOR MADE A WINDOW GETS A WINDOW'S SILL (jb, 2 Dec 2026). It
+        // used to keep the door's 0", so the tag read the whole door -- a
+        // D36 became W 36 X 80 -- and the elevation, which then took 0" as
+        // "unset", drew it at 3'-0". The head stays where the door's was and
+        // the window is the app's own default height under it.
+        const G2 = window.DraftGeometry2D;
+        const windowTallFt = G2.DEFAULT_OPENING_HEAD_FT - G2.DEFAULT_WINDOW_SILL_FT;
         applyToOpenings(openings, opening => ({
           type: id, layer: id === 'door' ? 'A-DOOR' : 'A-GLAZ',
           ...(id === 'door' ? { sillHeight: 0 } : {}),
+          ...(id === 'window' && opening.type === 'door'
+            ? { sillHeight: Number(Math.max(0, (Number(opening.headHeight) || 0) - windowTallFt).toFixed(4)) }
+            : {}),
         }));
       }));
 
@@ -5439,6 +5455,17 @@
         box.append(row);
       });
     }
+    // MIDDLE SUPPORT (jb, 2 Dec 2026): 0 to 3 more 3/4" boards between the
+    // ends, the space split evenly; a pantry's only.
+    if (every('pantryshelf')) {
+      const row = propRow('MIDDLE SUPPORT', ['0', '1', '2', '3'].map(n => [n, n]),
+        agreedOn(items, f => String(parts(f).mids)), id => {
+          const n = Number(id);
+          commitFixtureEdits(items.map(f => ({ item: f, patch: { mids: n > 0 ? n : null } })));
+        });
+      row.dataset.builtInMids = '';
+      box.append(row);
+    }
     // THE ROD: a CLOSET SHELF's goes on or off; a ROD is all rod.
     if (every('closetshelf')) {
       box.append(propRow('ROD', [['on', 'ON'], ['off', 'OFF']],
@@ -5697,6 +5724,8 @@
     // A DECK STAIR (jb, 30 Nov 2026): width, risers, open / closed, the pad
     // and the ground under it (model/26).
     deckstair: items => window.ModelDeckStairs?.panel(items) || null,
+    // A WINDOW WELL (jb, 2 Dec 2026): its sizes, fill, pipe and ground.
+    windowwell: items => window.ModelWindowWells?.panel(items) || null,
     // A NOTE'S LOOK (jb, 10 Nov): pointer, its line and end, text size and
     // font, node, justification, turn, box.
     note: items => (items.length ? { title: 'NOTE', node: notePropsNode(items) } : null),
@@ -5829,8 +5858,75 @@
     if (objWin.dataset.objpropKind !== 'stair') return;
     openStairSection(objStair());
   });
+  // ── WHILE PLACING: THE NEXT ONE (jb, 2 Dec 2026) ───────────────────────
+  // "when i'm placing objects walls doors etc. can we show the OBJ PROP of
+  // what will be placed so i can change it if i need to as i go". With a
+  // placing tool in hand and nothing picked, the window holds that tool's
+  // own panel -- the one the PROPERTIES box shows, built a second time --
+  // and a change there holds for every placement after it, never for what
+  // is already down. Put the tool down and it goes back to what is picked.
+  let objToolPanelUp = () => false;     // the tool panels' flags, set below
+  const OBJ_PLACING_TOOLS = new Set(['roof', 'dormer', 'wall', 'fenestration', 'dimension',
+    'beam', 'column', 'stair', 'annotation', 'fixture']);
+  // THE NEXT FIXTURE AS A RECORD, standing on a wall of its own (`host`, the
+  // shape a piece keeps when its wall is deleted) so the TOP painter and the
+  // traced faces draw it as they draw a placed one.
+  const nextFixtureRecord = () => {
+    if (washroomPreset || kitchenPreset) return null;
+    const kind = fixtureKind();
+    if (!kind || kind.preset) return null;
+    const width = Number(kind.widthFt) || 2, depth = Number(kind.depthFt) || 2;
+    const len = width + 2;
+    return {
+      id: 'objprop:next', kind: kind.id, layer: 'A-FIXT', levelId: activeLevelId(), view: 'plan',
+      wallId: null, host: { id: 'objprop:next-wall', start: { x: 0, y: 0, z: 0 }, end: { x: len, y: 0, z: 0 } },
+      offset: len / 2, width, depth, side: 1,
+      ...newIslandKeys(kind.id), ...newBuiltInKeys(kind.id),
+    };
+  };
+  // A PRESS ON THE NEXT BOX survives the rebuild the last box's commit
+  // makes on its way out: the box pressed is found again by its name and
+  // given the caret, so a drafter can type WIDTH, press DEPTH and type on.
+  let objPressedField = null;
+  objWin?.addEventListener('mousedown', event => {
+    const f = event.target.closest?.('[data-prop-field],[data-prop-select]');
+    objPressedField = !f ? null : f.dataset.propField != null
+      ? `[data-prop-field="${f.dataset.propField}"]` : `[data-prop-select="${f.dataset.propSelect}"]`;
+  }, true);
+  const renderObjPlacing = (title, props) => {
+    if (selectionPanelUp || !OBJ_PLACING_TOOLS.has(activeTool) || !objToolPanelUp()) return false;
+    const caught = window.ModelProps.capture(() => showToolProps(activeTool));
+    if (!caught.title && !caught.node) return false;
+    objWin.dataset.objpropKind = `placing-${activeTool}`;
+    const name = activeTool === 'fenestration' ? (fenestrationType === 'window' ? 'WINDOW' : 'DOOR')
+      : (caught.title || String(activeTool).toUpperCase());
+    title.textContent = `NEXT ${name} — SET IT BEFORE YOU PLACE`;
+    props.replaceChildren(...(caught.node ? [caught.node] : []));
+    // Found again once the rebuilds of this press have all run.
+    if (objPressedField && !objWin.contains(document.activeElement)) {
+      const key = objPressedField;
+      setTimeout(() => {
+        if (objPressedField !== key) return;
+        objPressedField = null;
+        const box = objWin.querySelector(`[data-objprop-props] ${key}`);
+        if (box && !objWin.contains(document.activeElement)) box.focus();
+      }, 0);
+    }
+    const next = activeTool === 'fixture' ? nextFixtureRecord() : null;
+    const viewsBox = objWin.querySelector('.objprop-views');
+    if (viewsBox) viewsBox.hidden = !next;
+    if (next) {
+      const caps = ['TOP', 'FRONT', 'LEFT', 'RIGHT'];
+      objWin.querySelectorAll('figcaption').forEach((cap, i) => { cap.textContent = caps[i] || ''; });
+      try { drawObjViews([next]); } catch (err) { /* a kind with no drawing yet shows blank boxes */ }
+    }
+    return true;
+  };
   const renderObjProp = () => {
     if (!objWin || !objOpen) return;
+    const titleBox = objWin.querySelector('[data-objprop-title]');
+    const propsBox = objWin.querySelector('[data-objprop-props]');
+    if (renderObjPlacing(titleBox, propsBox)) return;
     const items = objPieces();
     const title = objWin.querySelector('[data-objprop-title]');
     const props = objWin.querySelector('[data-objprop-props]');
@@ -6118,6 +6214,9 @@
     box.append(tHint);
     return { title: dims.length > 1 ? 'DIMENSIONS' : 'DIMENSION', node: box };
   };
+  // EVERY WRITE TO THE PROPERTIES BOX rebuilds the window's copy, so a size
+  // changed in either shows in both, and the tool going down takes it away.
+  window.ModelProps.onChange(() => renderObjProp());
   const setObjOpen = on => {
     if (!objTab || !objWin) return;
     objOpen = !!on;
@@ -6520,7 +6619,7 @@
   // THE LISTS A REF CAN NAME, by kind, over the whole drawing: a dimension
   // follows its corner wherever the level switch is.
   const DIM_LINK_LISTS = { line: 'lines', outline: 'outlines', floor: 'floors', roof: 'roofs',
-    shape: 'shapes', beam: 'beams', column: 'columns' };
+    shape: 'shapes', beam: 'beams', column: 'columns', hole: 'surfaceOpenings' };
   // THE CORNERS ON THE LEVEL a point can take hold of, each with the ref
   // that names it -- only the level's own, as the snap offers them.
   const dimLinkTargets = () => {
@@ -6543,6 +6642,8 @@
     roofs().forEach(r => loop('roof', r));
     outlines().forEach(o => loop('outline', o));
     shapes().forEach(s => loop('shape', s));
+    // A FLOOR OPENING'S CORNERS (jb, 2 Dec 2026), the ones this layout picks.
+    pickHolesShown().forEach(h => loop('hole', h));
     return out;
   };
   const dimLinkAt = (p, within = DIM_LINK_FT) => {
@@ -7617,6 +7718,87 @@
     stairPanelUp = true;
   };
 
+  // ── THE FIXTURE PANEL: THE NEXT PIECE'S SIZE (jb, 2 Dec 2026) ──────────
+  //
+  // "when i'm placing objects walls doors etc. can we show the OBJ PROP of
+  // what will be placed so i can change it if i need to as i go". WIDTH and
+  // DEPTH for the kind in hand, held per kind (fixtureNextSizes) for every
+  // press after, until changed again or RESET. A run's width is its two
+  // presses, so a run kind offers DEPTH only. A KITCHEN or WASHROOM set
+  // drops its own pieces at their own sizes and says so.
+  let fixturePanelUp = false;
+  const showFixtureToolProps = () => {
+    const P = window.ModelProps;
+    const K = window.DraftFixtureKinds;
+    if (!P || !K) return;
+    const box = document.createElement('div');
+    box.dataset.fixtureToolPanel = '';
+    const say = text => {
+      const help = document.createElement('div');
+      help.className = 'sel-help';
+      help.textContent = text;
+      box.append(help);
+    };
+    if (washroomPreset || kitchenPreset) {
+      const label = washroomPreset ? window.DraftWashroomPresets?.PRESETS[washroomPreset]?.label
+        : window.DraftKitchenPresets?.PRESETS[kitchenPreset]?.label;
+      say('A SET DROPS ITS OWN PIECES AT THEIR OWN SIZES. PICK ONE AFTER TO CHANGE IT.');
+      P.set(`${label || 'SET'}`, box);
+      fixturePanelUp = true;
+      return;
+    }
+    const base = K.kindFor(fixtureKindId);
+    const kind = fixtureKind();
+    if (!base || !kind) { P.clear(); return; }
+    const own = () => (fixtureNextSizes[base.id] ||= {});
+    const tidy = () => {
+      const o = fixtureNextSizes[base.id];
+      if (!o) return;
+      if (o.widthFt === base.widthFt) delete o.widthFt;
+      if (o.depthFt === base.depthFt) delete o.depthFt;
+      if (!Object.keys(o).length) delete fixtureNextSizes[base.id];
+    };
+    const widthWord = base.id === 'sidepanel' ? 'THICKNESS' : base.id === 'rod' ? 'LENGTH' : 'WIDTH';
+    const depthWord = base.id === 'rod' ? 'OFF WALL' : 'DEPTH';
+    if (base.run && !window.DraftFixtureGeometry?.isBuiltIn?.(base.id)) {
+      say(`${widthWord}: SET BY YOUR TWO PRESSES ALONG THE WALL`);
+    } else if (base.run) {
+      say(`${widthWord}: SET BY YOUR TWO PRESSES`);
+    } else {
+      box.append(propField(widthWord, Number(kind.widthFt) || 0, feet => {
+        if (!(feet > 0)) return 'A fixture needs a width greater than zero.';
+        own().widthFt = feet; tidy();
+        return null;
+      }, showFixtureToolProps, { inches: true }));
+    }
+    box.append(propField(depthWord, Number(kind.depthFt) || 0, feet => {
+      if (!(feet > 0)) return 'A fixture needs a depth greater than zero.';
+      own().depthFt = feet; tidy();
+      return null;
+    }, showFixtureToolProps, { inches: true }));
+    if (fixtureNextSizes[base.id]) {
+      const row = document.createElement('div');
+      row.className = 'chip-row';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sel-chip';
+      btn.dataset.fixtureSizeReset = '';
+      btn.textContent = 'RESET SIZE';
+      btn.title = `Back to the ${base.label}'s own size for the next ones`;
+      btn.addEventListener('click', () => { delete fixtureNextSizes[base.id]; showFixtureToolProps(); });
+      row.append(btn);
+      box.append(row);
+    }
+    say('FOR THE NEXT ONES YOU PLACE. PICK ONE ALREADY PLACED TO CHANGE IT.');
+    P.set(base.label, box);
+    fixturePanelUp = true;
+  };
+  // THE CHIPS AND A RUN'S FIRST PRESS re-sync the fixture panel; the size
+  // box follows them, unless a picked thing's panel is the one on screen.
+  refreshFixtureToolPanel = () => {
+    if (fixturePanelUp && !selectionPanelUp && activeTool === 'fixture') showFixtureToolProps();
+  };
+
   // ── A PANEL BUILT ON ONE LEVEL IS STALE ON THE NEXT ─────────────────────
   //
   // showBeamProps reads the active level to decide which floor it would frame
@@ -7633,11 +7815,13 @@
   // thing, not a level, and rebuilding the tool's over the top of it would
   // take away what the drafter is reading.
   const refreshToolPropsOnLevel = () => {
-    if (roofPanelUp || openingPanelUp || dimensionPanelUp || beamPanelUp || stairPanelUp || notePanelUp
-      || wallPanelUp) {
-      showToolProps(activeTool);
-    }
+    if (toolPanelUp()) showToolProps(activeTool);
   };
+  // WHETHER THE BOX IS HOLDING THE ARMED TOOL'S PANEL, which is what OBJ /
+  // PROP copies while nothing picked has taken it over.
+  const toolPanelUp = () => roofPanelUp || openingPanelUp || dimensionPanelUp || beamPanelUp
+    || stairPanelUp || notePanelUp || wallPanelUp || dormerPanelUp || fixturePanelUp;
+  objToolPanelUp = toolPanelUp;
 
   const showToolProps = tool => {
     if (tool === 'roof') { showRoofProps(); return; }
@@ -7652,6 +7836,7 @@
     if (tool === 'beam' || tool === 'column') { showBeamProps(); return; }
     if (tool === 'stair') { showStairProps(); return; }
     if (tool === 'annotation') { showNoteProps(); return; }
+    if (tool === 'fixture') { showFixtureToolProps(); return; }
     // Only clear what this panel put there. A COLUMN's or a BEAM's own rows
     // belong to the SELECTION, which a tool change does not touch, and
     // clearing them here would blank a panel the drafter is reading.
@@ -7669,6 +7854,7 @@
     if (stairPanelUp) { window.ModelProps.clear(); stairPanelUp = false; }
     if (notePanelUp) { window.ModelProps.clear(); notePanelUp = false; }
     if (dormerPanelUp) { window.ModelProps.clear(); dormerPanelUp = false; }
+    if (fixturePanelUp) { window.ModelProps.clear(); fixturePanelUp = false; }
   };
 
   toolListeners.push(tool => {
@@ -7679,6 +7865,9 @@
     // tool change must always take down, because the others ARE the tool.
     if (selectionPanelUp) { window.ModelProps.clear(); selectionPanelUp = false; }
     showToolProps(tool);
+    // A PANEL RAISES ITS FLAG AFTER IT WRITES, so the window's copy is made
+    // once the flag is up.
+    renderObjProp();
   });
   deleteButton.addEventListener('click', pressDelete);
   if (undoButton) undoButton.addEventListener('click', () => { if (!modalUp()) undoOnce(); });

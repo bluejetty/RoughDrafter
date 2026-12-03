@@ -2721,7 +2721,9 @@ suite('drawFixture2D', 'the four appliances are one box that differs only by its
     .replace(/fillText\([^)]*\)/, 'fillText(LETTER)');
   expect('washer matches fridge', withoutLetter('washer'), withoutLetter('fridge'));
   expect('dryer matches fridge', withoutLetter('dryer'), withoutLetter('fridge'));
-  expect('dishwasher matches fridge', withoutLetter('dish'), withoutLetter('fridge'));
+  // THE DW IS UNDER THE COUNTERTOP (jb, 2 Dec 2026): the same box, but
+  // drawn in the light dotted under-counter line, so it differs on purpose.
+  expect('dishwasher is drawn apart from the fridge', withoutLetter('dish') === withoutLetter('fridge'), false);
   expect('and the box is a real box -- a sink is not one of them',
     withoutLetter('fridge') === withoutLetter('sink'), false);
 });
@@ -2736,6 +2738,16 @@ suite('drawFixture2D', 'the four appliances carry their own letters', R => {
   expect('a washer', letterFor('washer'), 'W');
   expect('a dryer', letterFor('dryer'), 'D');
   expect('a dishwasher', letterFor('dish'), 'DW');
+});
+
+suite('drawFixture2D', 'the dishwasher box is dashed and thinner, the fridge solid (jb, 2 Dec 2026)', R => {
+  const dashesOf = kind => {
+    const ctx = recordingCtx();
+    R.drawFixture2D(ctx, toS, { kind }, {}, null, fixtureEnv());
+    return calls(ctx, 'setLineDash').filter(a => a[0] && a[0].length).length;
+  };
+  expect('the DW dashes its box', dashesOf('dish') > 0, true);
+  expect('the fridge does not', dashesOf('fridge'), 0);
 });
 
 // Movie, 24 Oct: "can the fridge size mark be brought to the front edge of
@@ -3003,17 +3015,43 @@ suite('drawCounters2D', 'touching base pieces are one counter, nothing on the wa
       .reduce((s, [a, b]) => s + Math.abs(b[0] - a[0]), 0).toFixed(3), '4.000');
 });
 
-suite('drawFixture2D', 'a full height cab reads by its cross', R => {
+// PONY WALL (jb, 2 Dec 2026): "a more gray line slightly grey and maybe
+// thinner", changing colour where its top passes the floor line.
+suite('drawPonyWall2D', 'a thin grey outline, blue past the floor line', R => {
+  const ctx = recordingCtx();
+  const wall = { start: { x: 0, z: 0 }, end: { x: 4, z: 0 } };
+  R.drawPonyWall2D(ctx, p => ({ x: p.x, y: p.z }), wall,
+    { pieces: [{ t0: 0, t1: 2, blue: false }, { t0: 2, t1: 4, blue: true }], thicknessFt: 0.5 });
+  expect('one outline per piece', count(ctx, 'stroke'), 2);
+  expect('grey, then blue', JSON.stringify(sets(ctx, 'strokeStyle').map(String)), '["#8c8f93","#2f7fd8"]');
+  expect('a thin line', sets(ctx, 'lineWidth').map(Number).every(w => w <= 1), true);
+  expect('no paper, no fill', count(ctx, 'fill'), 0);
+});
+
+suite('drawFixture2D', 'a full height cab is a plain box saying FULL HT., no cross', R => {
+  // jb, 2 Dec 2026: "should look like the lower cabinet but without the
+  // upper dotted line and then above the width also add centred text FULL
+  // HT." -- and "no x".
   const ctx = recordingCtx();
   R.drawFixture2D(ctx, toS, { kind: 'tallcab' }, {}, null, fixtureEnv());
-  // The box runs 0..4 along and 0..2 across; the cross joins its opposite
-  // corners -- a move to one corner and a line straight to the far one,
-  // which the box's own edges never draw.
   const ops = ctx.tape.filter(e => e.op === 'moveTo' || e.op === 'lineTo')
     .map(e => `${e.op}:${Math.round(e.args[0])},${Math.round(e.args[1])}`);
   const diag = (a, b) => ops.some((o, i) => o === `moveTo:${a}` && ops[i + 1] === `lineTo:${b}`);
-  expect('one diagonal', diag('400,300', '440,320'), true);
-  expect('and the other', diag('440,300', '400,320'), true);
+  expect('no diagonal', diag('400,300', '440,320'), false);
+  expect('nor the other', diag('440,300', '400,320'), false);
+  expect('it says FULL HT.', calls(ctx, 'fillText').some(a => a[0] === 'FULL HT.'), true);
+});
+
+suite('drawFixture2D', 'a melded full height cab fronts in line with the counter', R => {
+  // "same size so it lines up with the lower cabinet" (jb, 2 Dec 2026): its
+  // outline runs from the wall face to the counter's front, the overhang
+  // past its own box.
+  const ctx = recordingCtx();
+  R.drawFixture2D(ctx, toS, { kind: 'tallcab' }, {}, null,
+    fixtureEnv({ meldCounters: true }, { faceOff: 0 }));
+  const ys = calls(ctx, 'lineTo').map(a => Math.round(a[1] * 10) / 10);
+  // toS: y = 300 + 10 * across; the box front is 2 ft, the overhang 0.1 ft.
+  expect('the front at the counter line', ys.includes(321), true);
 });
 
 suite('drawFixture2D', 'a preview is drawn faint', R => {
@@ -4806,6 +4844,8 @@ function coverage() {
       'const wet = (fixtures || []).filter(fx => WET_FIXTURE_KINDS.includes(fx.kind));', 'const wet = (fixtures || []);')],
     ['wetRoomLoops takes the biggest room, not the smallest', src => src.replace(
       'loop.area < best.area', 'loop.area > best.area')],
+    ['drawPonyWall2D never turns blue', src => src.replace(
+      'ctx.strokeStyle = piece.blue ? blue : grey;', 'ctx.strokeStyle = grey;')],
     ['drawCounters2D keeps every edge, joints and all', src => src.replace(
       'if (covered({ x: m.x + nx, z: m.z + nz }) !== covered({ x: m.x - nx, z: m.z - nz })) {', 'if (true) {')],
     ['snapCounterOffset never snaps', src => src.replace(
@@ -4813,7 +4853,7 @@ function coverage() {
     ['snapCounterOffset slides into a neighbour', src => src.replace(
       'if (d < gap && !overlaps(at)) {', 'if (d < gap) {')],
     ['snapCounterOffset snaps across the wall', src => src.replace(
-      '&& sameHost(o, piece) && (o.side === -1 ? -1 : 1) === side);', '&& sameHost(o, piece));')],
+      '&& sameHost(o, piece) && (o.side === -1 ? -1 : 1) === side && sameStandoff(o, piece));', '&& sameHost(o, piece) && sameStandoff(o, piece));')],
     ['drawUnderlays2D a DXF ignores its switched-off layers', src => src.replace(
       'if (hidden.has(p.layer) || !onScreen(p.box)) return;', 'if (!onScreen(p.box)) return;')],
     ['drawUnderlays2D a DXF colour 7 in a fixed grey', src => src.replace(

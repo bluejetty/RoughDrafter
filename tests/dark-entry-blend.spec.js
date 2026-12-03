@@ -39,7 +39,7 @@ test('the stub walls\' fronts wear dark stucco, flush with the stucco fascia ove
     const front = faces.filter(f => M.normalOf(f.pts).x < -0.99 && f.pts.every(q => q.x < -41.4 && q.x > -41.6)
       && f.pts.some(q => q.y > 9.5) && f.pts.every(q => q.z < -6.3 && q.z > -19.7));
     const stub = front.filter(f => f.kind !== 'fascia' && f.pts.every(q => q.y < 19.8 && (q.z > -7.6 || q.z < -18.4)));
-    const board = front.filter(f => f.kind === 'fascia');
+    const board = front.filter(f => f.kind === 'fascia' && !f.drip);   // (the board, not its drip edge)
     const planeX = fs => [...new Set(fs.map(f => f.pts[0].x.toFixed(3)))];
     // Each stub front face's edges along its top (where the fascia comes
     // down over it) are not inked.
@@ -142,4 +142,88 @@ test('only an end no wall meets is wrapped, in the wall\'s own finish; corners s
   expect([...new Set(r.b)]).toEqual(['finish:stucco']);
   // The box's corner is two stucco skins meeting, nothing added.
   expect(r.cornerFinishes).toEqual(['stucco']);
+});
+
+// jb, 2 Dec 2026, the same entry from the front: "the line between the back
+// gable and wall showing". The set-back wall and the gable over it both wear
+// Stucco. Two causes: the gable stood on the bare wall line, half an inch
+// behind the wall's stucco skin; and blendSeams sorted faces into planes by
+// their normals rounded to text, so a gable whose normal came out -0.000 was
+// never compared with a wall at 0.000 in the very same plane.
+test('the gable over the set-back wall is flush with its stucco, and no line between them', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(saved => {
+    const M = window.DraftHouseMesh;
+    const faces = M.build(saved).faces;
+    // Facing the front (-x), on the set-back wall between the stubs (x -39.5,
+    // z -6.96 .. -19.04), at the gable's foot (the plate, 19.75).
+    const front = faces.filter(f => M.normalOf(f.pts).x < -0.99 && f.pts.every(q => q.x > -39.6 && q.x < -39.45
+      && q.z < -6.6 && q.z > -19.4) && f.pts.some(q => q.y > 19.7));
+    const gable = front.filter(f => f.kind === 'gable');
+    const skin = front.filter(f => f.kind === 'finish' && f.finish === 'stucco');
+    // Inked edges lying along y 19.75 on either.
+    const inked = fs => fs.reduce((n, f) => n + f.pts.filter((q, i) => {
+      const p = f.pts[(i + 1) % f.pts.length];
+      return Math.abs(q.y - 19.75) < 0.01 && Math.abs(p.y - 19.75) < 0.01 && Math.abs(q.z - p.z) > 0.1 && !(f.seams && f.seams[i]);
+    }).length, 0);
+    return {
+      gableX: [...new Set(gable.map(f => f.pts[0].x.toFixed(3)))],
+      skinX: [...new Set(skin.map(f => f.pts[0].x.toFixed(3)))],
+      gableFinish: [...new Set(gable.map(f => f.finish))],
+      skins: skin.length, inked: inked(gable) + inked(skin),
+    };
+  }, TIMBER);
+  expect(r.gableFinish).toEqual(['stucco']);
+  expect(r.skins).toBeGreaterThan(0);
+  expect(r.gableX).toEqual(r.skinX);
+  expect(r.inked).toBe(0);
+});
+
+// THE DARK BOARD STOPS WHERE ITS WALLS END (jb, 2 Dec 2026): "there are
+// extra lines on the side of the front gable, opposite side doesn't have
+// these lines". The entry roof's Stucco Dark eave boards run 1 ft past the
+// stub walls to the house. On one side (z -6.5) that foot is over a 1 ft
+// Stucco Dark wall; on the long-wall side (z -19.5) it was over the siding,
+// a dark box with lines round it. jb's pick: the dark board ends at the
+// stub's corner and the foot over the siding wears the siding.
+test('the dark eave board ends at the stub\'s corner; over the siding the board is siding, flush; no sliver under it', async ({ page }) => {
+  await open(page);
+  const r = await page.evaluate(saved => {
+    const M = window.DraftHouseMesh;
+    const pick = s => {
+      const faces = M.build(s).faces;
+      // The eave boards' outside faces on each side of the entry.
+      const side = (zLo, zHi, sign) => faces.filter(f => f.kind === 'fascia' && !f.drip && M.normalOf(f.pts).z * sign > 0.99
+        && f.pts.every(q => q.z > zLo && q.z < zHi && q.x < -38.4 && q.x > -41.6 && q.y > 18.6)
+        // (Not the rake board's end, 2" across, at the front corner.)
+        && Math.max(...f.pts.map(q => q.x)) - Math.min(...f.pts.map(q => q.x)) > 0.5);
+      const span = fs => fs.map(f => `${f.finish}:${Math.min(...f.pts.map(q => q.x)).toFixed(2)}..${Math.max(...f.pts.map(q => q.x)).toFixed(2)}`).sort();
+      const skinZ = faces.filter(f => f.kind === 'finish' && f.finish === 'siding_h' && M.normalOf(f.pts).z < -0.99
+        && f.pts.some(q => q.x < -39.4) && f.pts.some(q => q.y > 19)).map(f => f.pts[0].z);
+      return {
+        longSide: span(side(-19.6, -19.54, -1)),
+        otherSide: span(side(-6.46, -6.4, 1)),
+        boardZ: side(-19.6, -19.54, -1).filter(f => f.finish === 'siding_h').map(f => f.pts[0].z),
+        skinZ,
+        // The boards' undersides along the two eaves (standing on the walls).
+        undersides: faces.filter(f => f.kind === 'fascia' && M.normalOf(f.pts).y < -0.99
+          && f.pts.every(q => q.x > -41.4 && q.x < -38.6 && Math.abs(q.y - 18.72) < 0.02)).length,
+      };
+    };
+    // A dark board over siding all along stays dark: the stubs in siding.
+    const allSiding = JSON.parse(JSON.stringify(saved));
+    allSiding.walls.filter(w => ['wall-69', 'wall-80', 'wall-81', 'wall-82', 'wall-18', 'wall-31'].includes(w.id))
+      .forEach(w => { w.finishBands = [{ finishId: 'siding_h', lowFt: 0, toTop: true }]; delete w.sideFinishes; });
+    return { timber: pick(saved), sidingStubs: pick(allSiding) };
+  }, TIMBER);
+  // Long-wall side: dark over the stub (to its corner at x -39.5), siding
+  // over the foot of siding wall beyond it.
+  expect(r.timber.longSide).toEqual(['siding_h:-39.50..-38.50', 'stucco_dark:-41.55..-39.50']);
+  // Its face is flush with the siding's skin (a hair proud), so the two blend.
+  r.timber.boardZ.forEach(z => expect(Math.abs(z - r.timber.skinZ[0])).toBeLessThan(0.02));
+  // The other side is over the 1 ft Stucco Dark wall: one dark board, as before.
+  expect(r.timber.otherSide).toEqual(['stucco_dark:-41.55..-38.50']);
+  expect(r.timber.undersides).toBe(0);
+  // Walls all siding under it: the board stays the dark stucco picked.
+  expect(r.sidingStubs.longSide).toEqual(['stucco_dark:-41.55..-38.50']);
 });

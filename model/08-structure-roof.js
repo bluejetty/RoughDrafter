@@ -331,7 +331,9 @@
   const commitDrawnPiece = (from, to) => {
     if (activeTool === 'railing' && window.ModelRailings) return window.ModelRailings.commit(from, to);
     if (activeTool !== 'line') {
-      return { type: 'wall', item: commitWall(from, to, brushOptions('wall')) };
+      // PONY WALL (jb, 2 Dec 2026), model/27: the WALL tool's second choice.
+      const wall = commitWall(from, to, brushOptions('wall'));
+      return { type: 'wall', item: window.ModelPonyWalls ? window.ModelPonyWalls.decorate(wall) : wall };
     }
     const { levelId, viewId } = onActiveLevel();
     const lineView = lineHomeView(viewId);
@@ -1322,6 +1324,8 @@
     hole: 'surfaceOpenings',
     // A DECK STAIR (jb, 30 Nov 2026), model/26: deleted like the rest.
     deckstair: 'deckStairs',
+    // A WINDOW WELL (jb, 2 Dec 2026), model/28.
+    windowwell: 'windowWells',
   });
 
   // HELD BY COPY ONLY WHERE A PASTE CAN LAND IT. A fixture rides a wall by
@@ -1355,6 +1359,8 @@
   NOT_COPIED.add('hole');
   // A DECK STAIR is bound to its deck's edge: not carried.
   NOT_COPIED.add('deckstair');
+  // A WINDOW WELL is bound to its wall by id: not carried.
+  NOT_COPIED.add('windowwell');
 
   // DELETE A POINT, NOT THE LINE (Movie, 20 Oct): "rather than the dimension
   // line disappearing only that 'point' will no longer be measured and the

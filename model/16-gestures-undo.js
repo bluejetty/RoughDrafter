@@ -542,6 +542,7 @@
     }
     if (hit.type === 'stair') return 'STAIR';
     if (hit.type === 'deckstair') return 'DECK STAIR -- press and drag along the deck (the square at its top carries it by its middle)';
+    if (hit.type === 'windowwell') return 'WINDOW WELL -- press and drag along the wall (it catches a window\'s middle)';
     if (hit.type === 'shape') return 'SHAPE';
     if (hit.type === 'hole') return 'OPENING';
     if (hit.type === 'ground') return 'GROUND';
@@ -683,6 +684,8 @@
     if (activeTool === 'stair') { stairHandPress(at); return; }
     // DECK STAIR (jb, 30 Nov 2026), model/26: one click on a deck's edge.
     if (activeTool === 'deckstair') { window.ModelDeckStairs?.place(at); return; }
+    // WINDOW WELL (jb, 2 Dec 2026), model/28: one click by a foundation wall.
+    if (activeTool === 'windowwell') { window.ModelWindowWells?.place(at); return; }
     if (activeTool === 'cut') { cutPress(at); return; }
     if (activeTool === 'stretch') { stretchPress(at); return; }
     // THE CLASSIC EDITS (18-draft-commands.js): OFFSET, MIRROR, ROTATE
@@ -747,6 +750,15 @@
       const held = window.ModelDeckStairs.grab(at);
       if (held) {
         moveDrag = { kind: 'deckstair', ...held, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+    }
+    // A PICKED WINDOW WELL (jb, 2 Dec 2026), model/28: slid along its wall.
+    if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelWindowWells) {
+      const held = window.ModelWindowWells.grab(at);
+      if (held) {
+        moveDrag = { kind: 'windowwell', ...held, grab: at, sx: e.clientX, sy: e.clientY, active: false };
         canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -1256,6 +1268,7 @@
         if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
         if (md.kind === 'railpost') { window.ModelRailings.postDragTo(md, raw); paint(); return; }
         if (md.kind === 'deckstair') { window.ModelDeckStairs.dragTo(md, raw); paint(); return; }
+        if (md.kind === 'windowwell') { window.ModelWindowWells.dragTo(md, raw); paint(); return; }
         if (md.kind === 'gablewall') { gableWallDragTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'roofend') { roofEndDragTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'beamend') {
@@ -1374,6 +1387,23 @@
           } else pt = { x: landed.x, z: landed.z };
           // A SHAPE'S OR FLOOR'S CORNER TAKES THE NUMBERS ONLY: no node, no link.
           if (md.loopKind !== 'roomtag') pt = md.loopKind === 'floor' ? { x: pt.x, y: 0, z: pt.z } : { x: pt.x, z: pt.z };
+          // A CORNER TAKEN ONTO ITS NEIGHBOUR MERGES WITH IT (jb, 2 Dec 2026:
+          // "if i place one node on top of another it deletes the lines
+          // between those 2 nodes makes it one node"). The neighbours are
+          // not in the magnet (a loop's own corners are not snap targets),
+          // so the hand within a grip's reach of one is put right on it,
+          // lit, and the release (below) lets the corner go.
+          {
+            const n = md.points.length;
+            const near = n > 3 ? [md.points[(md.index + n - 1) % n], md.points[(md.index + 1) % n]]
+              .find(q => Math.hypot(q.x - raw.x, q.z - raw.z) <= CORNER_GRAB_PX / view.scale) : null;
+            if (near) {
+              pt = md.loopKind === 'floor' ? { x: near.x, y: 0, z: near.z }
+                : md.loopKind === 'roomtag' ? (near.link || walls().some(w => w.start === near || w.end === near) ? near : { x: near.x, z: near.z })
+                  : { x: near.x, z: near.z };
+              md.lit = { pt: { x: near.x, y: 0, z: near.z }, corner: near, node: true };
+            }
+          }
           md.points = md.points.map((p, i) => (i === md.index ? pt : p));
           md.tag.points = md.points;
           md.moved = true;
@@ -1792,7 +1822,9 @@
       //
       // Entering a corner, leaving it, and crossing straight from one to its
       // neighbour are all the same test, which is why it is one line.
-      if (corner !== hoverCorner) { hoverCorner = corner; paint(); }
+      if (corner !== hoverCorner) { hoverCorner = corner; litCornerChanged(); paint(); }
+      // AND A PICKED LOOP'S CORNER GRIP UNDER THE HAND LIGHTS (litLoopCorner).
+      else if (litCornerChanged()) paint();
       // AND THE ONE EXCEPTION TO THE RULE ABOVE -- see previewTracksCursor.
       // `else`, so a move that crossed a corner boundary paints ONCE: the
       // branch above has already done it.
@@ -1911,6 +1943,14 @@
         paint();
         return;
       }
+      // A WINDOW WELL slid along its wall (model/28), or only pressed.
+      if (md.kind === 'windowwell') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (md.active) window.ModelWindowWells.dragEnd(md);
+        paint();
+        return;
+      }
       // A grab that never armed moved nothing, so there is nothing to undo —
       // and a snapshot pushed for it would make one Ctrl+Z do nothing visible.
       if (md.active) {
@@ -2012,7 +2052,8 @@
             const i = md.index;
             const same = (a, b) => a === b || (Math.abs(a.x - b.x) < 0.05 && Math.abs(a.z - b.z) < 0.05);
             const next = pts[(i + 1) % pts.length], prev = pts[(i - 1 + pts.length) % pts.length];
-            if (pts.length > 3 && (same(pts[i], next) || same(pts[i], prev))) pts.splice(i, 1);
+            const merged = pts.length > 3 && (same(pts[i], next) || same(pts[i], prev));
+            if (merged) pts.splice(i, 1);
             const crossed = window.DraftGeometry2D.selfIntersects(pts);
             const split = crossed && md.loopKind !== 'hole' && md.loopKind !== 'ground' ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
             if (split) {
@@ -2030,7 +2071,9 @@
               const byFace = linked && !!md.points[i].link;
               undoStack.push({ kind: 'props', edits: [{ item: tag, before: md.before }] });
               markDirty();
-              sayOnStrip(linked
+              sayOnStrip(merged && !linked
+                ? `Corner merged into the one beside it \u2014 ${pts.length} corners left. UNDO puts it back.${md.loopKind === 'hole' ? tallWallNote(tag) : ''}`
+                : linked
                 ? `Corner linked to the wall\u2019s ${byFace ? 'corner' : 'node'} \u2014 the floor follows the wall now. UNDO frees it.`
                 : `${md.loopKind === 'roomtag' ? (tag.name || 'ROOM') : md.loopKind === 'floor' ? 'The floor' : md.loopKind === 'hole' ? 'The opening' : md.loopKind === 'ground' ? 'The ground' : 'The shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}.${md.loopKind === 'hole' ? tallWallNote(tag) : ''}`);
             }
@@ -2532,6 +2575,12 @@
       paint();
       return true;
     }
+    // A WINDOW WELL slides along its wall (model/28).
+    if (selection.length === 1 && selection[0].type === 'windowwell' && window.ModelWindowWells) {
+      if (!window.ModelWindowWells.nudge(selection[0].item, dx, dz)) sayOnStrip('WINDOW WELL: it slides along its wall only, and the wall ends there.');
+      paint();
+      return true;
+    }
     const set = selectionMoveSet();
     if (!set.before.length) {
       set.detached.forEach(x => { x.wall[x.key] = x.orig; });
@@ -2720,6 +2769,12 @@
     // the two: a drafter who rubber-banded a wall and a floor could delete
     // the wall and watch the floor stay. Both now call pressDelete, so
     // neither can learn something the other does not.
+    // ALT + DELETE TAKES ONE CORNER OUT OF A LOOP (jb, 2 Dec 2026: "when i
+    // press on a node to select to move it, press ATL DELETE and delete it").
+    if (e.altKey && (e.key === 'Delete' || e.key === 'Backspace') && deleteLoopCorner()) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (activeCut() && elevSelected) { e.preventDefault(); deleteElevMark(); return; }
       if (!selection.length) return;

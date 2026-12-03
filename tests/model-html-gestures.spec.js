@@ -1024,6 +1024,11 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // VAULTS"): TRAYS and VAULTS arm SHAPE's corners on the CEILING
             // plan, FLAT puts a picked one back, so no absence row moves.
             'FLAT', 'TRAYS', 'VAULTS', 'BULKHEAD',
+            // THE WALL KEY'S POP-UP (jb, 2 Dec 2026: "a 2nd button when you
+            // scroll over WALL"): WALL, PONY WALL, GUARDRAIL, or HANDRAIL,
+            // whose top the stair beside it sets. All arm the WALL tool, so no
+            // absence row moves.
+            'WALL', 'PONY WALL', 'GUARDRAIL', 'HANDRAIL',
             // THE SINK CHIP'S POP-UP (jb, 27 Nov 2026): "one SINK button but
             // when user scolls over offers the 4 buttons". Each arms the
             // FIXTURE tool with that sink, as the chips they replaced did, so

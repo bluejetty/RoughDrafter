@@ -463,15 +463,20 @@
     // painter is handed the walls cut at those points so the T and the X join
     // like corners do (geometry-2d's meldPieces). Drawing only -- `shown`
     // stays the real walls for the openings below and for everything else.
-    const melded = G.meldPieces ? G.meldPieces(G.sharedEnds ? G.sharedEnds(shown) : shown) : shown;
+    // A PONY WALL (jb, 2 Dec 2026) is a low wall, not a storey's: it joins no
+    // corner here and model/27 draws it as a thin grey outline, blue past
+    // the floor line.
+    const standing = shown.filter(wall => !wall.pony);
+    const melded = G.meldPieces ? G.meldPieces(G.sharedEnds ? G.sharedEnds(standing) : standing) : standing;
     const pieces = G.offsetApart ? G.offsetApart(melded) : melded;
     const joins = G.wallJoins(pieces);
     pieces.forEach(wall => {
       if (!wall.start || !wall.end) return;
       R.drawWallSeg2D(ctx, toS, wall, false, joins, 'both', wallEnv());
     });
+    window.ModelPonyWalls?.paint(ctx);
     // BRICK AND STONE OUTSIDE THE WALL at the plan's cut (jb, 27 Nov 2026).
-    if (R.drawFinishVeneer2D) R.drawFinishVeneer2D(ctx, toS, shown.filter(wall => Number(wall.levelId) > 1), wallEnv(), drawing?.fenestrations || []);
+    if (R.drawFinishVeneer2D) R.drawFinishVeneer2D(ctx, toS, standing.filter(wall => Number(wall.levelId) > 1), wallEnv(), drawing?.fenestrations || []);
     // THE DRAWN LINE OF A WALL SET OFF IT (OFFSET, jb 16 Nov 2026): a thin
     // dash where the line was traced, so the drafter still sees what the
     // wall is measured from. MODEL only -- sheets print the wall, not this.
@@ -500,10 +505,58 @@
     // every real drawing in this app -- opened here showing BLANK WALLS, and
     // nothing said so: the records were loaded, saved back untouched, and
     // simply never drawn.
-    openingsOn(shown, true).forEach(({ opening, geometry }) =>
+    // THE BASEMENT PLAN DRAWS THE WINDOWS IN THE FOUNDATION WALLS IT SHOWS
+    // (jb, 2 Dec 2026: "how they are drawn on the foundation plan is how
+    // they should look in the basement plan"). It drew the walls and left
+    // their windows out, so a basement window read as two faint ticks.
+    openingsOn(fdnUnder.length ? [...shown, ...fdnUnder] : shown, true).forEach(({ opening, geometry }) =>
       R.drawOpening2D(ctx, toS, opening, { geometry }, openingEnv()));
+    paintStackedWindows(ctx, toS, fdnUnder.length ? [...shown, ...fdnUnder] : shown);
     paintTooBig(ctx, toS, shown);
     paintWindowSizes(ctx, toS, shown);
+  };
+
+  // ── A WINDOW RUN INTO THIS WALL FROM THE LEVEL ABOVE OR BELOW ─────────
+  //
+  // jb, 2 Dec 2026: a basement window moved up for the stairs runs on into
+  // the main floor wall over it, and cuts it (cut-view stackedWindowPieces).
+  // That part sits under the plan's cut, so this plan shows it DASHED in
+  // the wall -- "try it first i'll check it". The window itself, picked and
+  // moved, stays on its own wall's plan.
+  //
+  // Only asked when some window reaches past an ordinary wall's height, so
+  // a drawing with none pays nothing.
+  const paintStackedWindows = (ctx, toS, shown) => {
+    const CV = window.DraftCutView, G = window.DraftGeometry2D;
+    if (!CV?.stackedWindowPieces || !G?.openingGeometry || !shown.length) return;
+    const reach = (drawing?.fenestrations || []).some(f => f.type === 'window'
+      && (Number(f.headHeight) > 7.9 || !(Number(f.sillHeight) >= 0.5)));
+    if (!reach) return;
+    let pieces;
+    try {
+      const env = cutEnv();
+      const stack = CV.sectionLevelStack(env);
+      pieces = stack ? CV.stackedWindowPieces(env, stack) : null;
+    } catch (e) { pieces = null; }
+    if (!pieces || !pieces.size) return;
+    const opts = { walls: shown, thicknessFt: openingThicknessFt(), padFt: 0 };
+    ctx.save();
+    ctx.strokeStyle = skin['draw-wall-edge'];
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    shown.forEach(wall => (pieces.get(String(wall.id)) || []).filter(p => !p.own).forEach(p => {
+      const geometry = G.openingGeometry({ offset: p.offset, width: p.width }, wall, opts);
+      if (!geometry) return;
+      // Its two jambs across the wall and the glass along its middle, all
+      // dashed: the long sides would land on the wall's own face lines.
+      ctx.beginPath();
+      [...geometry.jambs, geometry.glazing].forEach(([a, b]) => {
+        const sa = toS(a), sb = toS(b);
+        ctx.moveTo(sa.x, sa.y); ctx.lineTo(sb.x, sb.y);
+      });
+      ctx.stroke();
+    }));
+    ctx.restore();
   };
 
   // ── WHAT COULD NOT BE MADE GLOWS ───────────────────────────────────────

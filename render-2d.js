@@ -2241,6 +2241,11 @@ if (!window.DraftRender2D) {
   const sameHost = (a, b) => (a.wallId != null || b.wallId != null
     ? a.wallId != null && a.wallId === b.wallId
     : !!a.host && !!b.host && String(a.host.id) === String(b.host.id));
+  // THE SAME DISTANCE OFF IT: a piece in an island across the aisle stands
+  // on the counter's own wall line too, but is no neighbour of the counter's
+  // pieces (jb, 2 Dec 2026: a DW pressed beside a cabinet caught the end of
+  // the DW in the island instead).
+  const sameStandoff = (a, b) => Math.abs((Number(a.standoff) || 0) - (Number(b.standoff) || 0)) < 0.01;
   function counterJoints(fixture, geo, a0, a1, env) {
     const others = Array.isArray(env.fixtures) ? env.fixtures : null;
     if (!others || typeof env.fixtureGeometry !== 'function') return null;
@@ -2248,6 +2253,7 @@ if (!window.DraftRender2D) {
     others.forEach(other => {
       if (other === fixture || !COUNTER_KINDS.includes(other.kind)) return;
       if (!sameHost(other, fixture) || (other.side === -1 ? -1 : 1) !== (fixture.side === -1 ? -1 : 1)) return;
+      if (!sameStandoff(other, fixture)) return;
       const g = env.fixtureGeometry(other);
       if (!g) return;
       if (Math.abs(g.alongEnd - a0) < JOINT_FT) start = true;
@@ -2268,7 +2274,7 @@ if (!window.DraftRender2D) {
     const side = piece.side === -1 ? -1 : 1;
     const half = piece.width / 2;
     const near = (fixtures || []).filter(o => o && o !== piece && COUNTER_KINDS.includes(o.kind)
-      && sameHost(o, piece) && (o.side === -1 ? -1 : 1) === side);
+      && sameHost(o, piece) && (o.side === -1 ? -1 : 1) === side && sameStandoff(o, piece));
     const overlaps = at => near.some(o => Math.min(at + half, o.offset + o.width / 2)
       - Math.max(at - half, o.offset - o.width / 2) > JOINT_FT);
     let best = piece.offset, gap = snapFt;
@@ -2475,7 +2481,12 @@ if (!window.DraftRender2D) {
       const spansOn = (fx, kinds) => list.filter(o => kinds.includes(o.kind) && sameHost(o, fx)
         && (o.side === -1 ? -1 : 1) === (fx.side === -1 ? -1 : 1))
         .map(o => env.fixtureGeometry(o)).filter(Boolean).map(g => [g.alongStart, g.alongEnd]);
+      const FGh = typeof window !== 'undefined' ? window.DraftFixtureGeometry : null;
       list.forEach(fx => {
+        // A PIECE AN ISLAND HOLDS (a DW in it, jb 2 Dec 2026) stands under
+        // the island's counter: no top of its own reaching back to the wall
+        // the island stands off, and no uppers over the island.
+        if (FGh && FGh.islandHolding && FGh.islandHolding(list, fx)) return;
         const wallGeo = env.fixtureGeometry(fx);
         const geo = asPiece(wallGeo);
         const cuts = wallGeo && wallGeo.piece ? [] : spansOn(fx, NO_COUNTER_KINDS);
@@ -2502,6 +2513,10 @@ if (!window.DraftRender2D) {
   }
   // THE PEDESTAL SINKS, drawn with no box (Movie, 24 Oct).
   const PEDESTAL_KINDS = Object.freeze(['pedestal', 'pedestal30']);
+  // HOW FAR IN FROM ITS FRONT the FULL HT CAB says FULL HT.: a 9px line
+  // inside the width figure, which sits 7px in (02-holograms-tags.js
+  // SIZE_MARK_IN_PX).
+  const FULL_HT_MARK_IN_PX = 18;
   // ── WHICH WAY IS THE DRAFTER'S LEFT, STANDING AT A PIECE ──────────────
   //
   // Facing the wall from the room, in SCREEN space -- the page may turn the
@@ -2599,6 +2614,13 @@ if (!window.DraftRender2D) {
         ctx.fillStyle = WOOD_PANEL_FILL; ctx.fill();
         ctx.lineWidth = 0.8; ctx.stroke();
       });
+      // ITS MIDDLE SUPPORTS (jb, 2 Dec 2026), drawn as its side panels are.
+      window.DraftFixtureGeometry.builtInMiddleSpans(a0, a1, t, ends.lo ? t : 0, ends.hi ? t : 0, parts.mids || 0)
+        .forEach(([b0, b1]) => {
+          rect(b0, b1, cBack, at(parts.depth));
+          ctx.fillStyle = WOOD_PANEL_FILL; ctx.fill();
+          ctx.lineWidth = 0.8; ctx.stroke();
+        });
     }
     if (parts.rod) {
       const inset = Math.min(2 / 12, (a1 - a0) / 4);
@@ -2615,7 +2637,13 @@ if (!window.DraftRender2D) {
     if (word && pxPerFt > 14 && (a1 - a0) * pxPerFt > 50) {
       const depth = parts.shelves.length ? Math.max(...parts.shelves.map(sh => sh.d)) : 0;
       const off = parts.rod && parts.rod.off < depth ? (parts.rod.off + depth) / 2 : depth / 2;
-      const c = P((a0 + a1) / 2, at(Math.max(off, 0.25)));
+      // In the middle bay, off any MIDDLE SUPPORT standing at the centre.
+      const FGw = window.DraftFixtureGeometry;
+      const endsW = FGw.builtInPanelEnds(fixture);
+      const tw = Math.min(parts.thick, (a1 - a0) / 2);
+      const bays = parts.mids ? FGw.builtInBays(a0, a1, tw, endsW.lo ? tw : 0, endsW.hi ? tw : 0, parts.mids) : [[a0, a1]];
+      const bay = bays[Math.floor((bays.length - 1) / 2)];
+      const c = P((bay[0] + bay[1]) / 2, at(Math.max(off, 0.25)));
       ctx.fillStyle = env.FIXTURE_COLOR;
       ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -2730,7 +2758,15 @@ if (!window.DraftRender2D) {
     // drawn light, the rest of the box at full weight.
     // MELDED (env.meldCounters): a piece under the counter is its box filled
     // and stroked light, and drawCounters2D draws the counter over the lot.
-    const melded = env.meldCounters === true && MELD_KINDS.includes(kind);
+    // THE FULL HEIGHT CABINET SITS IN THE RUN LIKE A LOWER CABINET (jb, 2 Dec
+    // 2026: "should look like the lower cabinet but without the upper dotted
+    // line", "same size so it lines up with the lower cabinet"): its box
+    // light, as a melded piece's, and its outline drawn below from the wall
+    // face to the counters' front edge, so its front runs on in line with
+    // theirs. Its own outline, not the counter's, so the joint to the
+    // cabinet beside it still reads.
+    const fullHt = kind === 'tallcab' && env.meldCounters === true;
+    const melded = fullHt || (env.meldCounters === true && MELD_KINDS.includes(kind));
     const joined = !melded && !geo.piece && COUNTER_KINDS.includes(kind) ? counterJoints(fixture, geo, a0, a1, env) : null;
     if (melded) {
       const c = kind === 'cornerbase' && geo.cornerAlong != null ? (geo.cornerAlong > geo.legAlong ? 1 : -1) : 0;
@@ -2837,11 +2873,31 @@ if (!window.DraftRender2D) {
         dropInSink(a0, a1, cMin, cMax, sinkBowlsOf(fixture));
       }
     } else if (kind === 'tallcab') {
-      // A full-height piece reads by its cross, the plan convention for a
-      // cabinet that stands to the ceiling.
-      const p0 = P(a0, cBack), p1 = P(a1, cFront), q0 = P(a1, cBack), q1 = P(a0, cFront);
-      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y);
-      ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y); ctx.stroke();
+      // NO CROSS ANY MORE (jb, 2 Dec 2026): a plain box like the lower
+      // cabinet, the words FULL HT. saying what it is.
+      if (fullHt) {
+        // Both sides and the front, the front at the counters' overhang; the
+        // back is the wall's face, which nothing draws over.
+        const back = geo.faceOff != null ? geo.faceOff : cBack;
+        const front = cFront + dirC * (env.COUNTER_OVERHANG_FT || 0);
+        ctx.beginPath();
+        [P(a0, back), P(a0, front), P(a1, front), P(a1, back)]
+          .forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+        ctx.stroke();
+      }
+      // "FULL HT." CENTRED ABOVE THE WIDTH (jb, 2 Dec 2026): along the front,
+      // a line further in than the width figure the plan says just inside
+      // it, and upright whichever way the piece turns.
+      if (pxPerFt > 6) {
+        const f0 = P(a0, cFront), f1 = P(a1, cFront), c = toS(geo.center);
+        const mx = (f0.x + f1.x) / 2, my = (f0.y + f1.y) / 2;
+        const len = Math.hypot(c.x - mx, c.y - my) || 1;
+        const step = Math.min(len, FULL_HT_MARK_IN_PX);
+        const nx = (c.x - mx) / len * step, ny = (c.y - my) / len * step;
+        labelAlongLine2D(ctx, { x: f0.x + nx, y: f0.y + ny }, { x: f1.x + nx, y: f1.y + ny }, 'FULL HT.', {
+          offset: 0, color: env.markColor || env.FIXTURE_COLOR, font: "600 9px 'Barlow Condensed', system-ui, sans-serif",
+        });
+      }
     } else if (kind === 'sink') {
       const left = viewerLeftIsLow(P, a0, a1, cBack, cFront);
       sinkBowlSpans(a0, a1, sinkBowlsOf(fixture), left, inset).spans.forEach(([b0, b1]) => {
@@ -2877,7 +2933,12 @@ if (!window.DraftRender2D) {
         ctx.stroke();
       });
     } else if (kind === 'fridge' || kind === 'fridge30' || kind === 'washer' || kind === 'dryer' || kind === 'dish') {
-      rect(a0 + inset, a1 - inset, cMin + inset, cMax - inset); ctx.stroke();
+      // THE DISHWASHER IS UNDER THE COUNTERTOP (jb, 2 Dec 2026: "make the DW
+      // outline not as dark, (thinner line) and also dashed to show its
+      // UNDER the countertop"): its box in the light dotted line of what
+      // stands under a counter, as the island cabinet and pony wall are.
+      if (kind === 'dish') underCounter(() => rect(a0 + inset, a1 - inset, cMin + inset, cMax - inset));
+      else { rect(a0 + inset, a1 - inset, cMin + inset, cMax - inset); ctx.stroke(); }
       if (pxPerFt > 6) {
         let c = toS(geo.center);
         ctx.fillStyle = env.FIXTURE_COLOR;
@@ -2988,7 +3049,9 @@ if (!window.DraftRender2D) {
       }
       const FGs = window.DraftFixtureGeometry;
       const sinkKind = FGs && FGs.islandSinkOf ? FGs.islandSinkOf(fixture) : null;
-      if (sinkKind) dropInSink(a0, a1, cMin, cMax, sinkKind);
+      // SLID OVER FOR A DW (jb, 2 Dec 2026): fixture-geometry islandSinkShift.
+      const sinkShift = sinkKind && FGs.islandSinkShift ? FGs.islandSinkShift(fixture) : 0;
+      if (sinkKind) dropInSink(a0 + sinkShift, a1 + sinkShift, cMin, cMax, sinkKind);
     } else if (kind === 'pantry') {
       // Corner walk-in pantry: shelves dashed along the back, and the classic
       // 45° angled door across the open front corner — the end away from the
@@ -5114,9 +5177,62 @@ if (!window.DraftRender2D) {
         : [['light', 0, lightFt], ['door', lightFt, lightFt + doorFt], ['light', lightFt + doorFt, total]];
   };
 
+  // ── A WINDOW IN A FOUNDATION WALL, PLAN BY PLAN (jb, 2 Dec 2026) ───────
+  //
+  // "how they are drawn on the foundation plan is how they should look in
+  // the basement plan. in the foundation plan just put a hole in the
+  // foundation wall where the window is located don't show the frame."
+  //
+  // So on FOUNDATION (env.slicePlan 'fdn') a window is a HOLE: the gap and
+  // its two jambs, no glass and no frame; on BASEMENT it is the whole window.
+  // Either way the hole spans only the slices that plan DRAWS -- the stock
+  // 8" CONC + 2X6 BSMT shows its concrete alone on FOUNDATION, and a hole cut
+  // across its hidden lining would draw jambs on bare floor.
+  const shownBandGeometry = (geoInfo, env) => {
+    const WT = typeof window !== 'undefined' ? window.DraftWallTypes : null;
+    const wall = geoInfo.wall;
+    if (!env.slicePlan || !wall || !WT?.isCustomWall || !WT.sliceShows || !WT.isCustomWall(wall)) return geoInfo;
+    const def = WT.wallTypeOf(wall);
+    if (!def || !Array.isArray(def.layers) || !def.layers.length) return geoInfo;
+    const layers = wall.sliceFlip === true && def.user ? [...def.layers].reverse() : def.layers;
+    let at = 0, lo = null, hi = null;
+    layers.forEach(layer => {
+      const to = at + layer.in / 12;
+      if (WT.sliceShows(layer, env.slicePlan)) { if (lo == null) lo = at; hi = to; }
+      at = to;
+    });
+    const total = at;
+    if (lo == null || (lo < 1e-6 && hi > total - 1e-6)) return geoInfo;
+    const trim = ([a, b]) => {
+      const run = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const ux = (b.x - a.x) / run, uz = (b.z - a.z) / run;
+      const pad = Math.max(0, (run - total) / 2);
+      const P = d => ({ ...a, x: a.x + ux * d, z: a.z + uz * d });
+      return [P(lo), P(hi + 2 * pad)];
+    };
+    const jambs = geoInfo.jambs.map(trim);
+    const across = (lo + hi) / 2 + Math.max(0, (Math.hypot(geoInfo.jambs[0][1].x - geoInfo.jambs[0][0].x,
+      geoInfo.jambs[0][1].z - geoInfo.jambs[0][0].z) - total) / 2);
+    const mid = ([a, b]) => {
+      const run = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      return { ...a, x: a.x + (b.x - a.x) / run * across, z: a.z + (b.z - a.z) / run * across };
+    };
+    const glazing = [mid(geoInfo.jambs[0]), mid(geoInfo.jambs[1])];
+    return {
+      ...geoInfo,
+      corners: [jambs[0][0], jambs[1][0], jambs[1][1], jambs[0][1]],
+      jambs,
+      glazing,
+      center: { ...geoInfo.center, x: (glazing[0].x + glazing[1].x) / 2, z: (glazing[0].z + glazing[1].z) / 2 },
+    };
+  };
+
   function drawOpening2D(ctx, toS, opening, options = {}, env = {}) {
-    const geoInfo = options.geometry;
-    if (!geoInfo) return;
+    if (!options.geometry) return;
+    const geoInfo = opening.type === 'window' ? shownBandGeometry(options.geometry, env) : options.geometry;
+    // A WINDOW ON THE FOUNDATION PLAN IS ONLY ITS HOLE (jb, 2 Dec 2026).
+    const holeOnly = opening.type === 'window' && env.slicePlan === 'fdn'
+      && (geoInfo.wall?.view || 'plan') === 'foundation';
     const { preview = false, selected = false } = options;
     const ink = env.openingColor || '#1d1f20';
     const gap = env.openingGapColor || '#fafafa';
@@ -5141,7 +5257,7 @@ if (!window.DraftRender2D) {
     const glazeRun = Math.hypot(gwb.x - gwa.x, gwb.z - gwa.z) || 1;
     const gux = (gwb.x - gwa.x) / glazeRun, guz = (gwb.z - gwa.z) / glazeRun;
     const gnx = -guz, gnz = gux;
-    if (opening.type === 'window') {
+    if (opening.type === 'window' && !holeOnly) {
       // Double-glazed unit: two panes 1/2" apart on the wall centreline, with
       // 2"-wide frame blocks at each jamb reaching 1/2" past both wall faces.
       ctx.lineWidth = 1.25;
@@ -5437,11 +5553,49 @@ if (!window.DraftRender2D) {
     });
   }
 
+  // ── A PONY WALL ON THE PLAN (jb, 2 Dec 2026) ──────────────────────────
+  // "lets make it a more gray line slightly grey and maybe thinner line
+  // too": a low wall, under the plan's cut, drawn as its outline only, in a
+  // lighter grey and a thinner line than a wall -- and BLUE along the
+  // stretches past the floor line ("changes color at the point where it
+  // passes the 'FLOOR LEVEL'"). `pieces` are { t0, t1, blue } in feet along
+  // the wall (pony-walls.js planPieces); none given is the whole wall, grey.
+  // Each piece is filled with the paper first: the wall stands there.
+  function drawPonyWall2D(ctx, toS, wall, opts = {}) {
+    const { pieces = null, thicknessFt = 3.5 / 12, grey = '#8c8f93', blue = '#2f7fd8', paper = null, lineWidth = 1 } = opts;
+    if (!wall || !wall.start || !wall.end) return;
+    const dx = wall.end.x - wall.start.x, dz = wall.end.z - wall.start.z;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.001) return;
+    const ux = dx / len, uz = dz / len, nx = -uz, nz = ux;
+    const G = window.DraftGeometry2D;
+    const faces = G && G.wallFaceOffsets ? G.wallFaceOffsets(wall, thicknessFt)
+      : { startOff: -thicknessFt / 2, endOff: thicknessFt / 2 };
+    const at = (t, off) => toS({ x: wall.start.x + ux * t + nx * off, y: 0, z: wall.start.z + uz * t + nz * off });
+    const list = Array.isArray(pieces) ? pieces : [{ t0: 0, t1: len, blue: false }];
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.lineWidth = lineWidth;
+    list.forEach(piece => {
+      const t0 = Math.max(0, piece.t0), t1 = Math.min(len, piece.t1);
+      if (!(t1 - t0 > 1e-4)) return;
+      const q = [at(t0, faces.startOff), at(t1, faces.startOff), at(t1, faces.endOff), at(t0, faces.endOff)];
+      ctx.beginPath();
+      q.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+      ctx.closePath();
+      if (paper) { ctx.fillStyle = paper; ctx.fill(); }
+      ctx.strokeStyle = piece.blue ? blue : grey;
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
   window.DraftRender2D = Object.freeze({
     drawFinishVeneer2D,
     snapCounterOffset,
     drawCounters2D,
     drawWallSeg2D,
+    drawPonyWall2D,
     drawRoof2D,
     drawWallTops2D,
     drawShape2D,

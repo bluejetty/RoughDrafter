@@ -638,6 +638,11 @@
       // to the nearest 5 mm, so committing it back would move a 36" window to
       // 915 mm -- 36.02" -- on every blur, a change nobody made.
       if (metric && input.value.trim() === shown()) return;
+      // NOR IS AN IMPERIAL ONE (jb, 2 Dec 2026, OBJ / PROP while placing): a
+      // box left as shown, blurred by a press on the NEXT box, used to commit
+      // its own number back and rebuild the panel -- taking away the box just
+      // pressed, so what was typed next went nowhere.
+      if (valueFt != null && input.value.trim() === shown()) return;
       const parsed = (metric && parseMetricSize(input.value))
         || F.parseArchitecturalLength(input.value);
       if (!parsed.ok) {
@@ -1073,7 +1078,20 @@
   let fixtureRunStart = null;          // { wallId, along, side }
   let syncFixturePanel = () => {};
 
-  const fixtureKind = () => window.DraftFixtureKinds.kindFor(fixtureKindId);
+  // ── THE NEXT ONE'S SIZE, PER KIND (jb, 2 Dec 2026: "show the OBJ PROP of
+  // what will be placed so i can change it if i need to as i go") ──────────
+  // A WIDTH or DEPTH typed into the FIXTURE tool's panel before a press is
+  // held here for that kind and every press after it takes it, until it is
+  // changed again, RESET, or the page reloads -- session state, like the
+  // door and window sizes above, never written to the file. Pieces already
+  // placed are not touched: picking one is how that one changes.
+  const fixtureNextSizes = {};
+  let refreshFixtureToolPanel = () => {};
+  const fixtureKind = () => {
+    const kind = window.DraftFixtureKinds.kindFor(fixtureKindId);
+    const own = kind && fixtureNextSizes[kind.id];
+    return own ? { ...kind, ...own } : kind;
+  };
 
   // THE WALL UNDER THE PRESS, plus where along it and WHICH FACE.
   //
@@ -1164,6 +1182,13 @@
   // back and ends, the 2x4 behind the cabinet, 13 1/2" past it -- 42" deep.
   const newIslandKeys = id => (id !== 'island' ? {} : {
     overhang: { ...window.DraftFixtureGeometry.ISLAND_DEFAULT_OVERHANG }, kneeWall: true });
+  // A NEW PANTRY SHELF STANDS ON ITS OWN 3/4" SIDES (jb, 2 Dec 2026: "put
+  // in 3/4" sides that go down to the floor at the end permenantly (even
+  // when its up against the wall", then "put the sides in by default but
+  // allow the user to remove them"). Both on when it goes in, even at a
+  // wall -- they carry the shelves -- and LEFT / RIGHT PANEL in OBJ / PROP
+  // take either off. Pantries already drawn keep what they had.
+  const newBuiltInKeys = id => (id !== 'pantryshelf' ? {} : { panelL: true, panelR: true });
   const addFixture = (kind, wall, props) => {
     const record = {
       id: newDrawingItemId('fixture'),
@@ -1174,6 +1199,7 @@
       layer: FIXTURE_LAYER,
       depth: kind.depthFt,
       ...newIslandKeys(kind.id),
+      ...newBuiltInKeys(kind.id),
       ...props,
     };
     if (!Array.isArray(drawing.fixtures)) drawing.fixtures = [];
@@ -1832,7 +1858,9 @@
     const geo = FG?.fixtureGeometry(walls(), item);
     if (!geo?.corners) return [];
     const ring = item.kind === 'island' ? FG.islandCounterRing(item, geo) : null;
-    return [...geo.corners, ...(ring || [])].map(p => ({ x: p.x, z: p.z }));
+    // A CORNER's other leg too, so its end is a corner others catch.
+    const leg = item.kind === 'cornerbase' && geo.decks ? geo.decks[0] : null;
+    return [...geo.corners, ...(ring || []), ...(leg || [])].map(p => ({ x: p.x, z: p.z }));
   };
   // WHAT THEY MAY CATCH, read once as the drag starts: nothing that moves
   // with them (an island's own pieces included).
@@ -1862,6 +1890,20 @@
     let { sx, sz } = best;
     if (axis) { const k = sx * axis.x + sz * axis.z; sx = axis.x * k; sz = axis.z * k; }
     return { dx: sx, dz: sz, lit: { pt: { x: best.pt.x, y: 0, z: best.pt.z }, node: true } };
+  };
+  // THE CORNER SEATS AGAINST BOTH WALLS (jb, 2 Dec 2026: "the back of the
+  // CORNER cab isn't seeming to find the ext sidewall ... it will need to
+  // BLEND the counter with the counter beside it"). A CORNER slid along its
+  // wall: its corner end to the side wall's face, the half inch off it. Any
+  // other counter piece slid along a wall: its end to a CORNER's leg there.
+  // Within FG.CORNER_CATCH_FT, SNAP lit; the orange ring where they meet.
+  const cornerSeatCatch = (fixture, offset) => {
+    const FG = window.DraftFixtureGeometry;
+    if (!snapLive() || !FG?.cornerEndCatch) return null;
+    const hit = fixture.kind === 'cornerbase'
+      ? FG.cornerEndCatch(walls(), fixture, offset)
+      : FG.cornerLegCatch(walls(), fixtures(), fixture, offset);
+    return hit ? { offset: hit.offset, lit: { pt: hit.pt, node: true } } : null;
   };
   // A PIECE ON ITS WALL at `offset`: the offset its corner catch takes it to.
   const wallPieceCornerCatch = (md, offset) => {
@@ -1990,8 +2032,13 @@
       const blocks = runs(fixture) ? []
         : FG.runMates(fixtures(), fixture).filter(o => o.kind !== 'island' && !runs(o))
           .map(o => [Number(o.offset) - FG.alongWidth(o) / 2, Number(o.offset) + FG.alongWidth(o) / 2]);
+      // NOR OVER ITS ISLAND'S OWN SINK (jb, 2 Dec 2026).
+      const islandSink = md.island && !runs(fixture) ? FG.islandSinkSpan(md.island) : null;
+      if (islandSink) blocks.push(islandSink);
       const sided = sideSnap(fixture, md.was.offset + dAlong, half, md);
-      const corner = md.joint != null ? null : builtInCornerCatch(md, sided, half)
+      // A CORNER'S END GOES TO ITS SIDE WALL, a piece's end to a CORNER's leg
+      // on the crossing wall, like a magnet (cornerSeatCatch); then corners.
+      const corner = md.joint != null ? null : cornerSeatCatch(fixture, sided) || builtInCornerCatch(md, sided, half)
         || (FG.isBuiltIn(fixture) ? null : wallPieceCornerCatch(md, sided));
       const caught = corner ? corner.offset : sided;
       const at = FG.slideClamp(caught, half, bounds, blocks);
@@ -2571,6 +2618,12 @@
       sayOnStrip(`${kind.label} is not on this page yet — it takes a gesture of its own.`);
       return null;
     }
+    // A DW PRESSED ON AN ISLAND GOES INTO IT (jb, 2 Dec 2026), not loose
+    // on top of it: islandDishPress.
+    if (kind.id === 'dish') {
+      const island = islandUnder(at);
+      if (island) return islandDishPress(kind, island, at);
+    }
     // A BUILT-IN's run reaches as far as the piece does (jb, 29 Nov 2026):
     // a shelf is pressed where it will be, a foot or so off the wall.
     const reachAll = !kind.run || window.DraftFixtureGeometry?.isBuiltIn?.(kind.id);
@@ -2650,8 +2703,132 @@
     return placed;
   };
 
+  // ── A DW PRESSED ONTO AN ISLAND (jb, 2 Dec 2026) ──────────────────────
+  //
+  // "having a hard time placing a dishwasher. can we make it so a user can
+  // place it into a 2' wide area on the island (2ft default)". Pressed
+  // anywhere on an island's counter, the DW used to drop loose on top of
+  // it, back to the top of the sheet, over the sink. Now it goes INTO the
+  // island: on the island's own line, the same distance off it, so the
+  // island holds it (fixture-geometry islandHolding) -- its door on the
+  // island's door side, under the island's counter, riding every move of
+  // the island. Where it lands, and the sink sliding over to make room
+  // ("good idea to slide the sink"), is fixture-geometry islandBayFor;
+  // no room even then is a note, never a wider island ("don't increase the
+  // width, if it doesn't fit give them a note"). One UNDO takes it all.
+  const islandUnder = at => {
+    const FG = window.DraftFixtureGeometry;
+    const inside = (p, ring) => {
+      let hit = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+        const a = ring[i], b = ring[j];
+        if ((a.z > p.z) !== (b.z > p.z) && p.x < ((b.x - a.x) * (p.z - a.z)) / (b.z - a.z) + a.x) hit = !hit;
+      }
+      return hit;
+    };
+    return fixtures().find(f => {
+      if (f.kind !== 'island') return false;
+      const ring = FG.islandCounterRing(f, FG.fixtureGeometry(drawing.walls || [], f));
+      return !!ring && inside(at, ring);
+    }) || null;
+  };
+  const islandDishPress = (kind, island, at) => {
+    const FG = window.DraftFixtureGeometry;
+    const geo = FG.fixtureGeometry(drawing.walls || [], island);
+    if (!geo) return null;
+    const width = Number(kind.widthFt) || 2;
+    // THE PRESS ALONG THE ISLAND'S LINE, in the record's offset terms.
+    const f = geo.frame;
+    const pressAlong = (at.x - f.at(0, 0).x) * f.ux + (at.z - f.at(0, 0).z) * f.uz;
+    const target = Number(island.offset) + (pressAlong - geo.along);
+    const bay = FG.islandBayFor(fixtures(), island, target, width);
+    if (!bay) {
+      sayOnStrip(`No room for a ${sizeText(width)} DW in this island${FG.islandSinkOf(island) ? ', even with the sink slid over' : ''}`
+        + ' -- make the island longer in OBJ / PROP, or take a piece out of it.');
+      return null;
+    }
+    const record = {
+      id: newDrawingItemId('fixture'),
+      wallId: island.wallId,
+      ...(island.wallId == null && island.host ? { host: hostCopy(island.host) } : {}),
+      levelId: island.levelId,
+      view: island.view || 'plan',
+      kind: kind.id,
+      layer: FIXTURE_LAYER,
+      offset: bay.offset,
+      width,
+      depth: kind.depthFt,
+      side: island.side === -1 ? -1 : 1,
+      ...(Number(island.standoff) ? { standoff: Number(island.standoff) } : {}),
+    };
+    if (!Array.isArray(drawing.fixtures)) drawing.fixtures = [];
+    const mark = undoStack.length;
+    if (bay.sinkShift != null) {
+      const before = { ...island };
+      island.sinkShift = bay.sinkShift;
+      undoStack.push({ kind: 'props', edits: [{ item: island, before }] });
+    }
+    drawing.fixtures.push(record);
+    undoStack.push({ kind: 'add-item', list: drawing.fixtures, item: record });
+    if (undoStack.length - mark > 1) undoStack.push({ kind: 'batch', steps: undoStack.splice(mark) });
+    sayOnStrip(`DW placed in the island${bay.sinkShift != null ? ', the sink slid over beside it' : ''}`
+      + ' -- drag it to slide it along inside the island. UNDO takes it out.');
+    markDirty();
+    paint();
+    return record;
+  };
+
+  // ── A COUNTER PIECE PRESSED BESIDE A LOOSE ONE (jb, 2 Dec 2026) ───────
+  //
+  // "if they place it where there is no island it will get a countertop
+  // that blends to the adjacent cabinets". On a wall a piece pressed beside
+  // another already lands flush and the counter runs over both
+  // (snapCounterOffset). Away from every wall a press beside a loose
+  // cabinet run -- in line with it, within FREE_RUN_REACH_FT of an end --
+  // now joins that run the same way: on its line, flush against the end
+  // nearer the press, so the counter melds. Null: nothing loose to join.
+  const FREE_RUN_REACH_FT = 2.5;
+  const COUNTER_RUN_KINDS = ['cabinet', 'sinkbase', 'drawerbase', 'doorbase', 'cornerbase', 'dish', 'stove'];
+  const freeRunJoin = (kind, at) => {
+    const FG = window.DraftFixtureGeometry;
+    if (!COUNTER_RUN_KINDS.includes(kind.id)) return null;
+    const width = Number(kind.widthFt) || 1;
+    const half = width / 2;
+    let best = null;
+    fixtures().forEach(o => {
+      if (o.wallId != null || !o.host || !COUNTER_RUN_KINDS.includes(o.kind) || FG.islandHolding(fixtures(), o)) return;
+      const geo = FG.fixtureGeometry(drawing.walls || [], o);
+      if (!geo || !geo.frame || geo.piece) return;
+      const f = geo.frame, o0 = f.at(0, 0);
+      const along = (at.x - o0.x) * f.ux + (at.z - o0.z) * f.uz;
+      const across = (at.x - o0.x) * f.nx + (at.z - o0.z) * f.nz;
+      const c0 = Math.min(geo.backOff, geo.frontOff) - 0.25, c1 = Math.max(geo.backOff, geo.frontOff) + 0.25;
+      if (across < c0 || across > c1) return;
+      const past = along > geo.alongEnd ? along - geo.alongEnd : along < geo.alongStart ? geo.alongStart - along : -1;
+      if (past < 0 || past > FREE_RUN_REACH_FT) return;
+      const offset = Number(o.offset) + (along > geo.alongEnd ? 1 : -1) * (FG.alongWidth(o) / 2 + half);
+      const mates = FG.runMates(fixtures(), o).concat([o]);
+      if (mates.some(m => Math.min(offset + half, Number(m.offset) + FG.alongWidth(m) / 2)
+        - Math.max(offset - half, Number(m.offset) - FG.alongWidth(m) / 2) > 1e-6)) return;
+      if (!best || past < best.past) best = { past, o, offset };
+    });
+    if (!best) return null;
+    const o = best.o;
+    const record = { id: newDrawingItemId('fixture'), wallId: null, host: hostCopy(o.host), levelId: o.levelId, view: 'plan',
+      kind: kind.id, layer: FIXTURE_LAYER, offset: best.offset, width, depth: kind.depthFt, side: o.side === -1 ? -1 : 1,
+      ...(Number(o.standoff) ? { standoff: Number(o.standoff) } : {}) };
+    if (!Array.isArray(drawing.fixtures)) drawing.fixtures = [];
+    drawing.fixtures.push(record);
+    undoStack.push({ kind: 'add-item', list: drawing.fixtures, item: record });
+    sayOnStrip(`${kind.label} placed flush beside the ${fixtureLabel(o)} -- one counter over both.`);
+    markDirty();
+    paint();
+    return record;
+  };
   const freeFixturePress = (kind, at) => {
     const FG = window.DraftFixtureGeometry;
+    const joined = freeRunJoin(kind, at);
+    if (joined) return joined;
     const active = onActiveLevel();
     const width = Number(kind.widthFt) || 1;
     const id = newDrawingItemId('fixture');
@@ -2660,7 +2837,7 @@
     const host = { id: `free:${id}`, start: { x: at.x - width, y: 0, z: at.z }, end: { x: at.x + width, y: 0, z: at.z },
       wallType: 'stud_2x4', refLine: 'center', levelId: active.levelId, view: 'plan' };
     const record = { id, wallId: null, host, levelId: active.levelId, view: 'plan',
-      kind: kind.id, layer: FIXTURE_LAYER, offset: width, width, depth: kind.depthFt, side: 1, ...newIslandKeys(kind.id) };
+      kind: kind.id, layer: FIXTURE_LAYER, offset: width, width, depth: kind.depthFt, side: 1, ...newIslandKeys(kind.id), ...newBuiltInKeys(kind.id) };
     // CENTRED ON THE PRESS: its line moved by however far the piece's middle
     // stands off it.
     const geo = FG.fixtureGeometry(drawing.walls || [], record);
@@ -2795,8 +2972,10 @@
       thicknessFt: openingThicknessFt(),
     });
     if (!clamped) {
-      brushWarn(`TOO BIG — that wall is too short to carry a ${window.DraftFormatters
-        .formatArchitecturalInches(width * 12)} opening.`, { wall });
+      // AND HOW BIG IT CAN GO (jb, 2 Dec 2026, a door refused on a short
+      // stretch by the stair): the same sentence a resize already ends with.
+      brushWarn(`TOO BIG — that wall is too short to carry a ${sizeText(width)} opening.`
+        + widestSaid(wall, sizeText), { wall });
       return null;
     }
     if (fireplacesOverOpening(wall.id, clamped.offset, width).length) {

@@ -148,6 +148,25 @@ if (!window.DraftFixtureGeometry) {
   // A SINK IN THE ISLAND: 'double' (a double drop-in, centred on the
   // cabinet) or none. Only the double for now (jb, 1 Dec 2026).
   const islandSinkOf = fixture => (fixture && fixture.kind === 'island' && fixture.sink === 'double' ? 'double' : null);
+  // THE SINK SLIDES OVER FOR A DW (jb, 2 Dec 2026: "good idea to slide the
+  // sink"): `sinkShift`, feet along the island's wall from its middle; none
+  // is centred, as every island sink was before. Its rim as the plan and
+  // 3D draw it: 33" or the cabinet less 3" each end, whichever is less.
+  const ISLAND_SINK_RIM_FT = 33 / 12, ISLAND_SINK_END_FT = 3 / 12;
+  const islandSinkShift = fixture => {
+    const n = Number(fixture && fixture.sinkShift);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const islandSinkRimFt = fixture => Math.max(0.5,
+    Math.min(ISLAND_SINK_RIM_FT, (Number(fixture && fixture.width) || 0) - 2 * ISLAND_SINK_END_FT));
+  // ITS RIM along the island's wall, [lo, hi] in the record's own `offset`
+  // terms (or about `centre`, a geometry's `along`); null with no sink.
+  const islandSinkSpan = (fixture, centre) => {
+    if (!islandSinkOf(fixture)) return null;
+    const mid = (centre != null ? centre : Number(fixture.offset) || 0) + islandSinkShift(fixture);
+    const half = islandSinkRimFt(fixture) / 2;
+    return [mid - half, mid + half];
+  };
 
   // HALF AN INCH OFF THE WALLS IT STANDS AGAINST (Movie, 23 Oct: "for the
   // BATHRUB / SHOWER / and SINK / KITCHEN CABINETS.. can you add 1/2" to the
@@ -458,6 +477,50 @@ if (!window.DraftFixtureGeometry) {
     : runMates(fixtures, piece).find(other => other.kind === 'island' && within(other, piece)) || null);
   const islandPieces = (fixtures, island) => (island.kind !== 'island' ? []
     : runMates(fixtures, island).filter(other => other.kind !== 'island' && within(island, other)));
+  // ── A DW PRESSED ONTO AN ISLAND (jb, 2 Dec 2026) ─────────────────────
+  //
+  // "can we make it so a user can place it into a 2' wide area on the
+  // island (2ft default)" -- "good idea to slide the sink" -- "don't
+  // increase the width, if it doesn't fit give them a note". Where along
+  // the island a piece `width` wide goes for a press at `target` (offset
+  // terms): the nearest place inside the cabinet clear of the island's
+  // sink and the pieces it already holds, caught flush to an island end,
+  // the sink or a piece within ISLAND_BAY_CATCH_FT. No room beside a
+  // centred sink: the piece goes to the island end nearer the press and
+  // the sink slides over tight against it. { offset, sinkShift } -- the
+  // shift only when the sink moved -- or null when even that will not fit.
+  const ISLAND_BAY_CATCH_FT = 0.5;
+  const islandBayFor = (fixtures, island, target, width) => {
+    if (!island || island.kind !== 'island') return null;
+    const mid = Number(island.offset) || 0;
+    const half = width / 2;
+    const bounds = [mid - island.width / 2, mid + island.width / 2];
+    const held = islandPieces(fixtures || [], island).map(spanOf);
+    const sink = islandSinkSpan(island);
+    const fits = (at, blocks) => at - half >= bounds[0] - 1e-6 && at + half <= bounds[1] + 1e-6
+      && blocks.every(([lo, hi]) => Math.min(at + half, hi) - Math.max(at - half, lo) <= 1e-6);
+    const blocks = held.concat(sink ? [sink] : []);
+    const at = slideClamp(target, half, bounds, blocks);
+    if (at != null) {
+      const edges = [bounds[0] + half, bounds[1] - half];
+      blocks.forEach(([lo, hi]) => edges.push(lo - half, hi + half));
+      let best = at, gap = ISLAND_BAY_CATCH_FT + 1e-9;
+      edges.forEach(e => { if (Math.abs(e - at) < gap && fits(e, blocks)) { best = e; gap = Math.abs(e - at); } });
+      return { offset: best };
+    }
+    if (!sink) return null;
+    const rim = sink[1] - sink[0];
+    const ends = target <= mid ? [-1, 1] : [1, -1];
+    for (const end of ends) {
+      const offset = end < 0 ? bounds[0] + half : bounds[1] - half;
+      const sinkMid = offset - end * (half + rim / 2);
+      const sinkSpan = [sinkMid - rim / 2, sinkMid + rim / 2];
+      if (sinkSpan[0] < bounds[0] - 1e-6 || sinkSpan[1] > bounds[1] + 1e-6) continue;
+      if (!fits(offset, held) || held.some(([lo, hi]) => Math.min(sinkSpan[1], hi) - Math.max(sinkSpan[0], lo) > 1e-6)) continue;
+      return { offset, sinkShift: sinkMid - mid };
+    }
+    return null;
+  };
   // WHERE A SLIDE MAY PUT A CENTRE: the nearest point to `target` inside
   // `bounds` that keeps the piece -- half its width each way -- off every
   // block. Null when nothing fits.
@@ -576,6 +639,97 @@ if (!window.DraftFixtureGeometry) {
     return best;
   };
 
+  // ── THE CORNER SEATS AGAINST BOTH WALLS (jb, 2 Dec 2026) ──────────────
+  //
+  // "the back of the CORNER cab isn't seeming to find the ext sidewall, for
+  // snapping/magnetic it will need to BLEND the counter with the counter
+  // beside it on each side (or maybe no side or just one of the sides)". A
+  // CORNER slid along its wall found the side wall only at the half-inch
+  // settle (3") on let go, and a cabinet slid along the side wall never
+  // found the corner's leg at all, so the counter showed a joint and a gap.
+  // Both now catch, like a magnet, within CORNER_CATCH_FT.
+  const CORNER_CATCH_FT = 0.5;
+  // THE FACES OF THE WALLS THAT RUN INTO THE ROOM off `wall`'s face `side`,
+  // along it: a wall crossing it on the far side (a closet behind) is not a
+  // wall a cabinet in this room can stand against.
+  const roomSideFaces = (walls, wall, frame, side) => {
+    const faceOff = side === -1 ? frame.startOff : frame.endOff;
+    const out = [];
+    (walls || []).forEach(other => {
+      if (!other || other === wall || !other.start || !other.end) return;
+      if (String(other.levelId) !== String(wall.levelId) || (other.view || 'plan') !== (wall.view || 'plan')) return;
+      const hit = wallCross(wall, frame, other);
+      if (!hit || hit.s < -0.05 || hit.s > 1.05) return;
+      const across = p => (p.x - wall.start.x) * frame.nx + (p.z - wall.start.z) * frame.nz;
+      const reachIn = Math.max(side * (across(other.start) - faceOff), side * (across(other.end) - faceOff));
+      if (reachIn < 0.25) return;
+      out.push(facesAlong(frame, other, hit.along).slice().sort((a, b) => a - b));
+    });
+    return out;
+  };
+  // A CORNER AT `offset` ON ITS WALL: the offset that stands its corner end
+  // the half inch off the side wall's face, when that end is within `reach`
+  // of it (or a little into it); null when no side wall is near.
+  const cornerEndCatch = (walls, fixture, offset, reach = CORNER_CATCH_FT) => {
+    if (!fixture || fixture.kind !== 'cornerbase') return null;
+    const wall = hostOf(walls, fixture);
+    const frame = wall && wallFrame(wall);
+    if (!frame) return null;
+    const c = fixture.corner === -1 ? -1 : 1;
+    const side = fixture.side === -1 ? -1 : 1;
+    const half = (Number(fixture.width) || 0) / 2;
+    const end = offset + c * half;
+    const gap = wallGapOf(fixture);
+    let best = null;
+    roomSideFaces(walls, wall, frame, side).forEach(([f0, f1]) => {
+      // THE FACE LOOKING AT THE PIECE: the near one, the way its corner points.
+      const face = c > 0 ? f0 : f1;
+      if (c * (face - offset) <= 0) return;
+      const at = face - c * (gap + half);
+      const d = Math.abs(at + c * half - end);
+      if (d <= reach && (!best || d < best.d)) best = { d, offset: at, face };
+    });
+    if (!best) return null;
+    const faceOff = side === -1 ? frame.startOff : frame.endOff;
+    const p = frame.at(best.face, faceOff);
+    return { offset: best.offset, pt: { x: p.x, y: 0, z: p.z } };
+  };
+  // A PIECE ON A WALL AT `offset`: the offset that puts its end against a
+  // CORNER's leg on a crossing wall (the leg's end, 28" out, is where the
+  // next drawers or doors start), so the counter turns the corner as one.
+  // Within `reach`; the piece goes on the side away from the corner.
+  const cornerLegCatch = (walls, fixtures, piece, offset, reach = CORNER_CATCH_FT) => {
+    if (!piece || piece.kind === 'cornerbase' || piece.kind === 'island' || Number(piece.standoff) > 0) return null;
+    const wall = hostOf(walls, piece);
+    const frame = wall && wallFrame(wall);
+    if (!frame) return null;
+    const side = piece.side === -1 ? -1 : 1;
+    const faceOff = side === -1 ? frame.startOff : frame.endOff;
+    const half = alongWidth(piece) / 2;
+    let best = null;
+    (fixtures || []).forEach(fx => {
+      if (!fx || fx === piece || fx.kind !== 'cornerbase' || hostKey(fx) === hostKey(piece)) return;
+      if (String(fx.levelId) !== String(piece.levelId)) return;
+      const geo = fixtureGeometry(walls, fx);
+      if (!geo || geo.cornerAlong == null) return;
+      const local = q => ({ along: (q.x - wall.start.x) * frame.ux + (q.z - wall.start.z) * frame.uz,
+        across: (q.x - wall.start.x) * frame.nx + (q.z - wall.start.z) * frame.nz });
+      // THE LEG'S END EDGE, its middle on this wall's face side, half the
+      // corner's depth off it.
+      const m = local(geo.frame.at((geo.cornerAlong + geo.legAlong) / 2, geo.legOff));
+      if (Math.abs(side * (m.across - faceOff) - (Number(fx.depth) || 0) / 2) > 0.3) return;
+      const centre = local(geo.center);
+      const away = m.along >= centre.along ? 1 : -1;
+      const at = m.along + away * half;
+      const d = Math.abs(at - offset);
+      if (d <= reach && (!best || d < best.d)) {
+        const p = geo.frame.at(geo.cornerAlong - (geo.cornerAlong > geo.legAlong ? 1 : -1) * (Number(fx.depth) || 0), geo.legOff);
+        best = { d, offset: at, pt: { x: p.x, y: 0, z: p.z } };
+      }
+    });
+    return best ? { offset: best.offset, pt: best.pt } : null;
+  };
+
   // ── THE HALF INCH'S CORNERS, AS NODES (Movie, 24 Oct) ─────────────────
   //
   // "the corner where the 2 X 1/2" faint lines meet so the user can place it
@@ -675,6 +829,7 @@ if (!window.DraftFixtureGeometry) {
   BUILT_IN_KINDS.forEach(kind => { NO_WALL_GAP.add(kind); NO_SIDE_ATTACH.add(kind); });
   const isBuiltIn = fixture => !!fixture && BUILT_IN_KINDS.includes(typeof fixture === 'string' ? fixture : fixture.kind);
   const WOOD_FT = 0.75 / 12;
+  const BUILT_IN_MAX_MIDS = 3;
   const BUILT_IN_DEFAULTS = Object.freeze({
     pantryShelves: Object.freeze([3, 4.5, 6]),
     closetShelves: Object.freeze([6]),
@@ -712,7 +867,36 @@ if (!window.DraftFixtureGeometry) {
     const ends = SHELF_KINDS.includes(kind)
       ? { left: fixture.panelL === true, right: fixture.panelR === true } : { left: false, right: false };
     const endH = shelves.length ? Math.max(...shelves.map(sh => sh.h)) : 0;
-    return { kind, depth, thick, shelves, rod, panelH, ends, endH };
+    // ITS MIDDLE SUPPORTS (jb, 2 Dec 2026: "allow the user to add the
+    // 'vertical 3/4" end peices to seperate the 'shelves' ... allow user to
+    // add "MIDDLE SUPPORT" and divide the space evenly based on how many
+    // middle peices they ask for allow for 0-3"). A pantry's only; each a
+    // board like its side panels, floor to the top shelf, its depth deep.
+    const mids = kind === 'pantryshelf' ? Math.max(0, Math.min(BUILT_IN_MAX_MIDS, Math.round(Number(fixture.mids) || 0))) : 0;
+    return { kind, depth, thick, shelves, rod, panelH, ends, endH, mids };
+  };
+  // WHERE THE MIDDLE SUPPORTS STAND between a run's two ends `a0` < `a1`
+  // (with `in0` / `in1` taken by side panels there): the space between the
+  // ends' inner faces split into equal bays, `n` boards `t` thick between
+  // them. [[b0, b1], ...] in the same measure as a0 / a1.
+  const builtInMiddleSpans = (a0, a1, t, in0, in1, n) => {
+    const lo = a0 + in0, hi = a1 - in1;
+    const bay = (hi - lo - n * t) / (n + 1);
+    if (!(n > 0) || !(bay > 0)) return [];
+    return Array.from({ length: n }, (_, k) => {
+      const b0 = lo + (k + 1) * bay + k * t;
+      return [b0, b0 + t];
+    });
+  };
+  // The shelves' own pieces between the side panels and middle supports:
+  // [[s0, s1], ...] in the same measure.
+  const builtInBays = (a0, a1, t, in0, in1, n) => {
+    const cuts = builtInMiddleSpans(a0, a1, t, in0, in1, n);
+    const out = [];
+    let from = a0 + in0;
+    cuts.forEach(([b0, b1]) => { out.push([from, b0]); from = b1; });
+    out.push([from, a1 - in1]);
+    return out;
   };
   // WHICH END ALONG THE WALL each side panel stands at: the drafter in
   // front of it has the wall's low end on the left when the piece stands on
@@ -831,12 +1015,16 @@ if (!window.DraftFixtureGeometry) {
     if (front) {
       if (parts.ends.left) polys.push(rect(-widthIn / 2, -widthIn / 2 + t, 0, endH));
       if (parts.ends.right) polys.push(rect(widthIn / 2 - t, widthIn / 2, 0, endH));
-    } else if (parts.ends.left || parts.ends.right) {
+      // The middle supports between them, the shelves cut into bays.
+      builtInMiddleSpans(-widthIn / 2, widthIn / 2, t, inL, inR, parts.mids)
+        .forEach(([b0, b1]) => polys.push(rect(b0, b1, 0, endH)));
+    } else if (parts.ends.left || parts.ends.right || parts.mids) {
       polys.push(rect(0, parts.depth * 12, 0, endH));
     }
+    const bays = front ? builtInBays(-widthIn / 2, widthIn / 2, t, inL, inR, parts.mids) : [null];
     parts.shelves.forEach(sh => {
       const top = sh.h * 12;
-      polys.push(front ? rect(-widthIn / 2 + inL, widthIn / 2 - inR, top - t, top) : rect(0, sh.d * 12, top - t, top));
+      bays.forEach(bay => polys.push(front ? rect(bay[0], bay[1], top - t, top) : rect(0, sh.d * 12, top - t, top)));
     });
     if (parts.kind === 'sidepanel') {
       polys.push(front ? rect(-widthIn / 2, widthIn / 2, 0, parts.panelH * 12)
@@ -869,6 +1057,9 @@ if (!window.DraftFixtureGeometry) {
     builtInFace,
     builtInRunEnds,
     builtInPanelEnds,
+    builtInMiddleSpans,
+    builtInBays,
+    BUILT_IN_MAX_MIDS,
     BUILT_IN_END_KINDS,
     BUILT_IN_OVER_FT,
     builtInEndGrips,
@@ -882,12 +1073,16 @@ if (!window.DraftFixtureGeometry) {
     alongWidth,
     WALL_GAP_FT,
     snapToWallGap,
+    CORNER_CATCH_FT,
+    cornerEndCatch,
+    cornerLegCatch,
     wallGapOf,
     backGapOf,
     settleWallGaps,
     runMates,
     islandHolding,
     islandPieces,
+    islandBayFor,
     slideClamp,
     wallFrame,
     wallCross,
@@ -908,6 +1103,9 @@ if (!window.DraftFixtureGeometry) {
     islandLeftIsLow,
     islandReach,
     islandSinkOf,
+    islandSinkShift,
+    islandSinkRimFt,
+    islandSinkSpan,
     islandCounterRing,
     islandFace,
   });

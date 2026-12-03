@@ -11,6 +11,9 @@ if (!window.DraftDrawingFormat) {
   const safeId = id => Number.isSafeInteger(id) && id < Number.MAX_SAFE_INTEGER;
   // Bump when the stored shape changes; loads of any other version are refused.
   const VERSION = 1;
+  // How far a LAYOUT viewport window may be trimmed in or grown out off its
+  // natural frame, each side, paper inches (see the viewport reader).
+  const CROP_LIMIT_IN = 2000;
 
   // A REAL number, nothing coerced. `Number(value)` turned null, '', [], false
   // and whitespace all into 0, so a coordinate that was missing or damaged did
@@ -330,7 +333,7 @@ if (!window.DraftDrawingFormat) {
       // names a line's, beam's, lot's, floor's, roof's or shape's corner, or
       // a column's point -- `end` is 'start' or 'end' for a run, 'point' for
       // a column, and the corner's index for a loop.
-      const REF_KINDS = ['line', 'outline', 'floor', 'roof', 'shape', 'beam', 'column'];
+      const REF_KINDS = ['line', 'outline', 'floor', 'roof', 'shape', 'beam', 'column', 'hole'];
       const ref = r => {
         if (!r || !Number.isFinite(Number(r.x)) || !Number.isFinite(Number(r.z))) return null;
         if (String(r.openingId ?? '').trim()) return { openingId: String(r.openingId).trim(), x: Number(r.x), z: Number(r.z) };
@@ -577,7 +580,16 @@ if (!window.DraftDrawingFormat) {
       const width = positive(opening?.width, null);
       const offset = num(opening?.offset);
       if (!wallId || openingLevelId == null || !type || width == null || offset === null || offset < 0) return null;
-      const storedSill = Math.max(0, number(opening?.sillHeight, 0));
+      // A WINDOW THAT NEVER HAD A SILL KEEPS THE 3'-0" IT WAS ALWAYS DRAWN AT.
+      // The elevations used to read any 0" sill as "unset"; they now take a
+      // window's 0" at its word (cut-view.js windowSillFt), so only a record
+      // with no number at all is given the old default here.
+      const rawSill = opening?.sillHeight;
+      const noSill = type === 'window' && (rawSill == null || rawSill === ''
+        || !Number.isFinite(Number(rawSill)));
+      const storedSill = noSill
+        ? (positive(opening?.headHeight, 0) > 3 ? 3 : 0)
+        : Math.max(0, number(rawSill, 0));
       const storedHead = positive(opening?.headHeight, null);
       if (storedHead == null || storedHead <= storedSill) return null;
       // THE SIZE IS WHAT SURVIVES, not the sill: a window moved to the new
@@ -699,6 +711,7 @@ if (!window.DraftDrawingFormat) {
     if (kind === 'closetshelf' && fixture?.rodOn === false) out.rodOn = false;
     if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelL === true) out.panelL = true;
     if (WOOD_SHELF_KINDS.includes(kind) && fixture?.panelR === true) out.panelR = true;
+    if (kind === 'pantryshelf' && [1, 2, 3].includes(Number(fixture?.mids))) out.mids = Number(fixture.mids);
     if (kind === 'sidepanel' && pos(fixture?.height) != null) out.height = pos(fixture.height);
     return out;
   };
@@ -1158,6 +1171,21 @@ if (!window.DraftDrawingFormat) {
     const list = Array.isArray(wall?.own) ? [...new Set(wall.own.filter(k => WALL_OWN_KEYS.includes(k)))] : [];
     return list.length ? list : null;
   };
+  // A PONY WALL'S OWN RECORD (pony-walls.js owns what it may hold; a page
+  // without it keeps the same few keys, bounded, so nothing is lost).
+  const ponyOf = wall => {
+    const raw = wall?.pony;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const P = typeof window !== 'undefined' ? window.DraftPonyWalls : null;
+    if (P && typeof P.clean === 'function') return P.clean(raw);
+    const out = {};
+    if (['manual', 'guard', 'pony'].includes(raw.top)) out.top = raw.top;
+    ['stairIn', 'guardIn', 'ponyIn', 'startIn', 'endIn'].forEach(key => {
+      const n = Number(raw[key]);
+      if (raw[key] !== null && raw[key] !== '' && Number.isFinite(n) && Math.abs(n) <= 240) out[key] = n;
+    });
+    return out;
+  };
   const walls = (rawWalls, levelIds, env = {}) => {
     const types = env.wallTypes || [];
     const legacy = env.legacyWallTypes || {};
@@ -1241,6 +1269,9 @@ if (!window.DraftDrawingFormat) {
         // #275: grown interior walls stay auto until the drafter touches them
         // -- regeneration replaces only still-tagged walls.
         ...(wall?.auto === true ? { auto: true } : {}),
+        // A PONY WALL (jb, 2 Dec 2026; pony-walls.js): its top set by the
+        // stair beside it. Kept when it is an object, its numbers bounded.
+        ...(ponyOf(wall) ? { pony: ponyOf(wall) } : {}),
         // THE ROOF A CAVITY WALL CLOSES IN UNDER (boneyard-edit.js roofHood):
         // the walls an upper roof stands on where it runs out over the main
         // roof, regenerated whenever that roof is pushed -- so they carry the
@@ -1843,6 +1874,14 @@ if (!window.DraftDrawingFormat) {
     const DS = typeof window !== 'undefined' ? window.DraftDeckStairs : null;
     if (!DS) return (Array.isArray(raw) ? raw : []).filter(r => r && typeof r === 'object');
     return DS.cleanList(raw, { levelIds });
+  };
+  // A WINDOW WELL (jb, 2 Dec 2026): the wood box dug in outside a basement
+  // window. window-wells.js owns what one is (DraftWindowWells.clean); a page
+  // without it keeps the list as it came.
+  const windowWells = (raw, levelIds) => {
+    const WW = typeof window !== 'undefined' ? window.DraftWindowWells : null;
+    if (!WW) return (Array.isArray(raw) ? raw : []).filter(r => r && typeof r === 'object');
+    return WW.cleanList(raw, { levelIds });
   };
 
   const stairs = (rawStairs, levelIds) => {
@@ -3250,12 +3289,20 @@ if (!window.DraftDrawingFormat) {
       // the view would have uncropped: positive trims in, negative grows out.
       // The drawing never moves or rescales with it. Absent when untouched,
       // so every viewport saved before it reads the same.
+      //
+      // NO 40" CAP (jb, 2 Dec 2026: "i moved this window smaller ... several
+      // times, and when i go back later it is enlarged at the top again").
+      // The cap here was 40", but a SITE plan's natural frame takes in every
+      // lot and street string: TIMBERHOUSE's is 73" tall at 1" = 10', so
+      // trimming it to an 11x17 sheet needs 45" off the top. Each reload cut
+      // that back to 40" and the window grew 5" out over the top of the paper.
+      // The bound is only a guard against nonsense now.
       const crop = (() => {
         const c = viewport?.crop;
         if (!c || typeof c !== 'object') return null;
         const sides = ['l', 't', 'r', 'b'].map(side => {
           const value = num(c[side]);
-          return value === null ? 0 : Math.max(-40, Math.min(40, value));
+          return value === null ? 0 : Math.max(-CROP_LIMIT_IN, Math.min(CROP_LIMIT_IN, value));
         });
         return sides.some(value => value !== 0)
           ? { l: sides[0], t: sides[1], r: sides[2], b: sides[3] } : null;
@@ -3550,6 +3597,7 @@ if (!window.DraftDrawingFormat) {
     railings,
     stairs,
     deckStairs,
+    windowWells,
     notes,
     roomTags,
     FLOORING_TYPES,
