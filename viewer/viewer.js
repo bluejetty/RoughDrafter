@@ -34,6 +34,14 @@
     hidden: new Set(),   // group ids switched off
     cut: { axis: 'off', at: 0.5, flip: false },
     shown: [],           // the faces the painter has now (levels and cut applied)
+    // WHAT IS ON SCREEN (hologram-panel.js, mirror-view.js, jb 3 Dec 2026):
+    // `whole` is the house as built; `solo` one suite built on its own (SHOW
+    // ONLY) in its place; either is mirrored by FLIP / REVERSE into `faces`.
+    // `holoOff` holds the holograms (face.hologram ids) switched off.
+    whole: null,
+    solo: null,
+    mirror: { x: 1, z: 1 },
+    holoOff: new Set(),
     // THE LENS (lens.js, jb 29 Nov 2026): how wide the camera sees, in
     // degrees top to bottom, one for turning the house round and one for
     // WALK. These are the lenses the viewer always had, so nothing changes
@@ -118,8 +126,11 @@
       }
       state.lastDrawn = state.painter.render(state.camera, LOOK, size);
       state.frames += 1;
+      // The spot is remembered for next time (spot-memory.js).
+      if (!EMBED && window.DraftViewerSpots) window.DraftViewerSpots.seen(state.camera);
       if (EMBED) toParent({ type: 'draft-viewer-camera', camera: state.camera });
       document.body.dataset.frames = String(state.frames);
+      window.dispatchEvent(new Event('draft-viewer-drawn'));
     });
   }
 
@@ -197,11 +208,16 @@
 
   function applyView() {
     const plane = cutPlane();
-    let list = state.faces.filter(f => !f.group || !state.hidden.has(f.group));
+    const off = state.holoOff;
+    let list = state.faces.filter(f => (!f.group || !state.hidden.has(f.group)) && !(f.hologram && off.has(f.hologram)));
     if (plane) list = list.map(f => clipFace(f, plane)).filter(Boolean);
     // The dirt under the grass is a solid: its cut face is brown and
-    // hatched, not the poché of a wall (house-mesh.js dirtCaps).
-    if (plane && state.dirt && !state.hidden.has('ground')) list.push(...window.DraftHouseMesh.dirtCaps(state.dirt, plane));
+    // hatched, not the poché of a wall (house-mesh.js dirtCaps). It is cut
+    // unmirrored and mirrored after (mirror-view.js).
+    if (plane && state.dirt && !state.hidden.has('ground')) {
+      const M = window.DraftMirrorView, c = mirrorCentre(), { x: sx, z: sz } = state.mirror;
+      list.push(...M.mirrorFaces(window.DraftHouseMesh.dirtCaps(state.dirt, M.unmirrorPlane(plane, c, sx, sz)), c, sx, sz));
+    }
     state.shown = list;
     LOOK.section = !!plane;
     if (state.painter) state.painter.setFaces(list);
@@ -212,6 +228,36 @@
     window.dispatchEvent(new Event('draft-viewer-shown'));
     if (!$('print').hidden) showPrintPanel();
     redraw();
+  }
+
+  // The middle of the box the house stands in: FLIP and REVERSE mirror
+  // about it, so the box itself does not move.
+  function mirrorCentre() {
+    const b = state.bounds;
+    return b ? { x: (b.lo.x + b.hi.x) / 2, z: (b.lo.z + b.hi.z) / 2 } : { x: 0, z: 0 };
+  }
+
+  // The faces to show: the whole house or the one suite, as mirrored. The
+  // painters, the cut and WALK all read `state.faces` and `state.bounds`.
+  function useFaces() {
+    const base = state.solo || state.whole;
+    if (!base) return;
+    state.bounds = base.bounds;
+    state.dirt = base.dirt || null;
+    state.faces = window.DraftMirrorView.mirrorFaces(base.faces, mirrorCentre(), state.mirror.x, state.mirror.z);
+    applyView();
+  }
+
+  function showMirrorChips() {
+    $('mirror-flip').classList.toggle('lit', state.mirror.x < 0);
+    $('mirror-reverse').classList.toggle('lit', state.mirror.z < 0);
+    document.body.dataset.mirror = `${state.mirror.x < 0 ? 'flip' : ''}${state.mirror.z < 0 ? 'reverse' : ''}`;
+  }
+
+  function mirror(axis) {
+    state.mirror[axis] = -state.mirror[axis];
+    showMirrorChips();
+    useFaces();
   }
 
   function showCutChips() {
@@ -228,24 +274,41 @@
       const bundle = await Z.readBundle(file);
       return { saved: JSON.parse(await bundle.drawingFile.text()), name: bundle.drawingFile.name, zip: true };
     }
-    return { saved: JSON.parse(await file.text()), name: file.name, zip: false };
+    const saved = JSON.parse(await file.text());
+    // A locked copy (locked-copy.js): the house as built, no drawing to read.
+    const L = window.DraftLockedCopy;
+    if (L && L.isLocked(saved)) return { locked: saved, name: file.name, zip: false };
+    return { saved, name: file.name, zip: false };
   }
 
-  function loadDrawing(saved, name) {
+  // pre: a locked copy's view (locked-copy.js openView): the house already
+  // built, with `saved` only its plan turn and project name.
+  function loadDrawing(saved, name, pre) {
     const t0 = performance.now();
-    const built = window.DraftHouseMesh.build(saved);
+    const built = pre ? pre.built : window.DraftHouseMesh.build(saved);
     state.saved = saved;
+    state.printBuilt = pre ? pre.print || null : null;
+    state.lockedFile = pre ? pre.file || null : null;
+    state.whole = { faces: built.faces, bounds: built.bounds, dirt: built.dirt || null };
+    state.solo = null;
+    state.mirror = { x: 1, z: 1 };
+    state.holoOff = new Set();
     state.faces = built.faces;
     state.counts = built.counts;
     state.stack = built.stack;
     state.name = name || 'drawing';
-    state.camera = withLens(window.DraftViewerCamera.fit(built.bounds));
     state.bounds = built.bounds;
     state.dirt = built.dirt || null;
     state.groups = built.groups || [];
+    // Back where this house was last turned round to (spot-memory.js), or
+    // the whole house in the window.
+    const kept = !EMBED && window.DraftViewerSpots ? window.DraftViewerSpots.drone(state) : null;
+    state.camera = kept ? withLens(kept) : home(false);
     state.hidden = new Set();
     showLevelChips();
+    showMirrorChips();
     applyView();
+    window.dispatchEvent(new Event('draft-viewer-loaded'));
     $('drop-hint').hidden = state.faces.length > 0;
     document.title = `${state.name} - ${state.brand}`;
     const c = built.counts;
@@ -262,7 +325,12 @@
     if (!file) return null;
     setStatus(`Opening ${file.name}...`);
     try {
-      const { saved, name } = await readDrawing(file);
+      const { saved, name, locked } = await readDrawing(file);
+      if (locked) {
+        const view = await window.DraftLockedCopy.openView(locked);
+        return loadDrawing({ planTurn: view.planTurn, projectInfo: view.projectInfo || {} }, name,
+          { built: view.built, print: view.print, file: locked });
+      }
       return loadDrawing(saved, name);
     } catch (e) {
       setStatus(`Could not open ${file.name}: ${e && e.message ? e.message : e}`, true);
@@ -278,7 +346,7 @@
     // The EXPORT panel floats over the stage: presses on it are its own.
     // So is the view-button bar on a sheet (?embed=1), the NOTEPAD, its
     // tab, the bone at the foot, and the WALK thumb pad.
-    const onPanel = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk, #walk-pad'));
+    const onPanel = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk, #walk-reset, #walk-pad'));
     stage.addEventListener('contextmenu', e => { if (!onPanel(e)) e.preventDefault(); });
     stage.addEventListener('pointerdown', e => {
       if (!state.camera || onPanel(e)) return;
@@ -299,9 +367,21 @@
     stage.addEventListener('wheel', e => {
       if (!state.camera || onPanel(e)) return;
       e.preventDefault();
-      state.camera = C.zoom(state.camera, Math.exp(e.deltaY * 0.0015));
-      redraw();
+      // Wheels that count in lines or pages (Firefox) evened out to pixels.
+      const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+      zoomToward(e.clientX, e.clientY, Math.exp(dy * 0.0015));
     }, { passive: false });
+    // The spot under the cursor stays put as the drone flies in or out
+    // (jb, 3 Dec 2026), like the 2D editor. Off the house, the spot is at
+    // the turn pivot's depth.
+    function zoomToward(x, y, factor) {
+      const r = stage.getBoundingClientRect();
+      if (!r.height) { state.camera = C.zoom(state.camera, factor); redraw(); return; }
+      const ox = x - (r.left + r.width / 2), oy = y - (r.top + r.height / 2);
+      const depth = C.rayDepth(state.camera, state.shown, ox, oy, r.height);
+      state.camera = C.zoomAt(state.camera, factor, ox, oy, r.height, depth);
+      redraw();
+    }
     window.addEventListener('keydown', e => {
       if (!state.camera || e.target.closest('input,select,textarea')) return;
       const step = 15;   // degrees a press, like the 3D ISO arrows
@@ -325,10 +405,11 @@
     }, { passive: true });
     stage.addEventListener('touchmove', e => {
       if (e.touches.length !== 2 || !pinch || !state.camera) return;
-      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      state.camera = C.zoom(state.camera, pinch / Math.max(d, 1));
+      const [a, b] = e.touches;
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      // About the spot between the two fingers, as the wheel is about the cursor.
+      zoomToward((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2, pinch / Math.max(d, 1));
       pinch = d;
-      redraw();
     }, { passive: true });
     stage.addEventListener('touchend', () => { pinch = null; });
   }
@@ -341,8 +422,27 @@
       lo = { x: Math.min(lo.x, p.x), y: Math.min(lo.y, p.y), z: Math.min(lo.z, p.z) };
       hi = { x: Math.max(hi.x, p.x), y: Math.max(hi.y, p.y), z: Math.max(hi.z, p.z) };
     }));
-    state.camera = withLens(window.DraftViewerCamera.fit({ lo, hi }));
+    // From the same front-and-a-bit-of-the-side angle the house opens at.
+    state.camera = startCamera({ lo, hi });
     redraw();
+  }
+
+  // Where a house starts: the whole of it (grass and all) in the window,
+  // as it first opens. RESET (spot-memory.js) comes back here. Like a real
+  // estate photo (jb, 3 Dec 2026): the front (E1, whichever way the house
+  // is turned) to the camera with a bit of the right-hand side showing,
+  // the drone a little above eye height looking slightly down.
+  const START = Object.freeze({ turn: 25, pitch: 12, fill: 0.8 });
+  function startCamera(bounds = state.bounds, aspect = stageAspect()) {
+    if (!bounds) return state.camera;
+    const base = { target: { x: 0, y: 0, z: 0 }, yaw: (frontYaw() + START.turn + 360) % 360, pitch: START.pitch, dist: 100, fov: 40 };
+    return withLens(window.DraftViewerCamera.frame(base, bounds, aspect, START.fill));
+  }
+  function home(draw = true) {
+    if (!state.bounds) return state.camera;
+    state.camera = startCamera();
+    if (draw) redraw();
+    return state.camera;
   }
 
   // The camera FIT and a newly opened house get, at the LENS chosen: pulled
@@ -516,7 +616,7 @@
   }
   // One panel at a time over the stage: EXPORT, PRINT MODEL, TAKE PHOTO,
   // PROJECTS and the bone's card all sit in the same corner.
-  const PANELS = ['export', 'print', 'photo', 'projects', 'spend', 'files'];
+  const PANELS = ['export', 'print', 'photo', 'projects', 'spend', 'files', 'holos', 'extfin'];
   function closeOthers(keep) {
     PANELS.filter(id => id !== keep).forEach(closePanel);
   }
@@ -532,7 +632,10 @@
   function printPlan() {
     const P = window.DraftPrintModel, pref = printPrefs();
     const scale = P.SCALES.find(sc => sc.id === pref.scale);
-    const placed = state.saved ? P.prepare(state.saved, { ratio: scale.ratio, split: pref.split, hidden: state.hidden }) : [];
+    const pre = state.printBuilt && state.printBuilt[scale.id];
+    const placed = pre ? P.place(P.pieces(pre, state.hidden, pref.split), scale.ratio)
+      : state.printBuilt ? []
+        : state.saved ? P.prepare(state.saved, { ratio: scale.ratio, split: pref.split, hidden: state.hidden }) : [];
     return { pref, scale, placed };
   }
 
@@ -610,6 +713,72 @@
     }
   }
 
+  // ── SAVE .DRAFT, LOCKED (locked-copy.js; jb, 3 Dec 2026: "if they save
+  // from that location they get the LOCKED version") ─────────────────────
+  // Shown only while the drafter's code is on the NOTES pad. Writes the house
+  // as a .draft under its own name: it opens on this page as the 3D house
+  // (and PRINT MODEL), and opens for editing only where that code is on the
+  // pad. Free. A locked copy open here saves as it is.
+  // Checking the pad takes a moment per line, so two checks can overlap
+  // (a file loading while the pad is typed on): only the latest one shows.
+  let lockAsked = 0;
+  async function showLockSave() {
+    const L = window.DraftLockedCopy, b = $('lock-save');
+    if (!L || !b) return null;
+    const mine = ++lockAsked;
+    let code = null;
+    try { code = await L.padCode(); } catch (e) { code = null; }
+    if (mine !== lockAsked) return code;
+    b.hidden = !code;
+    b.disabled = !(state.faces && state.faces.length);
+    return code;
+  }
+
+  let locking = false;
+  async function saveLocked() {
+    if (locking || !(state.faces && state.faces.length)) return null;
+    const L = window.DraftLockedCopy, M = window.DraftHouseMesh, P = window.DraftPrintModel;
+    locking = true;
+    try {
+      const code = await showLockSave();
+      if (!code) return null;
+      setStatus('Saving the .draft...');
+      let text;
+      if (state.lockedFile) text = JSON.stringify(state.lockedFile);
+      else {
+        const built = M.build(state.saved);
+        const print = {};
+        P.SCALES.forEach(sc => { print[sc.id] = M.build(state.saved, { print: { minFt: P.minFtAt(sc.ratio) } }); });
+        text = await L.lock({ saved: state.saved, built, print, code });
+      }
+      const base = String(state.name || 'house').replace(/\.(draft|json|zip)$/i, '').replace(/[\\/:*?"<>|]+/g, '-') || 'house';
+      const file = { name: `${base}.draft`, mime: 'application/json', blob: new Blob([text], { type: 'application/json' }) };
+      if (!await writeOut(file)) { setStatus('Not saved: the save was cancelled.'); return null; }
+      setStatus(`Saved ${file.name} (locked: opens here in 3D, opens for editing only with your pad code).`);
+      document.body.dataset.lockSaved = file.name;
+      return file;
+    } catch (e) {
+      setStatus(`Could not save the .draft: ${e && e.message ? e.message : e}`, true);
+      return null;
+    } finally {
+      locking = false;
+    }
+  }
+
+  function wireLockSave() {
+    const b = $('lock-save');
+    if (!b) return;
+    b.addEventListener('click', saveLocked);
+    window.addEventListener('draft-viewer-loaded', showLockSave);
+    let wait = null;
+    document.addEventListener('input', e => {
+      if (!(e.target && e.target.closest && e.target.closest('#pad'))) return;
+      clearTimeout(wait);
+      wait = setTimeout(showLockSave, 500);
+    });
+    showLockSave();
+  }
+
   function wirePrint() {
     $('print-open').addEventListener('click', () => {
       const panel = $('print');
@@ -635,7 +804,7 @@
   //   in   draft-viewer-drawing  { drawing, name, camera?, preset? }
   //   in   draft-viewer-preset   { preset }
   //   in   draft-viewer-edit     { on }       the view buttons and DONE show
-  //   in   draft-viewer-picture  { id, w, h, camera?, preset?, look? }
+  //   in   draft-viewer-picture  { id, w, h, camera?, preset?, look?, shift? }
   //   out  draft-viewer-ready, draft-viewer-loaded { camera },
   //        draft-viewer-camera { camera }, draft-viewer-done { camera },
   //        draft-viewer-picture { id, png, camera }
@@ -671,14 +840,19 @@
   const goodCamera = c => !!(c && c.target && [c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.dist, c.fov].every(Number.isFinite));
 
   // A picture of the house for a sheet: the plain painter, off screen, at
-  // the size asked, on white paper with the edges inked.
-  function picture(w, h, camera, preset, look) {
+  // the size asked, on white paper with the edges inked. `shift` {x, y}
+  // slides the house across the picture, in parts of its width and height
+  // (jb, 3 Dec 2026: the REAL ESTATE PLAN's slid 3D view), by panning the
+  // camera for this picture only -- the camera handed back is unslid.
+  function picture(w, h, camera, preset, look, shift) {
     const W = Math.max(16, Math.min(4096, Math.round(w))), H = Math.max(16, Math.min(4096, Math.round(h)));
     const cam = goodCamera(camera) ? camera : presetCamera(preset || 'front-left', W / H);
+    const sx = Number(shift && shift.x) || 0, sy = Number(shift && shift.y) || 0;
+    const shot = sx || sy ? window.DraftViewerCamera.pan(cam, sx * W, sy * H, H) : cam;
     const canvas = document.createElement('canvas');
     const painter = window.DraftPaintCanvas.create(canvas);
     painter.setFaces(state.shown);
-    painter.render(cam, { ...LOOK, background: '#ffffff', edges: true, ambient: 0.5, ...(look || {}) }, { W, H });
+    painter.render(shot, { ...LOOK, background: '#ffffff', edges: true, ambient: 0.5, ...(look || {}) }, { W, H });
     return { png: canvas.toDataURL('image/png'), camera: cam };
   }
 
@@ -708,7 +882,7 @@
           // as it is now, which the trailing redraw reports may not have yet.
           if (was && !m.on) toParent({ type: 'draft-viewer-done', camera: state.camera });
         } else if (m.type === 'draft-viewer-picture') {
-          const out = picture(m.w, m.h, m.camera, m.preset, m.look);
+          const out = picture(m.w, m.h, m.camera, m.preset, m.look, m.shift);
           toParent({ type: 'draft-viewer-picture', id: m.id, png: out.png, camera: out.camera });
         }
       } catch (err) {
@@ -741,6 +915,8 @@
     $('open').addEventListener('click', () => $('file').click());
     $('file').addEventListener('change', e => { openFile(e.target.files[0]); e.target.value = ''; });
     $('fit').addEventListener('click', fit);
+    $('mirror-flip').addEventListener('click', () => mirror('x'));
+    $('mirror-reverse').addEventListener('click', () => mirror('z'));
     $('edges').addEventListener('click', () => {
       LOOK.edges = !LOOK.edges;
       $('edges').classList.toggle('lit', LOOK.edges);
@@ -789,6 +965,7 @@
     setStatus('Open a .draft or a SAVE AS ZIP to see the house.');
     wireExport();
     wirePrint();
+    wireLockSave();
     if (EMBED) {
       document.body.dataset.embed = '1';
       // On a sheet the house stands on the paper: white, edges inked, as
@@ -797,7 +974,10 @@
       LOOK.edges = true;
       LOOK.ambient = 0.5;
       listenForHost();
-    } else listenForDrafter();
+    } else {
+      listenForDrafter();
+      listenForHandOff();
+    }
     document.body.dataset.ready = '1';
   }
 
@@ -816,6 +996,15 @@
   // and hands it the drawing as it stands, unsaved edits and all. This page
   // says it is ready; the drafter answers with the drawing. Same site only,
   // both ways. Nothing here is loaded by MODEL: it only opens a tab.
+  // A LOCKED COPY OPENED IN ROUGH-DRAFTER WITHOUT THE CODE comes here
+  // (?from=file), carried in this tab's session store (locked-copy.js).
+  function listenForHandOff() {
+    if (new URLSearchParams(location.search).get('from') !== 'file') return;
+    const L = window.DraftLockedCopy;
+    const got = L && L.takeHandOff();
+    if (got) openFile(new File([got.text], got.name, { type: 'application/json' }));
+  }
+
   function listenForDrafter() {
     const from = new URLSearchParams(location.search).get('from');
     if (from !== 'drafter') return;
@@ -837,7 +1026,7 @@
     }
   }
 
-  window.DraftViewer = { state, LOOK, openFile, loadDrawing, fit, redraw, applyView, exportFile, savePrint, presetCamera, frontYaw, picture, writeOut, closePanel, closeOthers, setStatus };
+  window.DraftViewer = { state, LOOK, openFile, loadDrawing, fit, home, startCamera, redraw, applyView, useFaces, mirror, exportFile, savePrint, saveLocked, showLockSave, presetCamera, frontYaw, picture, writeOut, closePanel, closeOthers, setStatus };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 })();

@@ -1318,6 +1318,13 @@
     const view = agreedOn(walls, wall => wall.view || 'plan');
     const types = contextWallTypes(view);
 
+    // ── KIND FIRST: FULL WALL / PONY WALL / GUARDRAIL / HANDRAIL / MANUAL ──
+    // (model/27). At the top so it is found, and for walls of a MAIN WALLS
+    // group too (jb, 2 Dec 2026: "in OBJ PROP can i change a regular wall to
+    // a HANDRAIL wall?" -- with two of the group's walls picked it was not
+    // offered at all).
+    box.append(...(window.ModelPonyWalls?.panelNodes(walls) || []));
+
     // ── ONE ASSEMBLY: MAIN WALLS + THIS WALL (SPECIAL CASE) ──────────────
     // jb, 15 Nov 2026 -- the roof's MAIN ROOF / SPECIAL CASE idea, per
     // assembly. See wallMainNode.
@@ -1447,7 +1454,6 @@
         }, showSelectionProps));
     }
     // PONY WALL (jb, 2 Dec 2026), model/27: ON/OFF, and its top AUTO or MANUAL.
-    box.append(...(window.ModelPonyWalls?.panelNodes(walls) || []));
     box.append(...finishSettingsNodes(walls));
     return box;
   };
@@ -1508,7 +1514,7 @@
   // the opening if it must and refuses when the wall cannot carry it at all,
   // which is the same two answers, in the same words, as placing one.
   const openingHostWall = opening =>
-    walls().find(wall => wall.id === opening.wallId) || null;
+    openingWallsHere().find(wall => wall.id === opening.wallId) || null;
 
   // BOTH PROPERTY BOXES, after an opening's edit (jb, 28 Nov 2026: picked
   // EXT – SIDELIGHT in OBJ / PROP and no SIDELIGHT or LIGHT WIDTH came up --
@@ -1755,6 +1761,27 @@
     box.append(propField('WIDTH', agreedOn(openings, o => Number(o.width) || 0),
       feet => resizeOpenings(feet), refreshOpeningProps, { inches: true }));
 
+    // HEIGHT BESIDE WIDTH (jb, 2 Dec 2026: "can we have WIDTH (already have
+    // it) and HEIGHT (where the window will change based on the header the
+    // bottom will move. (same for doors i guess too)"). Head minus sill, kept
+    // in step with the two rows below. A WINDOW keeps its head and moves its
+    // sill, the tag's own rule; a DOOR stands on its floor, so its bottom
+    // cannot move and the height moves its head instead.
+    box.append(propField('HEIGHT',
+      agreedOn(openings, o => Number(((Number(o.headHeight) || 0) - (Number(o.sillHeight) || 0)).toFixed(4))),
+      feet => {
+        if (!(feet > 0)) return 'A height has to be more than nothing.';
+        const sinks = openings.find(o => typeOf(o) === 'window' && (Number(o.headHeight) || 0) - feet < -1e-6);
+        if (sinks) {
+          return `${sizeText(feet)} tall would put the sill through the floor under the head at `
+            + `${sizeText(Number(sinks.headHeight) || 0)}.`;
+        }
+        applyToOpenings(openings, o => (typeOf(o) === 'window'
+          ? { sillHeight: Number(Math.max(0, (Number(o.headHeight) || 0) - feet).toFixed(4)) }
+          : { headHeight: Number(((Number(o.sillHeight) || 0) + feet).toFixed(4)) }));
+        return null;
+      }, refreshOpeningProps, { inches: true }));
+
     // ONLY A WINDOW HAS ONE, for the reason above. A sill row on a door
     // would edit a number the record writes as zero whatever it said.
     if (agreedOn(openings, typeOf) === 'window') {
@@ -1993,6 +2020,10 @@
         // RAIL OPEN EDGES (jb, 30 Nov 2026), model/25.
         const railRow = window.ModelRailings?.deckRow(floors);
         if (railRow) box.append(railRow);
+        // DECK SKIRT (jb, 2 Dec 2026), model/29: a 1 1/2" board under the
+        // deck's open edges down to 2" over grade, ON / OFF per deck.
+        const skirtRow = window.ModelDeckSkirt?.row(floors, { propRow, applyToItems });
+        if (skirtRow) box.append(skirtRow);
         deckOnly = true;
       }
     }
@@ -2091,6 +2122,7 @@
   // sits on the plan, and printed exactly as typed: "if they only put in 12
   // only show 12".
   const roomTagPropsNode = tag => {
+    if (tag.stamp) return areaTagPropsNode(tag);
     const box = document.createElement('div');
     const edit = change => {
       undoStack.push(brushUndoStep([tag]));
@@ -2179,6 +2211,153 @@
       box.append(how);
     }
     box.append(roomTagLookNode(tag));
+    // A ROOM TAG BECOMES A BUILDING AREA TAG (jb, 3 Dec 2026), model/08.
+    const kit = lookKit();
+    box.append(kit.title('TAG KIND'), kit.row(
+      kit.chip({ roomTagKind: 'room' }, 'ROOM TAG', true, () => {}),
+      kit.chip({ roomTagKind: 'area' }, 'BUILDING AREA TAG', false, () => writeRoomTagProps(tag, areaTagSwitch(tag, true)),
+        'MAIN FL, 2ND FL and TOTAL AREA in one tag, kept together at any scale. The area shape goes (UNDO brings it back).')));
+    return box;
+  };
+
+  // ── THE BUILDING AREA TAG'S PANEL (jb, 3 Dec 2026) ─────────────────────
+  // "start with default MAIN FL, 2nd FLOOR and TOTAL AREA ... allow the user
+  // to select the area as usual or optionally he can manually enter, and
+  // maybe for Total add it up for the user". Each row: its NAME, where its
+  // figure comes from (a level's FLOOR, a PICKed room tag or shape, TYPED
+  // only, or the TOTAL of the rows above), and a box to type a figure over
+  // it. + ROW for a 3RD FL and on. ARRANGE ("row of 3 or 4, column of 3 (or
+  // 4) and GRID 2 column 2 row") and JUSTIFY (nine points) lay the block out.
+  const areaTagPropsNode = tag => {
+    const AS = window.DraftAreaStamp;
+    const box = document.createElement('div');
+    const kit = lookKit();
+    const { title, chip, row } = kit;
+    const stamp = (AS && AS.normalise(tag.stamp)) || { arrange: 'column', rows: [] };
+    const write = next => writeRoomTagProps(tag, { stamp: next });
+    const withRows = rows => write({ ...stamp, rows });
+    const cells = AS ? AS.cells(tag, drawing, { metric: drawing?.units === 'metric', areaLabel: roomTagEnv().areaLabel }) : [];
+    const levels = [...(drawing?.levels || [])].sort((a, b) => (Number(b.elev) || 0) - (Number(a.elev) || 0));
+    const picks = AS ? AS.pickable(drawing) : [];
+    const label = roomTagEnv().areaLabel;
+    stamp.rows.forEach((r, i) => {
+      const line = document.createElement('div');
+      line.dataset.areaTagRow = String(i);
+      line.style.cssText = 'border-top:1px solid var(--edge-panel);padding:4px 0 2px;margin-top:4px';
+      const head = document.createElement('div');
+      head.className = 'props-title';
+      head.textContent = `ROW ${i + 1}${cells[i] ? ` \u2014 ${cells[i].value}` : ''}`;
+      line.append(head);
+      line.append(kit.field({ areaTagLabel: String(i) }, r.label, 'NAME, e.g. MAIN FL', input => {
+        const rows = stamp.rows.map((x, j) => (j === i ? { ...x, label: input.value.replace(/\s+/g, ' ').trim().toUpperCase() } : x));
+        withRows(rows);
+      }));
+      // WHERE THE FIGURE COMES FROM.
+      const select = document.createElement('select');
+      select.className = 'prop-field';
+      select.dataset.areaTagSource = String(i);
+      const option = (parent, value, text) => {
+        const o = document.createElement('option');
+        o.value = value; o.textContent = text;
+        parent.append(o);
+      };
+      const group = text => { const g = document.createElement('optgroup'); g.label = text; select.append(g); return g; };
+      const floors = group('FLOOR AREA OF A LEVEL');
+      levels.forEach(level => {
+        const sq = AS ? AS.levelSqFt(drawing, Number(level.id)) : null;
+        option(floors, `floor:${level.id}`, `${level.name || `LEVEL ${level.id}`}${sq ? ` (${label(sq)})` : ' (NO FLOOR DRAWN)'}`);
+      });
+      if (picks.length) {
+        const picked = group('PICK A ROOM TAG OR SHAPE AREA');
+        picks.forEach(p => option(picked, `pick:${p.ref}`, `${p.name}${p.level ? ` \u00b7 ${p.level}` : ''} (${label(p.sqFt)})`));
+      }
+      const other = group('OTHER');
+      option(other, 'typed', 'TYPED ONLY');
+      option(other, 'total', 'TOTAL OF THE ROWS ABOVE');
+      select.value = r.src === 'floor' ? `floor:${r.levelId}` : r.src === 'pick' ? `pick:${r.ref}` : r.src;
+      if (select.selectedIndex < 0) select.value = 'typed';
+      select.addEventListener('change', () => {
+        const v = select.value;
+        const base = { label: r.label, ...(r.text ? { text: r.text } : {}) };
+        const next = v.startsWith('floor:') ? { ...base, src: 'floor', levelId: Number(v.slice(6)) }
+          : v.startsWith('pick:') ? { ...base, src: 'pick', ref: v.slice(5) }
+            : { ...base, src: v };
+        withRows(stamp.rows.map((x, j) => (j === i ? next : x)));
+      });
+      line.append(select);
+      line.append(kit.field({ areaTagText: String(i) }, r.text || '',
+        r.src === 'total' ? 'TYPE A TOTAL, or leave blank to add up' : 'TYPE AN AREA, or leave blank to measure', input => {
+          const text = input.value.replace(/\s+/g, ' ').trim();
+          withRows(stamp.rows.map((x, j) => {
+            if (j !== i) return x;
+            const { text: _old, ...rest } = x;
+            return text ? { ...rest, text } : rest;
+          }));
+        }));
+      const tools = row(
+        chip({ areaTagUp: String(i) }, '\u2191', false, () => {
+          if (i === 0) return;
+          const rows = [...stamp.rows];
+          [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]];
+          withRows(rows);
+        }, 'Move this row up.'),
+        chip({ areaTagDown: String(i) }, '\u2193', false, () => {
+          if (i === stamp.rows.length - 1) return;
+          const rows = [...stamp.rows];
+          [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]];
+          withRows(rows);
+        }, 'Move this row down.'),
+        chip({ areaTagRemove: String(i) }, 'REMOVE', false, () => {
+          if (stamp.rows.length <= 1) { sayOnStrip('A BUILDING AREA TAG keeps one row at least -- DELETE takes the tag away.'); return; }
+          withRows(stamp.rows.filter((_, j) => j !== i));
+        }, 'Take this row out of the tag.'));
+      line.append(tools);
+      box.append(line);
+    });
+    box.append(row(chip({ areaTagAdd: '' }, '+ ROW', false, () => {
+      if (!AS || stamp.rows.length >= 12) return;
+      const rows = [...stamp.rows];
+      const at = rows.findIndex(x => x.src === 'total');
+      rows.splice(at < 0 ? rows.length : at, 0, AS.nextRow(stamp, drawing?.levels || []));
+      withRows(rows);
+    }, 'Add a row above the TOTAL: the next floor up, or a row to type.')));
+    box.append(title('ARRANGE'), row(...[['column', 'COLUMN'], ['row', 'ROW'], ['grid', 'GRID 2 WIDE']].map(([id, text]) =>
+      chip({ areaTagArrange: id }, text, stamp.arrange === id, () => write({ ...stamp, arrange: id })))));
+    box.append(roomTagJustifyNode(tag, kit, 'c'));
+    const look = document.createElement('div');
+    const rows = lookRows(look, kit, key => (tag[key] ?? null), patch => writeRoomTagProps(tag, patch), true,
+      { prefix: 'roomTag', noPointer: true });
+    rows.rotate();
+    look.append(title('BOX'), row(
+      chip({ roomTagOutline: '' }, 'BORDER', tag.outline === true, () => writeRoomTagProps(tag, { outline: tag.outline === true ? null : true }),
+        'A line round the tag.'),
+      chip({ roomTagFill: '' }, 'MASK', tag.fill === true, () => writeRoomTagProps(tag, { fill: tag.fill === true ? null : true }),
+        'A paper-coloured wash behind the tag, so it reads over lines and hatch.')));
+    box.append(look);
+    box.append(title('TAG KIND'), row(
+      chip({ roomTagKind: 'room' }, 'ROOM TAG', false, () => writeRoomTagProps(tag, areaTagSwitch(tag, false)),
+        'Back to a plain ROOM TAG.'),
+      chip({ roomTagKind: 'area' }, 'BUILDING AREA TAG', true, () => {})));
+    return box;
+  };
+  // JUSTIFY (jb, 3 Dec 2026: "will it have 9 little directions for the
+  // possible anchors (one in middle)"): which point of the tag's block sits
+  // on its point, so on a sheet at another scale the block grows away from
+  // it. A room tag with none sits as it always did.
+  const roomTagJustifyNode = (tag, kit, fallback) => {
+    const box = document.createElement('div');
+    const now = tag.anchor || fallback;
+    const grid = document.createElement('div');
+    grid.className = 'chip-row';
+    grid.style.display = 'grid';
+    grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+    NOTE_NODE_CHIPS.forEach(([id, text]) => {
+      const b = kit.chip({ roomTagAnchor: id }, text, now === id, () => writeRoomTagProps(tag, { anchor: id }),
+        'This point of the tag stays on the plan when the scale changes.');
+      b.style.textAlign = 'center';
+      grid.append(b);
+    });
+    box.append(kit.title('JUSTIFY'), grid);
     return box;
   };
   // ── THE TAG'S LOOK (jb, 11 Nov 2026) ──────────────────────────────────
@@ -2224,6 +2403,7 @@
         ['dot', 'DOT', 'A filled dot where the pointer line meets the area, as a tag always drew.']].map(([id, label, tip]) =>
         chip({ roomTagEnd: id }, label, pointerOn && end === id, () => write({ end: id === 'dot' ? null : id }), tip))));
     const rows = lookRows(box, kit, read, write, true, { prefix: 'roomTag' });
+    box.append(roomTagJustifyNode(tag, kit, null));
     rows.rotate();
     box.append(title('BOX'), row(
       chip({ roomTagOutline: '' }, 'BORDER', tag.outline === true, () => write({ outline: tag.outline === true ? null : true }),
@@ -5670,13 +5850,39 @@
           agreedOn(items, f => (FG.islandSinkOf(f) || 'none')), id => {
             commitFixtureEdits(items.map(f => ({ item: f, patch: { sink: id === 'double' ? 'double' : null } })));
           }));
+        // WHERE THE SINK SITS ALONG IT (jb, 2 Dec 2026: "to one end or the
+        // other or back to center"): L and R as seen from the FRONT, as the
+        // overhangs; each as far as the cabinet and any DW it holds allow.
+        // Dragging the sink on the plan does the same by hand.
+        if (FG.islandSinkSlide && items.every(f => FG.islandSinkOf(f))) {
+          const sinkSpot = (f, id) => {
+            if (id === 'centre') return FG.islandSinkSlide(fixtures(), f, 0, 0);
+            const geo = FG.fixtureGeometry(walls(), f);
+            const lowIsLeft = FG.islandReach(f, geo).leftIsLow;
+            return FG.islandSinkSlide(fixtures(), f, ((id === 'left') === lowIsLeft ? -1 : 1) * 1e3, 0);
+          };
+          const spotOf = f => {
+            const shift = FG.islandSinkShift(f);
+            return ['left', 'centre', 'right'].find(id => {
+              const got = sinkSpot(f, id);
+              return got && Math.abs(got.shift - shift) < 1e-4;
+            }) || null;
+          };
+          box.append(propRow('SINK AT', [['left', 'L'], ['centre', 'CENTRE'], ['right', 'R']],
+            agreedOn(items, spotOf), id => {
+              commitFixtureEdits(items.map(f => {
+                const got = sinkSpot(f, id);
+                return { item: f, patch: { sinkShift: got && got.shift ? got.shift : null } };
+              }));
+            }));
+        }
       }
     }
     return box;
   };
   const SELECTION_PANELS = {
     roomtag: items => (items.length === 1
-      ? { title: 'ROOM TAG', node: roomTagPropsNode(items[0]) } : null),
+      ? { title: items[0].stamp ? 'BUILDING AREA TAG' : 'ROOM TAG', node: roomTagPropsNode(items[0]) } : null),
     // A SHAPE ON SITE CAN BE MADE THE PROPERTY LINE (jb, 29 Nov 2026), model/24.
     shape: items => {
       const node = shapePropsNode(items);
@@ -6531,14 +6737,56 @@
     const t = Number(opening.offset) / len;
     return { x: wall.start.x + (wall.end.x - wall.start.x) * t, z: wall.start.z + (wall.end.z - wall.start.z) * t };
   };
+  // THE WALLS WHOSE DOORS AND WINDOWS THIS PLAN DRAWS (jb, 3 Dec 2026:
+  // "trying to SNAP the dim point to the window but no snap showing up" --
+  // a window in the foundation wall, on the BASEMENT plan). The level's own
+  // walls were the only ones asked, so a window the plan draws in a wall
+  // from another view -- the foundation walls BASEMENT shows (model/01
+  // openingWallsHere), a lit BG layer's walls -- took no dimension and lit
+  // nothing. Every wall the plan draws an opening in is asked now, each once.
+  const dimOpeningWalls = () => {
+    const out = openingWallsHere();
+    const seen = new Set(out.map(w => String(w.id)));
+    bgWalls().forEach(w => {
+      if (!w || seen.has(String(w.id))) return;
+      seen.add(String(w.id));
+      out.push(w);
+    });
+    return out;
+  };
+  const dimOpenings = () => openingsOn(dimOpeningWalls(), true)
+    .filter(({ opening }) => (drawing?.fenestrations || []).includes(opening));
+  // AND ITS JAMBS: where each side of the opening meets each face of the wall
+  // -- the four corners a drafter dimensions a window or door to. Worked out
+  // with no paint pad, so the point is on the face itself.
+  const openingJambCorners = (opening, wall) => {
+    const G = window.DraftGeometry2D;
+    if (!G?.openingGeometry || !opening || !wall?.start || !wall?.end) return [];
+    const geo = G.openingGeometry(opening, wall, { walls: openingHostSiblings(wall), thicknessFt: openingThicknessFt(), padFt: 0 });
+    return geo?.corners || [];
+  };
   const openingCentreAt = at => {
     if (!at) return null;
     const r = reachFt(NODE_REACH);
     let best = null;
-    openingsOn(walls()).forEach(({ opening }) => {
+    dimOpenings().forEach(({ opening }) => {
       const c = openingCentre(opening);
       const d = c && Math.hypot(c.x - at.x, c.z - at.z);
       if (c && d <= r && (!best || d < best.d)) best = { d, c, opening };
+    });
+    return best;
+  };
+  // The nearest jamb corner in a corner's reach, with the opening it is of.
+  const openingJambAt = at => {
+    if (!at) return null;
+    const r = reachFt(CORNER_REACH);
+    const byId = new Map((drawing?.walls || []).map(w => [String(w.id), w]));
+    let best = null;
+    dimOpenings().forEach(({ opening }) => {
+      openingJambCorners(opening, byId.get(String(opening.wallId))).forEach((c, jamb) => {
+        const d = Math.hypot(c.x - at.x, c.z - at.z);
+        if (d <= r && (!best || d < best.d)) best = { d, c: { x: c.x, z: c.z }, opening, jamb };
+      });
     });
     return best;
   };
@@ -6547,6 +6795,11 @@
     if (ref) return { x: ref.x, z: ref.z };
     const dot = openingCentreAt(at);
     if (dot) return { x: dot.c.x, z: dot.c.z, ref: { openingId: String(dot.opening.id), x: dot.c.x, z: dot.c.z } };
+    const jamb = openingJambAt(at);
+    if (jamb) {
+      return { x: jamb.c.x, z: jamb.c.z,
+        ref: { openingId: String(jamb.opening.id), jamb: jamb.jamb, x: jamb.c.x, z: jamb.c.z } };
+    }
     const snap = drawSnap(at);
     const p = snap.pt || cornerSnap(at, []) || at;
     return { x: p.x, z: p.z, ...(snap.pt || cornerSnap(at, []) ? dimLinkAt(p) : {}) };
@@ -6561,7 +6814,7 @@
   // points stand straight across the wall from the click.
   const DIM_FACE_CLEAR_PX = 3;
   const dimWallFacesAt = at => {
-    if (refPoint(at) || openingCentreAt(at) || cornerSnap(at, [])) return null;
+    if (refPoint(at) || openingCentreAt(at) || openingJambAt(at) || cornerSnap(at, [])) return null;
     const TE = window.DraftTrimExtend;
     if (!TE) return null;
     const clear = DIM_FACE_CLEAR_PX / view.scale;
@@ -6657,6 +6910,10 @@
   // WHERE A REF'S CORNER STANDS NOW, or null when the item it named is gone.
   const dimRefPoint = (ref, maps) => {
     if (!ref) return null;
+    if (ref.openingId != null && Number.isInteger(ref.jamb)) {
+      const opening = maps.fen.get(String(ref.openingId));
+      return openingJambCorners(opening, opening && maps.walls.get(String(opening.wallId)))[ref.jamb] || null;
+    }
     if (ref.openingId != null) return openingCentre(maps.fen.get(String(ref.openingId)));
     if (ref.wallId != null) return maps.walls.get(String(ref.wallId))?.[ref.end] || null;
     const key = DIM_LINK_LISTS[ref.kind];
@@ -7007,11 +7264,14 @@
     // THE DOORS' AND WINDOWS' DOTS, ORANGE while the tool is up, so the
     // drafter sees they take a dimension; the one in reach gets the donut.
     const dot = !dimPlacing ? openingCentreAt(cursorWorld) : null;
+    // A JAMB IN REACH takes the corner's donut, yellow like any corner that
+    // acts like a node.
+    const jamb = !dimPlacing && !dot ? openingJambAt(cursorWorld) : null;
     ctx.save();
     ctx.fillStyle = DONUT.orange.ink;
     ctx.shadowColor = DONUT.orange.glow;
     ctx.shadowBlur = 6;
-    openingsOn(walls()).forEach(({ opening }) => {
+    dimOpenings().forEach(({ opening }) => {
       const c = openingCentre(opening);
       if (!c) return;
       const s = toS(c);
@@ -7019,7 +7279,8 @@
     });
     ctx.restore();
     if (dot) paintDonut(dot.c, 'orange');
-    if (!dimPlacing && !dot) {
+    if (jamb) paintDonut(jamb.c, 'yellow');
+    if (!dimPlacing && !dot && !jamb) {
       const snap = drawSnap(cursorWorld);
       const lit = snap.pt || cornerSnap(cursorWorld, []);
       if (lit) {
@@ -7196,7 +7457,7 @@
     const { title, chip, row, field } = kit;
     const prefix = keys.prefix;
     const data = (name, value) => ({ [prefix + name]: value });
-    if (LS) {
+    if (LS && !keys.noPointer) {
       const styleNow = read('style') === undefined && picked ? undefined : (read('style') || 'solid');
       box.append(title('POINTER LINE'), row(...LS.STYLES.map(st =>
         chip(data('Style', st.id), st.name, styleNow === st.id, () => write({ style: st.id === 'solid' ? null : st.id })))));

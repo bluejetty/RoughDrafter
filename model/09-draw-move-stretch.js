@@ -2249,7 +2249,7 @@
       // the same slide the SELECT drag does, by the press's travel along the
       // wall, wherever on the sheet the press began.
       const lone = selection.length === 1 && selection[0].type === 'fenestration' ? selection[0].item : null;
-      const host = lone && walls().find(wall => String(wall.id) === String(lone.wallId));
+      const host = lone && openingWallsHere().find(wall => String(wall.id) === String(lone.wallId));
       if (host) {
         moveState.drag = { kind: 'opening', at, opening: lone, host, was: lone.offset, prior: openingSlideWas(lone), moved: false,
           live: liveRedimBegin() };
@@ -2368,7 +2368,7 @@
       const caught = openingSlideSeek(d, along, at);
       d.lit = caught ? caught.lit : null;
       const clamped = caught ? { offset: caught.offset } : window.DraftGeometry2D.clampOpeningToWall(wall, along, d.opening.width, {
-        walls: walls(), thicknessFt: openingThicknessFt(),
+        walls: openingHostSiblings(wall), thicknessFt: openingThicknessFt(),
       });
       if (clamped && clamped.offset !== d.opening.offset) {
         d.opening.offset = clamped.offset;
@@ -2605,8 +2605,15 @@
       return;
     }
     if (d.kind === 'fixtures') {
-      fixtureSetRelease(d);
+      // A length typed mid-drag outlives the release's own strip refresh.
+      const typed = typedMidDrag ? lengthBox.value : null;
+      const pushed = fixtureSetRelease(d);
+      // A TYPED LENGTH MAY FINISH IT -- see moveTyped and fixtureSetByTyped
+      // -- even when the half inch put it back: the drag still gave the way.
+      moveTyped = d.moved ? { fixtures: d, pushed, step: undoStack[undoStack.length - 1] } : null;
+      if (typed != null) { lengthBox.disabled = false; lengthBox.value = typed; }
       setSelection([...selection]);
+      finishTypedMidDrag();
       paint();
       return;
     }
@@ -2945,6 +2952,9 @@
   // ROOM TAG armed: the strip names the first tag and says Tab steps it
   // (model/08 roomTagToolArmed).
   toolListeners.push(next => { if (next === 'roomtag') roomTagToolArmed(); });
+  toolListeners.push(next => {
+    if (next === 'areatag') sayOnStrip('BUILDING AREA TAG: click to place MAIN FL, 2ND FL and TOTAL AREA in one tag.');
+  });
   // ROOF ON A STOREY ASKS WHICH ROOF TO DRAW (Movie, 21 Oct: "when i click
   // on the ROOF command now, nothing really happens, instead, lets make a
   // POPUP"). Any other tool puts a half-drawn one down.

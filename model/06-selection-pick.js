@@ -306,7 +306,7 @@
   // in the shape. Two slacks for one reason is the drift this file keeps
   // paying for -- and the one that is left is the one the drafter can see.
   const openingAt = worldPt => {
-    const hit = openingsOn(walls())
+    const hit = openingsOn(openingWallsHere())
       .find(({ geometry }) => pointInRing(geometry.corners, worldPt));
     return hit ? hit.opening : null;
   };
@@ -382,7 +382,7 @@
     if (filterAllows('column')) columns().filter(c => c.point)
       .forEach(item => out.push({ type: 'column', item, parts: [[item.point]], open: true }));
     if (filterAllows('fenestration')) {
-      openingsOn(walls()).forEach(({ opening, geometry }) =>
+      openingsOn(openingWallsHere()).forEach(({ opening, geometry }) =>
         out.push({ type: 'fenestration', item: opening, parts: [geometry.corners] }));
     }
     if (filterAllows('fixture') && window.DraftFixtureGeometry) {
@@ -1492,6 +1492,13 @@
   // (pickUnder). `first` stops at the first, which is every hover's need.
   const hitsAt = (worldPt, first = false) => {
     const out = [];
+    // NOTHING OF THE PLAN IS ON SCREEN IN A SECTION OR ELEVATION (jb, 2 Dec
+    // 2026: "i'm trying to adjust height and size of this window and its not
+    // adjusting in the section"). A press there used to fall through to this
+    // plan pick, read through the hidden plan's camera, so it took whatever
+    // plan item happened to lie under that spot -- on TIMBER S3, the basement
+    // window -- and OBJ/PROP then edited that while the section did not move.
+    if (typeof activeCut === 'function' && activeCut()) return out;
     const take = hit => { if (hit && !out.some(h => h.item === hit.item)) out.push(hit); return first && out.length > 0; };
     // ALL OF A KIND AT THE SPOT, top first: the stop-at-first rule still
     // holds, for a hover that only wants the top one.
@@ -1727,7 +1734,7 @@
     // per opening, which is not free, and the highlight needs both the list
     // (to answer "is it still on screen") and the quad (to draw it). Calling
     // it twice would also let the two answers disagree.
-    const openingShapes = new Map(openingsOn(walls())
+    const openingShapes = new Map(openingsOn(openingWallsHere())
       .map(({ opening, geometry }) => [opening, geometry]));
     onScreen.fenestration = [...openingShapes.keys()];
     const lone = selectedWall();

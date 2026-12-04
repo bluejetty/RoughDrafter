@@ -291,6 +291,23 @@
     const feet = parsed.inches / 12;
     const m = moveTyped;
     if (m.opening) return slideByTyped(m, feet);
+    // PICKED FIXTURES MOVED AS A BLOCK (model/11 fixtureSetByTyped).
+    if (m.fixtures) {
+      if (!(feet > 0)) { sayOnStrip('Type a length over zero.'); return; }
+      // The drag's own step comes off first, if it wrote one (it writes
+      // none when the half inch put the run back where it began).
+      if (m.pushed) undoOnce();
+      const depth = undoStack.length;
+      const said = fixtureSetByTyped(m.fixtures, feet);
+      // NOTHING MOVED, NOTHING WRITTEN; the box stays open for another try.
+      m.pushed = undoStack.length > depth;
+      m.step = undoStack[undoStack.length - 1];
+      lengthBox.blur();
+      setSelection([...selection]);
+      sayOnStrip(said);
+      paint();
+      return;
+    }
     // A GABLE END'S OVERHANG (model/15, jb 30 Nov 2026): a minus is fine there.
     if (m.roofEnd) return roofEndByTyped(m, feet);
     if (m.drag) return dragByTyped(m, feet);
@@ -338,7 +355,7 @@
   const slideByTyped = (m, feet) => {
     if (!(feet >= 0)) { sayOnStrip('Type a distance.'); return; }
     const clamped = window.DraftGeometry2D.clampOpeningToWall(m.host, m.was + m.dir * feet,
-      m.opening.width, { walls: walls(), thicknessFt: openingThicknessFt() });
+      m.opening.width, { walls: openingHostSiblings(m.host), thicknessFt: openingThicknessFt() });
     if (!clamped) return;
     undoOnce();
     m.opening.offset = clamped.offset;
@@ -425,7 +442,7 @@
     const near = a => Math.abs(a - at) <= DIM_FEATURE_TOL_FT;
     const thick = openingThicknessFt();
     const found = { openings: [], walls: [], points: [] };
-    openingsOn(walls()).forEach(({ opening }) => {
+    dimOpenings().forEach(({ opening }) => {
       const c = openingCentre(opening);
       const host = (drawing?.walls || []).find(w => String(w.id) === String(opening.wallId));
       if (!c || !host) return;
@@ -544,7 +561,7 @@
       const by = (shift.x * plan.w.x + shift.z * plan.w.z);
       const want = Number(plan.opening.offset) + by;
       const clamped = G.clampOpeningToWall(plan.host, want, plan.opening.width,
-        { walls: walls(), thicknessFt: openingThicknessFt() });
+        { walls: openingHostSiblings(plan.host), thicknessFt: openingThicknessFt() });
       if (!clamped || Math.abs(clamped.offset - want) > 1e-4) {
         sayOnStrip(`The ${openingNoun(plan.opening)} can't go there -- it would run past the end of its wall. Nothing changed.`);
         return false;
@@ -821,10 +838,16 @@
       return;
     }
     if (inAField(target)) return;
-    if (lengthBox.disabled || !typedLengthOpener.test(event.key)) return;
+    if (!typedLengthOpener.test(event.key)) return;
+    // A DIGIT WITH THE BUTTON STILL DOWN on a MOVE opens the box too, as R
+    // does (jb, 2 Dec 2026: the 0 of a 0.5 typed mid-move refitted the sheet
+    // and flung the block): the release is the ENTER (finishTypedMidDrag).
+    const mid = lengthBox.disabled && !modalUp() && dragInHand();
+    if (lengthBox.disabled && !mid) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     dropLengthHint();
+    if (mid) { typedMidDrag = true; lengthBox.disabled = false; }
     lengthBox.value = event.key;
     lengthBox.focus();
     lengthBox.setSelectionRange(lengthBox.value.length, lengthBox.value.length);
@@ -846,8 +869,8 @@
   // line command"); it was a second opener here until then. At any other
   // time R is whatever the profile says, exactly as before: this listener
   // lets it through.
-  const dragInHand = () => !!((moveDrag && moveDrag.active && ['wall', 'group', 'corner'].includes(moveDrag.kind))
-    || (moveState?.drag && (moveState.drag.kind === 'selection' || moveState.drag.kind === 'opening')));
+  const dragInHand = () => !!((moveDrag && moveDrag.active && ['wall', 'group', 'corner', 'fixtures'].includes(moveDrag.kind))
+    || (moveState?.drag && ['selection', 'opening', 'fixtures'].includes(moveState.drag.kind)));
   window.addEventListener('keydown', event => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
     if (!/^r$/i.test(event.key) || inAField(event.target) || modalUp()) return;
@@ -1263,6 +1286,83 @@
     }, true);
     window.addEventListener('keydown', e => {
       if (e.key === 'Escape' && !floorPop.hidden) { closeFloorPop(); e.stopPropagation(); }
+    }, true);
+  }
+
+  // ── THE ROOM TAG KEY'S POP-UP (jb, 3 Dec 2026) ──────────────────────────
+  // "can this thin be when you scrool over ROOM TAG - it can be BUILDING
+  // AREA TAG": the FLOOR key's pop-up again, two choices. Hovering the key
+  // shows it, and so does a press on a tablet. The ROOM TAG key stays lit
+  // while BUILDING AREA TAG is up, which rides its own tool ('areatag').
+  const roomTagPop = document.getElementById('roomtag-pop');
+  const roomTagKey = () => document.querySelector('[data-tool-key="roomtag"]');
+  let roomTagPopTimer = null;
+  const markRoomTagChoice = () => {
+    const key = roomTagKey();
+    if (key && activeTool === 'areatag') { key.setAttribute('aria-pressed', 'true'); key.dataset.roomTagChoice = 'areatag'; }
+    else if (key) delete key.dataset.roomTagChoice;
+    roomTagPop?.querySelectorAll('[data-roomtag-pop-choice]').forEach(btn => {
+      btn.classList.toggle('lit', btn.dataset.roomtagPopChoice === activeTool);
+    });
+  };
+  toolListeners.push(() => markRoomTagChoice());
+  const closeRoomTagPop = () => {
+    clearTimeout(roomTagPopTimer);
+    if (roomTagPop && !roomTagPop.hidden) roomTagPop.hidden = true;
+  };
+  const openRoomTagPop = () => {
+    clearTimeout(roomTagPopTimer);
+    const key = roomTagKey();
+    if (!roomTagPop || !key || key.disabled || !drawing) return;
+    markRoomTagChoice();
+    roomTagPop.hidden = false;
+    const r = key.getBoundingClientRect();
+    const w = roomTagPop.offsetWidth, hh = roomTagPop.offsetHeight;
+    const right = r.right + 4 + w <= window.innerWidth - 4;
+    roomTagPop.style.left = `${Math.max(4, right ? r.right + 4 : r.left - w - 4)}px`;
+    roomTagPop.style.top = `${Math.max(4, Math.min(r.top + r.height / 2 - hh / 2, window.innerHeight - hh - 4))}px`;
+  };
+  const leaveRoomTagPop = () => {
+    clearTimeout(roomTagPopTimer);
+    roomTagPopTimer = setTimeout(closeRoomTagPop, 250);
+  };
+  const pickRoomTagChoice = choice => {
+    closeRoomTagPop();
+    const tool = choice === 'areatag' ? 'areatag' : 'roomtag';
+    if (typeof detailsToolRefused === 'function' && detailsToolRefused(tool)) {
+      sayOnStrip(`${toolName(tool).toUpperCase()} is not in a DETAILS LIBRARY \u2014 details are drawn with the DRAW / EDIT keys.`);
+      return;
+    }
+    if (activeTool !== tool) setTool(tool); else markRoomTagChoice();
+  };
+  if (roomTagPop) {
+    roomTagPop.querySelectorAll('[data-roomtag-pop-choice]').forEach(btn => {
+      btn.addEventListener('click', () => pickRoomTagChoice(btn.dataset.roomtagPopChoice));
+    });
+    roomTagPop.addEventListener('pointerenter', () => clearTimeout(roomTagPopTimer));
+    roomTagPop.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') leaveRoomTagPop(); });
+    const overRoomTagKey = e => e.target instanceof Element && e.target.closest('[data-tool-key="roomtag"]');
+    document.addEventListener('pointerover', e => {
+      if (e.pointerType === 'touch' || !overRoomTagKey(e)) return;
+      if (e.relatedTarget instanceof Element && overRoomTagKey({ target: e.relatedTarget })) return;
+      openRoomTagPop();
+    });
+    document.addEventListener('pointerout', e => {
+      if (e.pointerType === 'touch' || !overRoomTagKey(e)) return;
+      if (e.relatedTarget instanceof Element
+        && (overRoomTagKey({ target: e.relatedTarget }) || roomTagPop.contains(e.relatedTarget))) return;
+      leaveRoomTagPop();
+    });
+    document.addEventListener('pointerup', e => {
+      if (!overRoomTagKey(e)) return;
+      if (e.pointerType === 'touch') setTimeout(openRoomTagPop, 0); else closeRoomTagPop();
+    });
+    window.addEventListener('pointerdown', e => {
+      if (roomTagPop.hidden || roomTagPop.contains(e.target) || overRoomTagKey(e)) return;
+      closeRoomTagPop();
+    }, true);
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !roomTagPop.hidden) { closeRoomTagPop(); e.stopPropagation(); }
     }, true);
   }
 

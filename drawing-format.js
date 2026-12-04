@@ -336,7 +336,13 @@ if (!window.DraftDrawingFormat) {
       const REF_KINDS = ['line', 'outline', 'floor', 'roof', 'shape', 'beam', 'column', 'hole'];
       const ref = r => {
         if (!r || !Number.isFinite(Number(r.x)) || !Number.isFinite(Number(r.z))) return null;
-        if (String(r.openingId ?? '').trim()) return { openingId: String(r.openingId).trim(), x: Number(r.x), z: Number(r.z) };
+        // A JAMB of it (jb, 3 Dec 2026): `jamb` 0-3, the corner where one
+        // side of the opening meets one face of its wall.
+        if (String(r.openingId ?? '').trim()) {
+          const jamb = Number(r.jamb);
+          return { openingId: String(r.openingId).trim(),
+            ...(Number.isInteger(jamb) && jamb >= 0 && jamb <= 3 ? { jamb } : {}), x: Number(r.x), z: Number(r.z) };
+        }
         if (String(r.wallId || '').trim() && (r.end === 'start' || r.end === 'end')) {
           return { wallId: String(r.wallId).trim(), end: r.end, x: Number(r.x), z: Number(r.z) };
         }
@@ -1320,6 +1326,10 @@ if (!window.DraftDrawingFormat) {
         ...(Number.isFinite(Number(floor?.deckDropIn)) && floor?.deckDropIn !== null
           && floor?.deckDropIn !== '' && Number(floor.deckDropIn) >= 0
           ? { deckDropIn: Number(floor.deckDropIn) } : {}),
+        // DECK SKIRT (jb, 2 Dec 2026, deck-skirt.js): ON, and the ground under it.
+        ...(floor?.deckSkirt === true ? { deckSkirt: true } : {}),
+        ...(Number.isFinite(Number(floor?.deckSkirtGradeIn)) && floor?.deckSkirtGradeIn !== null
+          && floor?.deckSkirtGradeIn !== '' ? { deckSkirtGradeIn: Number(floor.deckSkirtGradeIn) } : {}),
         assembly: { ...(env.defaultFloorAssembly || {}), ...(floor?.assembly || {}) },
       };
     }), env.drops).filter(Boolean))(Array.isArray(rawFloors) ? rawFloors : []));
@@ -2201,6 +2211,39 @@ if (!window.DraftDrawingFormat) {
     }).filter(Boolean);
   };
 
+  // ── THE BUILDING AREA TAG (jb, 3 Dec 2026) ──────────────────────────
+  // A room tag carrying `stamp` prints a stack of area rows (MAIN FL, 2ND
+  // FL, TOTAL AREA ...) in one block instead of its name; area-stamp.js
+  // says what each row measures. `arrange` lays the rows out (a column, a
+  // row, or a grid two wide). Where the block sits on the tag's point is
+  // the tag's own `anchor` (JUSTIFY), which plain room tags carry too.
+  const AREA_STAMP_ARRANGES = ['column', 'row', 'grid'];
+  const ROOM_TAG_ANCHORS = ['tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'];
+  const AREA_STAMP_SOURCES = ['floor', 'pick', 'typed', 'total'];
+  const AREA_STAMP_MAX_ROWS = 12;
+  const areaStamp = raw => {
+    if (!raw || typeof raw !== 'object') return null;
+    const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+    const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, AREA_STAMP_MAX_ROWS).map(row => {
+      const src = AREA_STAMP_SOURCES.includes(row?.src) ? row.src : 'typed';
+      const text = clean(row?.text, 40);
+      const rowLevel = Number(row?.levelId);
+      const ref = clean(row?.ref, 60);
+      return {
+        label: clean(row?.label, 40).toUpperCase(),
+        src,
+        ...(src === 'floor' && row?.levelId != null && Number.isFinite(rowLevel) ? { levelId: rowLevel } : {}),
+        ...(src === 'pick' && /^(roomtag|shape):.+/.test(ref) ? { ref } : {}),
+        ...(text ? { text } : {}),
+      };
+    });
+    if (!rows.length) return null;
+    return {
+      arrange: AREA_STAMP_ARRANGES.includes(raw.arrange) ? raw.arrange : 'column',
+      rows,
+    };
+  };
+
   const roomTags = (rawTags, levelIds) => {
     const seen = new Set();
     return (Array.isArray(rawTags) ? rawTags : []).map(tag => {
@@ -2263,7 +2306,8 @@ if (!window.DraftDrawingFormat) {
           const link = wallId && end && dx !== null && dz !== null ? { wallId, end, dx, dz } : null;
           return { x: p.x, z: p.z, ...(link ? { link } : {}) };
         }).filter(Boolean);
-      const shaped = points.length >= 3;
+      const stamp = areaStamp(tag?.stamp);
+      const shaped = points.length >= 3 && !stamp;
       const areaShown = tag?.areaShown !== false;
       const tagFlooring = oneOf(tag?.flooring?.type, FLOORING_TYPES, null);
       // ITS LOOK (jb, 11 Nov 2026, the ROOM TAG panel's note options): the
@@ -2278,6 +2322,10 @@ if (!window.DraftDrawingFormat) {
         ...lineStyleFields({ weight: tag?.weight, style: tag?.style }),
         ...(number(tag?.heightFt, 0) > 0 ? { heightFt: number(tag.heightFt, 0) } : {}),
         ...(['hand', 'plain', 'serif', 'mono'].includes(tag?.font) ? { font: tag.font } : {}),
+        // JUSTIFY (jb, 3 Dec 2026): which of nine points of the block sits
+        // on the tag's point, so a sheet at another scale grows the block
+        // away from it. Absent = the name centred on its point, as always.
+        ...(ROOM_TAG_ANCHORS.includes(tag?.anchor) ? { anchor: tag.anchor } : {}),
         ...(Number.isFinite(tagRot) && tagRot !== 0 ? { rot: tagRot } : {}),
         ...(tag?.outline === true ? { outline: true } : {}),
         ...(tag?.fill === true ? { fill: true } : {}),
@@ -2288,8 +2336,9 @@ if (!window.DraftDrawingFormat) {
         levelId: tagLevelId,
         view: 'plan',
         name,
-        ...(size ? { size } : {}),
-        ...(shaped ? { points } : {}),
+        ...(stamp ? { stamp } : {}),
+        ...(size && !stamp ? { size } : {}),
+        ...(shaped && !stamp ? { points } : {}),
         ...(shaped && !areaShown ? { areaShown: false } : {}),
         // SHOW TAG off (jb, 27 Nov 2026): the name is not drawn on a sheet,
         // while the shape and its flooring stay. Shown is the default and is
@@ -3600,6 +3649,7 @@ if (!window.DraftDrawingFormat) {
     windowWells,
     notes,
     roomTags,
+    areaStamp,
     FLOORING_TYPES,
     FLOORING_FINISHES,
     ROOM_FLOORING_LIFT_IN,

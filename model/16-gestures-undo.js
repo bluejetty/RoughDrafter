@@ -626,6 +626,19 @@
     // AN ELEVATION ON SCREEN takes its own presses: LINE, ANNOTATION, and
     // Select on a mark. Anything else falls through as it always did.
     if (drawing && activeCut() && elevPress(e, rect)) return;
+    // AND SELECT ON A VIEW GRABS NOTHING OF THE PLAN (jb, 2 Dec 2026). Every
+    // grab below -- an opening's slide, a corner, a wall body, the item box --
+    // reads the press through the hidden plan's camera, so on a section it
+    // took and moved plan things nobody could see. The press pans instead,
+    // and a click lets go of any plan item still in hand, so OBJ/PROP never
+    // edits something the view does not show.
+    if (drawing && activeCut() && (activeTool === RESTING_TOOL || activeTool === 'assembly')) {
+      if (selection.length) { setSelection([]); paint(); }
+      dragging = startPan(e.clientX, e.clientY);
+      canvas.classList.add('dragging');
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     const at = toWorld(e.clientX - rect.left, e.clientY - rect.top);
     // THE RULER TAKES THE PRESS BEFORE ANYTHING ELSE, because it is the one
     // instrument that must be usable ON TOP of whatever is being drawn: a
@@ -675,6 +688,8 @@
     // preventDefault, or the press's own focus change lands after the handler
     // and takes the NAME box's focus straight back off it.
     if (activeTool === 'roomtag') { e.preventDefault(); placeRoomTag(at); return; }
+    // BUILDING AREA TAG (jb, 3 Dec 2026), model/08: one press, one stamp.
+    if (activeTool === 'areatag') { placeAreaTag(at); return; }
     // ANNOTATION on a plan (jb, 10 Nov): tap, POINTER tap-tap, or press and
     // drag; the lift decides which (planNoteLift). Before drawsRun and the
     // pan, which is where this press went until now.
@@ -737,9 +752,38 @@
     // is the post's; a press on a picked railing's post drags it along.
     if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelRailings) {
       if (window.ModelRailings.postPress(at)) { paint(); return; }
+      // ITS END first (jb, 3 Dec 2026: "can't pick the node and make it
+      // longer"): the end handle beats the end post standing on it.
+      const railEnd = window.ModelRailings.endGrab(at);
+      if (railEnd) {
+        moveDrag = { kind: 'railend', ...railEnd, grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
       const post = window.ModelRailings.postGrab(at);
       if (post) {
         moveDrag = { kind: 'railpost', ...post, grab: at, sx: e.clientX, sy: e.clientY, active: false };
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      // ITS BODY (jb, 3 Dec 2026: "make the guarlails able to slinde
+      // paralell like the walls do so i can resize easy"): on a deck's edge
+      // the DECK EDGE is pushed, its railings, stair and posts riding along
+      // (the 'roomedge' drag below, carry in hand); off a deck the run alone.
+      const slide = window.ModelRailings.slideGrab(at);
+      if (slide && slide.deck) {
+        const deck = slide.deck;
+        moveDrag = {
+          kind: 'roomedge', loopKind: 'floor', tag: deck, before: { ...deck, points: deck.points.slice() },
+          points: deck.points.slice(), index: slide.index, carry: slide.carry, byRail: true,
+          grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false,
+        };
+        moveDrag.magnet = magnetExcluding([...deck.points, ...window.ModelRailings.carryPoints(slide.carry)]);
+        canvas.setPointerCapture(e.pointerId);
+        return;
+      }
+      if (slide) {
+        moveDrag = { kind: 'railslide', ...slide, grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false };
         canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -1000,6 +1044,9 @@
       // A ROOM'S RING SHARES WALL NODES: keeping those in the magnet's
       // "own" list would take the walls standing on them out of reach.
       if (loopKind === 'roomtag') moveDrag.magnet = magnetExcluding(shapedTag.points.filter(p => !wallsOnCorner(p).length));
+      // A DECK'S EDGE CARRIES ITS LOAD (jb, 3 Dec 2026), model/25.
+      if (loopKind === 'floor' && window.ModelRailings?.deckEdgeCarry) moveDrag.carry = window.ModelRailings.deckEdgeCarry(shapedTag, edgeHeld);
+      if (moveDrag.carry) moveDrag.magnet = magnetExcluding([...shapedTag.points, ...window.ModelRailings.carryPoints(moveDrag.carry)]);
       canvas.setPointerCapture(e.pointerId);
       return;
     }
@@ -1088,7 +1135,7 @@
     // than a conflict resolved.
     const slide = corner || endGrip ? null : openingBodyAt(at);
     if (slide) {
-      const host = walls().find(wall => String(wall.id) === String(slide.wallId));
+      const host = openingWallsHere().find(wall => String(wall.id) === String(slide.wallId));
       if (host) {
         moveDrag = {
           kind: 'opening', opening: slide, host,
@@ -1108,6 +1155,14 @@
     // After the opening, before the wall body, for the opening's reason: a
     // fixture already in the selection is a grab, and it beats the wall it
     // stands against. fixtureMoveBegin / fixtureMoveTo say what moves.
+    // THE SINK OF A PICKED ISLAND slides along it (jb, 2 Dec 2026), the
+    // island staying put: islandSinkAt / islandSinkTo in model/11.
+    const sinkGrab = endGrip || corner || slide ? null : islandSinkAt(at);
+    if (sinkGrab) {
+      moveDrag = { ...islandSinkBegin(sinkGrab, at), sx: e.clientX, sy: e.clientY, active: false };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     const fixtureGrab = endGrip ? endGrip.fixture : corner || slide ? null : fixtureBodyAt(at);
     // TWO OR MORE FIXTURES IN HAND GO TOGETHER (jb, 1 Dec 2026), the one
     // under the hand among them -- the MOVE verb's block (fixtureSetSlide).
@@ -1267,6 +1322,8 @@
         const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
         if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
         if (md.kind === 'railpost') { window.ModelRailings.postDragTo(md, raw); paint(); return; }
+        if (md.kind === 'railend') { window.ModelRailings.endDragTo(md, raw); cursorWorld = raw; paint(); return; }
+        if (md.kind === 'railslide') { window.ModelRailings.slideTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'deckstair') { window.ModelDeckStairs.dragTo(md, raw); paint(); return; }
         if (md.kind === 'windowwell') { window.ModelWindowWells.dragTo(md, raw); paint(); return; }
         if (md.kind === 'gablewall') { gableWallDragTo(md, raw); cursorWorld = raw; paint(); return; }
@@ -1429,6 +1486,10 @@
           md.lit = caught ? caught.lit : null;
           md.cursor = raw;
           const mk = md.loopKind === 'floor' ? p => ({ x: p.x, y: 0, z: p.z }) : p => ({ x: p.x, z: p.z });
+          // A DECK'S LOAD (jb, 3 Dec 2026), model/25: its railings, stair
+          // and posts ride the edge; a railing that would shrink to nothing
+          // holds the edge where it last was.
+          if (md.carry && !window.ModelRailings.carryTo(md.carry, dist)) { paint(); return; }
           md.points = slideLoopEdge(pts, i, dist, mk);
           md.tag.points = md.points;
           md.moved = Math.abs(dist) > 1e-9;
@@ -1536,6 +1597,7 @@
           return;
         }
         if (md.kind === 'fixture') { fixtureMoveTo(md, raw); carryFixtureLinks(md); paint(); return; }
+        if (md.kind === 'islandsink') { islandSinkTo(md, raw); paint(); return; }
         if (md.kind === 'fixtures') { fixtureSetTo(md, raw); paint(); return; }
         if (md.kind === 'opening') {
           const G = window.DraftGeometry2D;
@@ -1564,7 +1626,7 @@
           // was briefly impossible -- and would stay impossible if the drag
           // ended off-canvas.
           const clamped = caught ? { offset: caught.offset } : G.clampOpeningToWall(wall, along, md.opening.width, {
-            walls: walls(),
+            walls: openingHostSiblings(wall),
             thicknessFt: openingThicknessFt(),
           });
           if (clamped && clamped.offset !== md.opening.offset) {
@@ -1927,6 +1989,15 @@
         paint();
         return;
       }
+      // A RAILING'S END or THE RUN SLID ALONE (model/25).
+      if (md.kind === 'railend' || md.kind === 'railslide') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (md.kind === 'railend') window.ModelRailings.endDragEnd(md);
+        else window.ModelRailings.slideEnd(md);
+        paint();
+        return;
+      }
       // A RAILING'S POST (model/25): dragged along it, or only pressed.
       if (md.kind === 'railpost') {
         moveDrag = null;
@@ -2093,7 +2164,7 @@
             const crossed = window.DraftGeometry2D.selfIntersects(pts);
             // PULLED ACROSS ITSELF, IT IS TWO (jb, 14 Nov 2026, ArchiCAD's
             // way): the lobes become their own shapes or floors, both picked.
-            const split = crossed && md.loopKind !== 'ground' ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
+            const split = crossed && md.loopKind !== 'ground' && !md.carry ? splitCrossedLoopItem(tag, md.loopKind, pts, md.before) : null;
             if (split) {
               markDirty();
               setSelection(split.map(item => ({ type: md.loopKind, item })));
@@ -2101,14 +2172,15 @@
                 + ` (${split.map(piece => roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(piece.points))).join(' and ')}). UNDO joins them back.`);
             } else if (crossed) {
               tag.points = md.before.points;
+              if (md.carry) window.ModelRailings.carryBack(md.carry);
               sayOnStrip('That push would make the shape cross itself, so it goes back.');
             } else {
               tag.points = pts;
               if (md.loopKind === 'hole' && stairWellHole(tag)) tag.handShaped = true;
-              undoStack.push({ kind: 'props', edits: [{ item: tag, before: md.before }] });
+              undoStack.push({ kind: 'props', edits: [{ item: tag, before: md.before }, ...(md.carry ? window.ModelRailings.carryEdits(md.carry) : [])] });
               markDirty();
               const jogged = pts.length > md.before.points.length;
-              sayOnStrip(`Edge ${md.dist > 0 ? 'pushed' : 'pulled'} ${feetLabel(Math.abs(md.dist))}${jogged ? ', a jog made at the break' : ''} — `
+              sayOnStrip(`${md.byRail ? 'Deck edge' : 'Edge'} ${md.dist > 0 ? 'pushed' : 'pulled'} ${feetLabel(Math.abs(md.dist))}${jogged ? ', a jog made at the break' : ''}${md.carry ? window.ModelRailings.carrySays(md.carry) : ''} — `
                 + `${md.loopKind === 'roomtag' ? (tag.name || 'the room') : md.loopKind === 'floor' ? 'the floor' : md.loopKind === 'ground' ? 'the ground' : md.loopKind === 'hole' ? 'the opening' : 'the shape'} is ${roomTagEnv().areaLabel(window.DraftDrawingFormat.loopAreaSqFt(pts))}. UNDO puts it back.${md.loopKind === 'hole' ? tallWallNote(tag) : ''}`);
             }
           } else {
@@ -2201,10 +2273,22 @@
           return;
         }
         if (md.kind === 'fixtures') {
-          fixtureSetRelease(md);
+          const typed = typedMidDrag ? lengthBox.value : null;
+          const pushed = fixtureSetRelease(md);
+          // A TYPED LENGTH MAY FINISH IT, as it does a SELECT drag of a wall.
+          moveTyped = md.moved ? { drag: true, fixtures: md, pushed, step: undoStack[undoStack.length - 1] } : null;
+          if (typed != null) { lengthBox.disabled = false; lengthBox.value = typed; }
           moveDrag = null;
           if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
           setSelection([...selection]);
+          finishTypedMidDrag();
+          paint();
+          return;
+        }
+        if (md.kind === 'islandsink') {
+          islandSinkRelease(md);
+          moveDrag = null;
+          if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
           paint();
           return;
         }
@@ -2661,7 +2745,11 @@
     const typing = e.target instanceof HTMLElement
       && (e.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName));
     if (typing) return;
-    if (e.key === '0') { noteView(true); fit(); paint(); }
+    // NOT WHILE SOMETHING IS IN HAND: a fit mid-drag sends what is held
+    // off to wherever the hand now points on the refitted sheet (jb, 2 Dec
+    // 2026: a vanity block flung up past the E2 marks).
+    const heldNow = !!((moveDrag && moveDrag.active) || moveState?.drag);
+    if (e.key === '0' && !heldNow) { noteView(true); fit(); paint(); }
     // THE VIEW KEYS (Movie, 27 Oct, ARCHICAD's): Ctrl+' fits as 0 does,
     // Ctrl+[ / Ctrl+] step back and on through the zooms, Shift+F2 / Ctrl+F2
     // (and Page Up / Page Down) go up and down a level, F3 opens the 3D

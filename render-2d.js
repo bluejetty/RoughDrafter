@@ -404,8 +404,10 @@ if (!window.DraftRender2D) {
       ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
     });
 
-    // Centreline endpoint dots
-    if (!preview) {
+    // Centreline endpoint dots -- an editing mark, not drawing content
+    // (jb, 3 Dec 2026: "lets not show those, just for editing not on
+    // printin"). A LAYOUT sheet, its print and its PDF pass isPrinting.
+    if (!preview && !env.isPrinting) {
       ctx.fillStyle = wallEdge;
       const DOT_R = 2.5;
       [seg.start, seg.end].forEach(pt => {
@@ -2055,7 +2057,64 @@ if (!window.DraftRender2D) {
   // THE METRICS, shared by the painter and the editor's pick box so the box
   // always covers what is drawn: font sizes, the line step, the block's
   // corners about the point before any turn, and the turned quad on screen.
+  // ── AN AREA STAMP'S ROWS (jb, 3 Dec 2026) ───────────────────────────
+  // A room tag carrying `stamp` draws its rows, each a name over its
+  // figure in the tag's own two letterings, laid out INSIDE the one block:
+  // a COLUMN, a ROW, or a GRID two wide. The block is pinned to the tag's
+  // point by its JUSTIFY point (one of nine), so at any scale the rows keep
+  // their spacing and the block grows away from that point. The rows' words
+  // come from the page (`env.stampCells`, area-stamp.js).
+  const STAMP_GAP_X = 16, STAMP_GAP_Y = 5;
+  const STAMP_ANCHOR_X = { tl: 0, l: 0, bl: 0, t: 0.5, c: 0.5, b: 0.5, tr: 1, r: 1, br: 1 };
+  const STAMP_ANCHOR_Y = { tl: 0, t: 0, tr: 0, l: 0.5, c: 0.5, r: 0.5, bl: 1, b: 1, br: 1 };
+  function stampLayout(ctx, tag, env, namePx, subPx, nameH, subH, k) {
+    const cells = (env && typeof env.stampCells === 'function' ? env.stampCells(tag) : null) || [];
+    if (!cells.length) cells.push({ label: 'AREAS', value: '\u2014', total: false });
+    const arrange = tag.stamp.arrange === 'row' || tag.stamp.arrange === 'grid' ? tag.stamp.arrange : 'column';
+    const cols = arrange === 'row' ? cells.length : arrange === 'grid' ? Math.min(2, cells.length) : 1;
+    const rows = Math.ceil(cells.length / cols);
+    ctx.save();
+    const widths = cells.map(cell => {
+      ctx.font = tagFontCss(tag, namePx, false);
+      let w = ctx.measureText(String(cell.label || '')).width;
+      ctx.font = tagFontCss(tag, subPx, true);
+      w = Math.max(w, ctx.measureText(String(cell.value || '')).width);
+      return w;
+    });
+    ctx.restore();
+    const colW = Array.from({ length: cols }, (_, c) => Math.max(0, ...widths.filter((_, i) => i % cols === c)));
+    const gapX = STAMP_GAP_X * k, gapY = STAMP_GAP_Y * k;
+    const cellH = nameH + 1 + subH;
+    const W = colW.reduce((a, b) => a + b, 0) + gapX * (cols - 1);
+    const H = rows * cellH + gapY * (rows - 1);
+    const anchor = Object.prototype.hasOwnProperty.call(STAMP_ANCHOR_X, tag.anchor) ? tag.anchor : 'c';
+    const x0 = -W * STAMP_ANCHOR_X[anchor], y0 = -H * STAMP_ANCHOR_Y[anchor];
+    const placed = cells.map((cell, i) => {
+      const c = i % cols, r = Math.floor(i / cols);
+      const left = x0 + colW.slice(0, c).reduce((a, b) => a + b, 0) + gapX * c;
+      return { ...cell, cx: left + colW[c] / 2, ty: y0 + r * (cellH + gapY) };
+    });
+    return { cells: placed, x0, y0, W, H, cellH, arrange };
+  }
   function roomTagMetrics(ctx, s, tag, env, pxPerFt) {
+    if (tag && tag.stamp) {
+      const world = Number(tag.heightFt) > 0 && Number(pxPerFt) > 0;
+      const ink = env && Number.isFinite(env.inkScale) && env.inkScale > 0 ? env.inkScale : 1;
+      const namePx = world ? Number(tag.heightFt) * pxPerFt * NOTE_EM_PER_CAP : TAG_NAME_PX * ink;
+      const k = namePx / TAG_NAME_PX;
+      const subPx = TAG_SUB_PX * k, nameH = TAG_NAME_H * k, subH = TAG_SUB_H * k;
+      const stamp = stampLayout(ctx, tag, env, namePx, subPx, nameH, subH, k);
+      const angle = -(Number(tag.rot) || 0);
+      const cos = Math.cos(angle), sin = Math.sin(angle);
+      const pad = 3 * k;
+      const L = stamp.x0 - pad, R = stamp.x0 + stamp.W + pad, T = stamp.y0 - pad, B = stamp.y0 + stamp.H + pad;
+      const quad = [[L, T], [R, T], [R, B], [L, B]]
+        .map(([x, y]) => ({ x: s.x + x * cos - y * sin, y: s.y + x * sin + y * cos }));
+      const xs = quad.map(p => p.x), ys = quad.map(p => p.y);
+      return { label: '', lines: [], area: false, world, namePx, subPx, nameH, subH, w: stamp.W,
+        top: stamp.y0, bottom: stamp.y0 + stamp.H, x0: stamp.x0, angle, pad, quad, stamp,
+        left: Math.min(...xs), right: Math.max(...xs), topY: Math.min(...ys), bottomY: Math.max(...ys) };
+    }
     const label = String(tag.name || '') + (env.suffixFor ? env.suffixFor(tag) : '');
     const lines = roomTagLines(tag, env);
     const world = Number(tag.heightFt) > 0 && Number(pxPerFt) > 0;
@@ -2072,15 +2131,21 @@ if (!window.DraftRender2D) {
     lines.forEach(line => { w = Math.max(w, ctx.measureText(String(line)).width); });
     ctx.restore();
     const area = lines.length > 0;
-    const top = area ? -nameH : -nameH / 2;
-    const bottom = area ? 1 + subH * lines.length : nameH / 2;
+    const top0 = area ? -nameH : -nameH / 2;
+    const bottom0 = area ? 1 + subH * lines.length : nameH / 2;
+    // JUSTIFY (jb, 3 Dec 2026): the block slid so its chosen point of nine
+    // sits on the tag's point. No anchor leaves it where it always was.
+    const anchored = Object.prototype.hasOwnProperty.call(STAMP_ANCHOR_X, tag.anchor);
+    const ox = anchored ? -(-w / 2 + w * STAMP_ANCHOR_X[tag.anchor]) : 0;
+    const oy = anchored ? -(top0 + (bottom0 - top0) * STAMP_ANCHOR_Y[tag.anchor]) : 0;
+    const top = top0 + oy, bottom = bottom0 + oy, x0 = -w / 2 + ox;
     const angle = -(Number(tag.rot) || 0);
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const pad = 3 * k;
-    const quad = [[-w / 2 - pad, top - pad], [w / 2 + pad, top - pad], [w / 2 + pad, bottom + pad], [-w / 2 - pad, bottom + pad]]
+    const quad = [[x0 - pad, top - pad], [x0 + w + pad, top - pad], [x0 + w + pad, bottom + pad], [x0 - pad, bottom + pad]]
       .map(([x, y]) => ({ x: s.x + x * cos - y * sin, y: s.y + x * sin + y * cos }));
     const xs = quad.map(p => p.x), ys = quad.map(p => p.y);
-    return { label, lines, area, world, namePx, subPx, nameH, subH, w, top, bottom, angle, pad, quad,
+    return { label, lines, area, world, namePx, subPx, nameH, subH, w, top, bottom, x0, ox, oy, angle, pad, quad,
       left: Math.min(...xs), right: Math.max(...xs), topY: Math.min(...ys), bottomY: Math.max(...ys) };
   }
   // The box on screen a tag covers (a turned tag's bounding box), for a page
@@ -2136,7 +2201,7 @@ if (!window.DraftRender2D) {
     ctx.translate(s.x, s.y);
     if (m.angle) ctx.rotate(m.angle);
     if (tag.fill || tag.outline) {
-      const bx = -m.w / 2 - m.pad, by = m.top - m.pad, bw = m.w + 2 * m.pad, bh = m.bottom - m.top + 2 * m.pad;
+      const bx = m.x0 - m.pad, by = m.top - m.pad, bw = m.w + 2 * m.pad, bh = m.bottom - m.top + 2 * m.pad;
       ctx.beginPath();
       ctx.rect(bx, by, bw, bh);
       if (tag.fill && env.fillColor) {
@@ -2153,6 +2218,21 @@ if (!window.DraftRender2D) {
         ctx.stroke();
       }
     }
+    if (m.stamp) {
+      // EACH ROW: its name, and its figure under it in the smaller letter.
+      ctx.textAlign = 'center';
+      ctx.fillStyle = env.color;
+      m.stamp.cells.forEach(cell => {
+        ctx.textBaseline = 'top';
+        ctx.font = tagFontCss(tag, m.namePx, false);
+        if (m.namePx >= 2) ctx.fillText(String(cell.label || ''), cell.cx, cell.ty);
+        ctx.font = tagFontCss(tag, m.subPx, true);
+        if (m.subPx >= 2) ctx.fillText(String(cell.value || ''), cell.cx, cell.ty + m.nameH + 1);
+      });
+      ctx.restore();
+      return { tag, x: s.x, y: s.y, w: m.w, left: m.left, right: m.right, top: m.topY, bottom: m.bottomY };
+    }
+    if (m.ox || m.oy) ctx.translate(m.ox, m.oy);
     ctx.textAlign = 'center';
     ctx.fillStyle = env.color;
     ctx.font = tagFontCss(tag, m.namePx, false);
@@ -2369,6 +2449,35 @@ if (!window.DraftRender2D) {
     });
     return parts;
   };
+  // ── THE JOINTS UNDER ONE TOP, DOTTED (jb, 2 Dec 2026: "can we show dotted
+  // lines where the seperation of cabinets under countertop (not solid)") ──
+  //
+  // Where two pieces stand side by side under one top -- kitchen cabinets
+  // under the counter, vanities and VANITY DRAWERS under theirs -- the line
+  // between them is the box below the top, hidden: drawn in the light dotted
+  // under-counter line the dishwasher and the island cabinet wear. An end
+  // standing against a stove, a fridge or a full-height cabinet, or against
+  // nothing, keeps its line. Found by footprint, not by wall, so the CORNER
+  // cabinet's leg meeting the run on the other wall is a joint too.
+  const UNDER_TOP_KINDS = Object.freeze(['cabinet', 'sinkbase', 'drawerbase', 'doorbase', 'cornerbase', 'dish', 'island',
+    'vanity', 'vanitydrawers']);
+  const UNDER_TOP_REACH_FT = 1 / 12;
+  function underTopRings(fixture, env) {
+    const others = Array.isArray(env.fixtures) ? env.fixtures : null;
+    if (!others || typeof env.fixtureGeometry !== 'function') return [];
+    return others.flatMap(o => {
+      if (!o || o === fixture || !UNDER_TOP_KINDS.includes(o.kind)) return [];
+      if (fixture.levelId != null && o.levelId != null && String(o.levelId) !== String(fixture.levelId)) return [];
+      const g = asPiece(env.fixtureGeometry(o));
+      if (!g || g.tub || !g.frame) return [];
+      return MELD_KINDS.includes(o.kind) ? counterRings(o, g, 0)
+        : [geoRect(g, g.alongStart, g.alongEnd, g.backOff, g.frontOff)];
+    });
+  }
+  // Does the end at `along` -- `out` the way off the piece, -1 or 1 -- stand
+  // against another piece under a top? Tried an inch past it, `across` in.
+  const endUnderTop = (geo, along, out, across, rings) => rings.length > 0
+    && rings.some(r => insideRing(geo.frame.at(along + out * UNDER_TOP_REACH_FT, across), r));
   // A PIECE'S COUNTER, as rings in plan feet: none for a piece not under one.
   function counterRings(fixture, geo, overhang, cuts = []) {
     if (!geo || geo.tub || !MELD_KINDS.includes(fixture.kind)) return [];
@@ -2767,7 +2876,21 @@ if (!window.DraftRender2D) {
     // cabinet beside it still reads.
     const fullHt = kind === 'tallcab' && env.meldCounters === true;
     const melded = fullHt || (env.meldCounters === true && MELD_KINDS.includes(kind));
-    const joined = !melded && !geo.piece && COUNTER_KINDS.includes(kind) ? counterJoints(fixture, geo, a0, a1, env) : null;
+    // Each end of a piece under a top: 'under' against another piece under
+    // the same top (dotted), 'light' against a counter piece on the old
+    // board's light joint, false a free end.
+    const isVanity = kind === 'vanity' || kind === 'vanitydrawers';
+    const across0 = cBack + (cFront - cBack) * 0.25;
+    let joined = null;
+    if (!melded && !geo.piece && COUNTER_KINDS.includes(kind)) {
+      const j = counterJoints(fixture, geo, a0, a1, env);
+      joined = j && { start: j.start && 'light', end: j.end && 'light' };
+    } else if (isVanity && !geo.piece && geo.frame) {
+      const rings = underTopRings(fixture, env);
+      const start = endUnderTop(geo, a0, -1, across0, rings) && 'under';
+      const end = endUnderTop(geo, a1, 1, across0, rings) && 'under';
+      joined = start || end ? { start, end } : null;
+    }
     if (melded) {
       const c = kind === 'cornerbase' && geo.cornerAlong != null ? (geo.cornerAlong > geo.legAlong ? 1 : -1) : 0;
       const far = c > 0 ? a0 : a1;
@@ -2778,7 +2901,30 @@ if (!window.DraftRender2D) {
       ctx.fill();
       // AN ISLAND'S CABINET IS UNDER ITS COUNTER: dotted (jb, 1 Dec 2026).
       if (kind === 'island') underCounter(() => rect(a0, a1, cBack, cFront));
-      else { ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; ctx.stroke(); ctx.restore(); }
+      else if (fullHt || !geo.frame) { ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; ctx.stroke(); ctx.restore(); }
+      else {
+        // The box light, as before, but an end against another piece under
+        // the counter dotted (jb, 2 Dec 2026).
+        const rings = underTopRings(fixture, env);
+        const edges = c
+          ? [[[geo.cornerAlong, cBack], [far, cBack], false],
+            [[far, cBack], [far, cFront], endUnderTop(geo, far, far === a0 ? -1 : 1, across0, rings)],
+            [[far, cFront], [geo.legAlong, cFront], false],
+            [[geo.legAlong, cFront], [geo.legAlong, geo.legOff],
+              endUnderTop(geo, geo.legAlong, -c, (cFront + geo.legOff) / 2, rings)],
+            [[geo.legAlong, geo.legOff], [geo.cornerAlong, geo.legOff], false],
+            [[geo.cornerAlong, geo.legOff], [geo.cornerAlong, cBack], false]]
+          : [[[a0, cBack], [a1, cBack], false], [[a1, cBack], [a1, cFront], endUnderTop(geo, a1, 1, across0, rings)],
+            [[a1, cFront], [a0, cFront], false], [[a0, cFront], [a0, cBack], endUnderTop(geo, a0, -1, across0, rings)]];
+        const trace = list => {
+          ctx.beginPath();
+          list.forEach(([p, q]) => { const A = P(p[0], p[1]), B = P(q[0], q[1]); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); });
+        };
+        ctx.save(); ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45;
+        trace(edges.filter(e => !e[2])); ctx.stroke(); ctx.restore();
+        const dotted = edges.filter(e => e[2]);
+        if (dotted.length) underCounter(() => trace(dotted));
+      }
     } else if (kind === 'island') {
       // Drawn whole below: the counter, then what stands under it.
     } else if (kind !== 'toilet' && !PEDESTAL_KINDS.includes(kind) && !joined && !window.DraftFixtureGeometry?.isBuiltIn?.(fixture)) {
@@ -2794,9 +2940,10 @@ if (!window.DraftRender2D) {
       rect(a0, a1, cBack, cFront); ctx.fill();
       const seg = (p, q) => { const A = P(p[0], p[1]), B = P(q[0], q[1]); ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke(); };
       seg([a0, cBack], [a1, cBack]); seg([a0, cFront], [a1, cFront]);
-      [[a0, joined.start], [a1, joined.end]].forEach(([a, light]) => {
+      [[a0, joined.start], [a1, joined.end]].forEach(([a, how]) => {
+        if (how === 'under') { underCounter(() => { const A = P(a, cBack), B = P(a, cFront); ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); }); return; }
         ctx.save();
-        if (light) { ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; }
+        if (how) { ctx.lineWidth = 0.5; ctx.globalAlpha *= 0.45; }
         seg([a, cBack], [a, cFront]);
         ctx.restore();
       });
@@ -5253,7 +5400,11 @@ if (!window.DraftRender2D) {
       const sa = toS(a), sb = toS(b);
       ctx.beginPath(); ctx.moveTo(sa.x, sa.y); ctx.lineTo(sb.x, sb.y); ctx.stroke();
     });
-    const [gwa, gwb] = geoInfo.glazing;
+    // A basement window set to the depth of the wall over it (jb, 3 Dec
+    // 2026): its panes and frame blocks in that wall's plane, the rest of
+    // the concrete the open return round it.
+    const unit = opening.type === 'window' && options.geometry.unit ? options.geometry.unit : null;
+    const [gwa, gwb] = unit ? unit.glazing : geoInfo.glazing;
     const glazeRun = Math.hypot(gwb.x - gwa.x, gwb.z - gwa.z) || 1;
     const gux = (gwb.x - gwa.x) / glazeRun, guz = (gwb.z - gwa.z) / glazeRun;
     const gnx = -guz, gnz = gux;
@@ -5266,7 +5417,7 @@ if (!window.DraftRender2D) {
         const b = toS({ x: gwb.x + gnx * off, z: gwb.z + gnz * off });
         ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
       });
-      const halfDepth = Math.max(...geoInfo.corners.map(corner =>
+      const halfDepth = unit ? unit.halfDepth : Math.max(...geoInfo.corners.map(corner =>
         Math.abs((corner.x - geoInfo.center.x) * gnx + (corner.z - geoInfo.center.z) * gnz)));
       const poke = halfDepth + 0.5 / 12;
       const frameAlong = 2 / 12;

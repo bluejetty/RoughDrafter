@@ -564,6 +564,35 @@
   function bgWalls() {
     return bgEntries().flatMap(entry => withBg(entry, () => walls())).concat(basementGhostWalls());
   }
+  // AND THE REST OF WHAT THE BACKGROUND DRAWS (jb, 2 Dec 2026, a wall end
+  // on the main floor beside the faint floor outline of its FLOOR LAYOUT lit
+  // as BG: "can i make the background corners snap for positioning walls
+  // etc"). paintBackgrounds draws a BG layer's floors, roofs and lines as
+  // well as its walls, but only the walls' ends and face corners caught: a
+  // floor's or roof's corner and a line's ends were ink and nothing else.
+  // They are nodes now, as the BG walls' ends are -- snaps only, never
+  // picked, and the nearer of a BG node and this level's own wins as it
+  // always has (the one snap rule).
+  let bgPointCache = { key: null, list: [] };
+  function bgSnapPoints() {
+    if (!drawing || ghostLevelId != null || ghostViewId != null) return [];
+    const entries = bgEntries();
+    if (!entries.length) return [];
+    const key = `${modelEpoch}|${activeLevelId()}|${activeViewId() || ''}|${[...bgLayers].join(',')}`;
+    if (bgPointCache.key === key) return bgPointCache.list;
+    const out = [];
+    const add = p => {
+      if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
+      if (out.some(o => Math.abs(o.x - p.x) < 1e-6 && Math.abs(o.z - p.z) < 1e-6)) return;
+      out.push({ x: p.x, y: 0, z: p.z });
+    };
+    entries.forEach(entry => withBg(entry, () => {
+      [...floors(), ...roofs()].forEach(loop => (loop.points || []).forEach(add));
+      lines().forEach(line => { add(line.start); add(line.end); });
+    }));
+    bgPointCache = { key, list: out };
+    return out;
+  }
   // AND ON THE BASEMENT PLAN, THE FOUNDATION WALLS IT GHOSTS (jb, 19 Nov
   // 2026, drawing a basement wall along the foundation's inside face: "can
   // we make the interior wall corners NODES ... for lines area etc too floor
@@ -579,6 +608,33 @@
     ghostViewId = 'foundation';
     ghostKeep = item => item.body !== 'garage';
     try { return walls(); } finally { ghostViewId = null; ghostKeep = was; }
+  }
+  // ── THE WALLS WHOSE DOORS AND WINDOWS THIS PLAN DRAWS, AND PICKS ─────
+  // (jb, 3 Dec 2026: "i can't select or move the windows in the BASEMENT
+  // plan ... only can do that in FOUNDATION PLAN, can you make it possible
+  // on both"). The BASEMENT plan draws the foundation walls under it and the
+  // windows in them (model/02 paintWalls, paintBasementFoundationGhost), but
+  // a press, a slide and the DIMENSION's snap asked the plan's own walls
+  // only. These are the plan's own walls and the foundation walls it shows,
+  // each once: a window in one is picked, slid and dimensioned here as on
+  // FOUNDATION, and it is the one window, whichever plan it was edited on.
+  function openingWallsHere() {
+    const out = [];
+    const seen = new Set();
+    [...walls(), ...basementFoundationWalls(), ...basementGhostWalls()].forEach(w => {
+      const id = String(w?.id ?? '');
+      if (!w || seen.has(id)) return;
+      seen.add(id);
+      out.push(w);
+    });
+    return out;
+  }
+  // The walls an opening's wall is joined with, for the bearing rule
+  // (clampOpeningToWall): its own level and view's, whichever plan is up.
+  function openingHostSiblings(host) {
+    if (!host) return walls();
+    return (drawing?.walls || []).filter(w => Number(w.levelId) === Number(host.levelId)
+      && (w.view || 'plan') === (host.view || 'plan'));
   }
   // ── EVERY POST THIS PLAN DRAWS IS A NODE (jb, 19 Nov 2026, drawing a
   // basement wall from a telepost under the floor beam above: "can i also
@@ -797,13 +853,17 @@
   // fonts are the painter's own (render-2d.js drawRoomTag2D).
   // THE PAINTER'S OWN ENV, so the lines the box covers are the lines drawn:
   // the size as typed, and the AREA a shaped tag measures (Movie, 23 Oct).
+  const roomTagAreaLabel = sqFt => (metric()
+    ? `${(Math.round(sqFt * 0.09290304 * 10) / 10).toLocaleString('en-US')} m\u00b2`
+    : `${Math.round(sqFt).toLocaleString('en-US')} SQ FT`);
   const roomTagEnv = () => ({
     color: skin['draw-note'],
     fillColor: skin['surface-page'],
     areaFor: tag => tag.size || '',
-    areaLabel: sqFt => (metric()
-      ? `${(Math.round(sqFt * 0.09290304 * 10) / 10).toLocaleString('en-US')} m\u00b2`
-      : `${Math.round(sqFt).toLocaleString('en-US')} SQ FT`),
+    areaLabel: roomTagAreaLabel,
+    // A BUILDING AREA TAG's rows (jb, 3 Dec 2026), area-stamp.js.
+    stampCells: tag => (window.DraftAreaStamp
+      ? window.DraftAreaStamp.cells(tag, drawing, { metric: metric(), areaLabel: roomTagAreaLabel }) : []),
   });
   const roomTagBox = tag => {
     const R = window.DraftRender2D;

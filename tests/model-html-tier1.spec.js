@@ -523,6 +523,12 @@ test.describe('MODEL.html tier 1', () => {
       // proto/bone-wallet-harness.js on the arithmetic. Carrying the rules
       // here instead would have given one economy two sets of books.
       './bone-wallet.js',
+      // locked-copy.js (jb, 3 Dec 2026): a locked copy saved on the 3D page
+      // opens here as its drawing with the drafter's code on the NOTES pad,
+      // or goes to the 3D page without it. Its own spec is
+      // tests/model-locked-copy.spec.js. It builds nothing 3D: the house in
+      // the file was built on the 3D page.
+      './locked-copy.js',
       './premade-plans.js',
       // tour.js joined for the RISING REVEAL (board #283), and by this list's
       // own rule it is the kind of entry to grow by: it stops a rule having a
@@ -604,6 +610,8 @@ test.describe('MODEL.html tier 1', () => {
       './level-lock.js', './stair-geometry.js',
       // DECK STAIR's record and numbers (jb, 30 Nov 2026), deck-stairs.js.
       './deck-stairs.js',
+      // DECK SKIRT's runs and numbers (jb, 2 Dec 2026), deck-skirt.js.
+      './deck-skirt.js',
       // WINDOW WELL's record and numbers (jb, 2 Dec 2026), window-wells.js.
       './window-wells.js',
       // A STAIR BY HAND (Movie, 25 Oct): the downward record for a press, an
@@ -655,6 +663,10 @@ test.describe('MODEL.html tier 1', () => {
       // use. Both define an object and stop; nothing paints with them until a
       // drawing carries a hologram, so a file without one pays two requests
       // and no startup work.
+      // THE BUILDING AREA TAG's rows (jb, 3 Dec 2026): areas.js measures a
+      // level's floor as the REAL ESTATE box does, area-stamp.js says what
+      // each row prints.
+      './areas.js', './area-stamp.js',
       './plan-composition.js', './layout-plan.js',
       // And what is drawn from a hologram -- its existing plan less its
       // DEMO, the DEMO dashed -- shared with the LAYOUT sheets (8 Oct).
@@ -718,6 +730,8 @@ test.describe('MODEL.html tier 1', () => {
       './model/27-pony-walls.js',
       // WINDOW WELL: outside a basement window (jb, 2 Dec 2026).
       './model/28-window-wells.js',
+      // DECK SKIRT: OBJ / PROP row and the ground under it (jb, 2 Dec 2026).
+      './model/29-deck-skirt.js',
       // traffic-counter.js is the app's one deliberate off-site voice, and it
       // has been on every other page since it was written -- index, PROJECT,
       // SETTINGS, STANDARDS, SPECS, both DC pages. This page carried the SLOT

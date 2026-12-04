@@ -2,8 +2,9 @@
 // "can we make these viewports so the user can place them and add or delete
 // more. also would like to double click the floor plans to change scale and
 // layers"; "allow the user to place and move around a logo and maybe a text
-// box ... company name and or address / phone number"; "hug"; "undo good
-// idea and redo").
+// box ... company name and or address / phone number"; "undo good idea and
+// redo"). The 28 Nov "hug" gave way on 3 Dec 2026 to CONSTRUCTION LAYOUT's
+// window: see realestate-viewport-handling.spec.js.
 //
 // Read through window.__rpSheet(), the arrangement as the page holds it, and
 // through the drawing in browser storage, which is what a saved file carries.
@@ -54,6 +55,19 @@ async function centreOf(page, id) {
   const b = boxOf(await sheetNow(page), id);
   return pagePt(page, b.x + b.w / 2, b.y + b.h / 2);
 }
+// A press on a viewport's BORDER moves it (inside a plan pans the drawing):
+// a quarter along its top edge (the middle is a grip), a hair inside.
+async function borderOf(page, id) {
+  const b = boxOf(await sheetNow(page), id);
+  const p = await pagePt(page, b.x + b.w / 4, b.y);
+  return { x: p.x, y: p.y + 2 };
+}
+// The item's right-click menu, then one of its commands.
+async function menuItem(page, id, key) {
+  const at = await centreOf(page, id);
+  await page.mouse.click(at.x, at.y, { button: 'right' });
+  await page.locator(`#rp-menu [data-menu-item="${key}"]`).click();
+}
 async function dragBy(page, from, dxIn, dyIn) {
   const s = await sheetNow(page);
   const box = await page.locator('#sheet').boundingBox();
@@ -81,7 +95,7 @@ test('an old drawing opens as it always did, and nothing is written until the sh
 test('drag a viewport: it moves, the sheet becomes the drafter\'s, and it opens there again', async ({ page }) => {
   const errors = await openSheet(page);
   const before = boxOf(await sheetNow(page), 'plan-3');
-  await dragBy(page, await centreOf(page, 'plan-3'), 1, -0.5);
+  await dragBy(page, await borderOf(page, 'plan-3'), 1, -0.5);
   await saved(page);
   const after = boxOf(await sheetNow(page), 'plan-3');
   expect((await sheetNow(page)).arranged).toBe(true);
@@ -140,16 +154,21 @@ test('+ ADD puts on another plan; × and Delete take them off; UNDO and REDO ste
   expect(errors).toEqual([]);
 });
 
-test('double-click a floor plan: a scale makes the box hug the plan, and a layer goes off in that one only', async ({ page }) => {
+test('CHANGE SCALE keeps the window; FIT WINDOW sizes it round the plan; a layer goes off in that one only', async ({ page }) => {
   const errors = await openSheet(page);
-  const at = await centreOf(page, 'plan-3');
-  await page.mouse.dblclick(at.x, at.y);
+  const was = boxOf(await sheetNow(page), 'plan-3');
+  await menuItem(page, 'plan-3', 'change-scale');
   await expect(page.locator('#rp-card')).toBeVisible();
   await page.locator('[data-scale-list]').selectOption({ label: '1/8" = 1\'-0"' });
   let s = await sheetNow(page);
   const item = s.items.find(it => it.id === 'plan-3');
   expect(item.pif).toBe(1 / 8);
-  // HUG: the box is the plan's own extent at 1/8", plus its pad and title.
+  // THE WINDOW STAYS PUT (jb, 3 Dec 2026): a scale never resizes it.
+  expect(boxOf(s, 'plan-3')).toEqual(was);
+  // FIT WINDOW: the plan's own extent at 1/8", plus its pad and title.
+  await page.locator('#rp-card .rp-card-close').click();
+  await menuItem(page, 'plan-3', 'fit-window');
+  s = await sheetNow(page);
   const box = boxOf(s, 'plan-3');
   const extent = await page.evaluate(async bucket => {
     const file = await window.SharedFileStore.loadSharedFile(bucket);
@@ -160,12 +179,13 @@ test('double-click a floor plan: a scale makes the box hug the plan, and a layer
       wallTypes: WT.WALL_TYPES, legacyWallTypes: WT.LEGACY_WALL_TYPES,
       finishIds: WT.EXTERIOR_FINISHES.map(f => f.id), legacyFinishes: WT.LEGACY_FINISH_IDS,
       finishAnchors: WT.FINISH_ANCHORS, defaultWallTopFt: 8 }) };
-    const b = window.DraftLayoutPlan.planBounds(drawing, 3);
+    const b = window.DraftLayoutPlan.planBounds(drawing, 3, { dims: false });
     return { x: b.maxX - b.minX, z: b.maxZ - b.minZ };
   }, h.STORAGE_BUCKET);
   expect(box.w).toBeCloseTo(extent.x / 8 + 0.24, 3);
   expect(box.h).toBeCloseTo(extent.z / 8 + 0.24 + 0.22, 3);
   // A typed scale works the same.
+  await menuItem(page, 'plan-3', 'change-scale');
   await page.locator('[data-scale-text]').fill('3/16');
   await page.locator('[data-scale-text]').press('Enter');
   s = await sheetNow(page);
@@ -178,7 +198,7 @@ test('double-click a floor plan: a scale makes the box hug the plan, and a layer
   await expect(page.locator('#rp-card [data-layer-group="walls"]')).toHaveAttribute('data-state', 'OFF');
   await page.locator('#rp-card [data-layers-reset]').click();
   expect((await sheetNow(page)).items.find(it => it.id === 'plan-3').layersOff).toBeUndefined();
-  // FIT puts the box back to sizing by hand.
+  // FIT draws the plan to the window again.
   await page.locator('[data-scale-list]').selectOption('0');
   expect((await sheetNow(page)).items.find(it => it.id === 'plan-3').pif).toBe(null);
   expect(errors).toEqual([]);
@@ -202,8 +222,7 @@ test('the walls really go: a plan with WALLS off draws less ink than with them o
     return n;
   });
   const on = await ink();
-  const at = await centreOf(page, 'plan-3');
-  await page.mouse.dblclick(at.x, at.y);
+  await menuItem(page, 'plan-3', 'show-layers');
   await page.locator('#rp-card [data-layer-group="walls"]').click();
   const off = await ink();
   expect(off).toBeLessThan(on * 0.6);
@@ -278,7 +297,9 @@ test('right-click: the item\'s commands, or + ADD at that spot on the paper', as
   const errors = await openSheet(page);
   const at = await centreOf(page, 'plan-5');
   await page.mouse.click(at.x, at.y, { button: 'right' });
-  await expect(page.locator('#rp-menu [data-menu-item="scale-layers"]')).toBeVisible();
+  for (const key of ['show-layers', 'edit-in-model', 'change-scale', 'fit-window', 'copy', 'paste', 'delete', 'to-front', 'to-back']) {
+    await expect(page.locator(`#rp-menu [data-menu-item="${key}"]`)).toBeVisible();
+  }
   await page.locator('#rp-menu [data-menu-item="to-back"]').click();
   expect((await sheetNow(page)).items[0].id).toBe('plan-5');
   // Empty paper: the add menu, the new item centred where it was asked for.
@@ -294,7 +315,7 @@ test('right-click: the item\'s commands, or + ADD at that spot on the paper', as
 
 test('another paper keeps the arrangement, stretched to fit', async ({ page }) => {
   await openSheet(page);
-  await dragBy(page, await centreOf(page, 'plan-3'), 0.5, 0);
+  await dragBy(page, await borderOf(page, 'plan-3'), 0.5, 0);
   await page.selectOption('#paper', 'tabloid-land');
   const s = await sheetNow(page);
   expect(s.paper).toBe('tabloid-land');
@@ -411,4 +432,63 @@ test('the printed sheet carries the company box and leaves the screen\'s dashed 
   expect(seen.words).toContain('MAIN FL');
   expect(seen.words).not.toContain('DOUBLE-CLICK TO TURN');
   expect(seen.dashes).not.toContain('3,3');
+});
+
+// A SLID 3D VIEW IS DRAWN WHOLE (jb, 4 Dec 2026: "i moved over the 3D but the
+// edge of the grass is still cut off on the edge"). The viewer pans its
+// camera for the slid picture, so the house is drawn out to the window's
+// edges -- on screen and on paper -- and the item's camera stays unturned.
+test('a slid 3D view is drawn again, slid, out to the window edges, on screen and on paper', async ({ page }) => {
+  // Every picture the sheet asks the viewer for, with its size and slide.
+  await page.addInitScript(() => {
+    window.__asked = [];
+    let real;
+    Object.defineProperty(window, 'DraftView3dHost', {
+      configurable: true,
+      get: () => real,
+      set: host => {
+        real = Object.freeze({ ...host, picture: async args => {
+          const out = await host.picture(args);
+          window.__asked.push({ w: args.w, shift: args.shift || null, done: !!out });
+          return out;
+        } });
+      },
+    });
+  });
+  const errors = await openSheet(page, HOUSE, { viewer: true });
+  await page.waitForFunction(() => (document.body.dataset.view3dDrawn || '').split(' ').length === 2, null, { timeout: 30000 });
+  // The far right column of the FRONT view's picture area: how much ink.
+  const inkAtRight = () => page.evaluate(b => {
+    const cv = document.getElementById('sheet');
+    const s = window.__rpSheet();
+    const box = s.boxes.find(x => x.id === 'front');
+    const x = Math.round(s.geom.x + (box.x + box.w) * s.geom.k) - 6;
+    const y0 = Math.round(s.geom.y + box.y * s.geom.k) + 6, y1 = Math.round(s.geom.y + (box.y + box.h) * s.geom.k) - 22;
+    const px = cv.getContext('2d').getImageData(x, y0, 1, y1 - y0).data;
+    let ink = 0;
+    for (let i = 0; i < px.length; i += 4) if (px[i] + px[i + 1] + px[i + 2] < 700) ink += 1;
+    return ink;
+  });
+  await dragBy(page, await centreOf(page, 'front'), -1.2, 0);
+  const slide = (await sheetNow(page)).items.find(it => it.id === 'front').slide;
+  expect(slide.x).toBeCloseTo(-1.2, 1);
+  // A new picture asked for at that slide, as parts of the picture's width.
+  await page.waitForFunction(() => window.__asked.some(a => a.done && a.shift && a.shift.x < -0.2), null, { timeout: 20000 });
+  expect((await sheetNow(page)).items.find(it => it.id === 'front').camera).toBe(null);
+  // The grass reaches the window's right edge: no blank strip where the old
+  // picture ended.
+  await expect.poll(inkAtRight, { timeout: 10000 }).toBeGreaterThan(5);
+  // ON PAPER the sharp picture is asked for at the same slide.
+  await page.evaluate(() => {
+    window.__pdf = null;
+    window.__draftPdfCapture = async () => { window.__pdf = true; };
+    window.__asked = [];
+  });
+  await bones(page, 10);
+  await page.locator('#rp-pdf').click();
+  await page.waitForFunction(() => window.__pdf);
+  const paper = await page.evaluate(() => window.__asked.filter(a => a.w > 600));
+  expect(paper.length).toBeGreaterThan(0);
+  expect(paper.some(a => a.shift && a.shift.x < -0.2)).toBe(true);
+  expect(errors).toEqual([]);
 });

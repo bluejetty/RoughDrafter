@@ -1619,6 +1619,11 @@
     bgWalls().forEach(w => [w.start, w.end].forEach(v => {
       if (v && !out.some(o => Math.abs(o.x - v.x) < 1e-6 && Math.abs(o.z - v.z) < 1e-6)) out.push(v);
     }));
+    // AND THE BG LAYERS' FLOOR AND ROOF CORNERS AND LINE ENDS (jb, 2 Dec
+    // 2026: "can i make the background corners snap"; model/01 bgSnapPoints).
+    bgSnapPoints().forEach(v => {
+      if (!out.some(o => Math.abs(o.x - v.x) < 1e-6 && Math.abs(o.z - v.z) < 1e-6)) out.push(v);
+    });
     // AND EVERY COLUMN'S CENTRE (jb, 19 Nov 2026: "make the column node a
     // snappoint for the walls (also lines shapes etc)") -- each post this
     // plan draws, and on the FOUNDATION view its pad's corners
@@ -1926,7 +1931,7 @@
     const v = which === 'start' ? host.start : host.end;
     const near = p => p && Math.hypot(p.x - v.x, p.z - v.z) < 0.02;
     const level = w => `${w.levelId}|${w.view || 'plan'}`;
-    const meet = walls().filter(w => w !== host && w.start && w.end && level(w) === level(host)
+    const meet = openingHostSiblings(host).filter(w => w !== host && w.start && w.end && level(w) === level(host)
       && (near(w.start) || near(w.end)));
     if (meet.length !== 1) return null;
     const next = meet[0];
@@ -1957,7 +1962,7 @@
   // swing flipped, so the door hangs as it did. md.magnet is taken again.
   const openingHostFor = (md, W) => {
     const fits = w => !!window.DraftGeometry2D.clampOpeningToWall(w, 0, md.opening.width,
-      { walls: walls(), thicknessFt: openingThicknessFt() });
+      { walls: openingHostSiblings(w), thicknessFt: openingThicknessFt() });
     let host = md.host;
     for (let i = 0; i < 12; i += 1) {
       const f = openingSlideFrame(host);
@@ -2004,9 +2009,10 @@
     // line, as corners: a window lines up over one across the room.
     const others = [];
     try {
-      openingsOn(walls()).forEach(({ opening: other }) => {
+      const hosts = openingWallsHere();
+      openingsOn(hosts).forEach(({ opening: other }) => {
         if (other === opening) return;
-        const wall = walls().find(w => String(w.id) === String(other.wallId));
+        const wall = hosts.find(w => String(w.id) === String(other.wallId));
         const f = wall && openingSlideFrame(wall);
         if (!f) return;
         const oh = (Number(other.width) || 0) / 2, oo = Number(other.offset) || 0;
@@ -2029,7 +2035,7 @@
     const half = (Number(opening.width) || 0) / 2;
     const ks = [-half, 0, half];
     const clamp = o => window.DraftGeometry2D.clampOpeningToWall(host, o, opening.width, {
-      walls: walls(), thicknessFt: openingThicknessFt() })?.offset;
+      walls: openingHostSiblings(host), thicknessFt: openingThicknessFt() })?.offset;
     const held = o => { const c = clamp(o); return c != null && Math.abs(c - o) < 1e-6; };
     const lo = Math.min(magnet.startOff, magnet.endOff), hi = Math.max(magnet.startOff, magnet.endOff);
     const slack = reachFt(NODE_REACH);
@@ -2613,13 +2619,39 @@
   // saved that way. A height the drafter typed for the tool (wallTopHeight,
   // anything but that old 8'-0") still wins, and the foundation keeps its
   // own 8'-0" pour.
+  //
+  // A TOOL HEIGHT THAT IS A STOREY HEIGHT IS NOT A CHOICE (jb, 2 Dec 2026:
+  // "the ceilings on some of the main floor walls still 8-1.125 looks like
+  // should be 9-1.125"). The setting is filled in without anyone typing it:
+  // a BRUSH pickup of an ordinary wall writes that wall's top, and the old
+  // page saves its own 8'-1 1/8" default. TIMBERHOUSE carried 8'-1 1/8" that
+  // way, so after MAIN FL went to 9'-1 1/8" every new main floor wall still
+  // came in a foot short of the ceiling. A setting equal to the old 8'-0",
+  // the office 8'-1 1/8" or any storey's PROJECT height now means "this
+  // storey's height"; only a height that is none of those (a pony wall's
+  // 3'-6", a typed 10' foyer) is the drafter's and wins.
+  const toolTopIsStorey = typed => {
+    const LA = window.DraftLevelAssembly;
+    const near = (a, b) => Math.abs(Number(a) - Number(b)) < 1 / 192;
+    const heights = [LA?.LEGACY_WALL_TOP_FT ?? 8, LA?.DEFAULT_WALL_TOP_FT ?? (8 * 12 + 1 + 1 / 8) / 12];
+    if (LA) {
+      (drawing?.levels || []).forEach(level => {
+        const id = Number(level?.id);
+        if (id > 1 && id !== 6 && id !== 7 && id !== 8) heights.push(assemblyFor(id).wallHeightFt);
+      });
+      if (LA.isSplitType && LA.isSplitType(drawing?.buildType) && LA.splitValues) {
+        const split = LA.splitValues(drawing.buildType, drawing.sectionTable?.rows?.[drawing.buildType]);
+        heights.push(split?.mainWallHeightFt, split?.upperWallHeightFt);
+      }
+    }
+    return heights.some(h => Number(h) > 0 && near(typed, h));
+  };
   const wallTopDefault = (levelId, view) => {
     const LA = window.DraftLevelAssembly;
     const typed = wallSetting('wallTopHeight', null);
-    const legacy = LA?.LEGACY_WALL_TOP_FT ?? 8;
-    if (Number(typed) > 0 && Math.abs(Number(typed) - legacy) > 1e-9) return Number(typed);
+    if (Number(typed) > 0 && !toolTopIsStorey(typed)) return Number(typed);
     if (view === 'foundation' || !LA || !(Number(levelId) > 1) || Number(levelId) === 7 || Number(levelId) === 8) {
-      return Number(typed) > 0 ? Number(typed) : 8;
+      return 8;
     }
     // A SPLIT'S MAIN FL AND OVER GARAGE stand at PROJECT's split row, the
     // heights the section stacks them at (cut-view.js splitFloorStack).

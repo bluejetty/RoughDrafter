@@ -450,27 +450,46 @@
     }
     const fits = (holes || []).map(h => ({
       ...h, t0: Math.max(h.t0, T0 + 0.02), t1: Math.min(h.t1, T1 - 0.02),
-      y0: Math.max(h.y0, bottom), y1: Math.min(h.y1, top),
+      // An opening a hair off the wall's foot or top runs to it: no sliver
+      // of sill or head left across it (a window run down through the band
+      // to the top of the wall under it, a rounding off its skin's foot).
+      y0: h.y0 - bottom < 0.01 ? bottom : h.y0, y1: top - h.y1 < 0.01 ? top : h.y1,
     })).filter(h => h.t1 - h.t0 > 0.05 && h.y1 - h.y0 > 0.05).sort((x, y) => x.t0 - y.t0);
-    // Two openings that overlap (a drafting slip) keep the first.
+    // Two openings that overlap (a drafting slip) keep the first. Two one
+    // above the other in the same stretch of wall both stay (jb, 3 Dec 2026:
+    // a basement window run up into the floor band under the main floor's
+    // window -- the band's hole was dropped as an overlap and the siding
+    // covered the window's top).
     const keep = [];
-    fits.forEach(h => { if (!keep.length || h.t0 >= keep[keep.length - 1].t1 + 0.01) keep.push(h); });
+    fits.forEach(h => {
+      if (!keep.some(k => h.t0 < k.t1 + 0.01 && h.t1 > k.t0 - 0.01 && h.y0 < k.y1 + 0.01 && h.y1 > k.y0 - 0.01)) keep.push(h);
+    });
+    // The wall in columns, cut at every opening's sides; each column with
+    // the openings that cross it, and the wall left between them.
+    const cols = [];
+    const cutsAt = [...new Set([T0, T1, ...keep.flatMap(h => [h.t0, h.t1])])].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < cutsAt.length; i += 1) {
+      const a = cutsAt[i], b = cutsAt[i + 1];
+      if (!(b - a > 1e-6)) continue;
+      const hs = keep.filter(h => h.t0 <= a + 1e-6 && h.t1 >= b - 1e-6).sort((x, y) => x.y0 - y.y0);
+      cols.push({ a, b, holes: hs });
+    }
+    const spans = c => {
+      const out = [];
+      let y = bottom;
+      c.holes.forEach(h => { if (h.y0 - y > 1e-4) out.push([y, h.y0]); y = Math.max(y, h.y1); });
+      if (top - y > 1e-4) out.push([y, top]);
+      return out;
+    };
     if (PRINT) {
       // Print: a closed box for each piece of wall; the openings stay open.
-      let t = T0;
       const box = (a, b, y0, y1) => {
         if (b - a > 1e-4 && y1 - y0 > 1e-4) {
           wallBox(at, frame.u, frame.n, [tOn('lo', a), tOn('lo', b), tOn('hi', a), tOn('hi', b)], lo, hi, y0, y1, kind, colour, out);
         }
       };
-      keep.forEach(h => {
-        box(t, h.t0, bottom, top);
-        box(h.t0, h.t1, bottom, h.y0);
-        box(h.t0, h.t1, h.y1, top);
-        t = h.t1;
-        if (counts) { if (h.type === 'window') counts.windows += 1; else counts.doors += 1; }
-      });
-      box(t, T1, bottom, top);
+      cols.forEach(c => spans(c).forEach(([y0, y1]) => box(c.a, c.b, y0, y1)));
+      keep.forEach(h => { if (counts) { if (h.type === 'window') counts.windows += 1; else counts.doors += 1; } });
       return;
     }
     if (!keep.length) {
@@ -479,17 +498,6 @@
         return;
       }
     }
-    const cols = [];
-    let t = T0;
-    keep.forEach(h => {
-      if (h.t0 > t + 1e-6) cols.push({ a: t, b: h.t0, hole: null });
-      cols.push({ a: h.t0, b: h.t1, hole: h });
-      t = h.t1;
-    });
-    if (T1 > t + 1e-6) cols.push({ a: t, b: T1, hole: null });
-    const spans = c => (c.hole
-      ? [[bottom, c.hole.y0], [c.hole.y1, top]].filter(([y0, y1]) => y1 - y0 > 1e-4)
-      : [[bottom, top]]);
     const u = frame.u, n = frame.n;
     const atEnd = v => Math.abs(v - T0) < 1e-9 || Math.abs(v - T1) < 1e-9;
     // The two long faces.
@@ -526,8 +534,10 @@
         { x: u.x * sg, y: 0, z: u.z * sg }, kind, colour, null, out);
     });
     // Each opening: its reveals, and what fills it.
-    const mid = (lo + hi) / 2;
+    const mid0 = (lo + hi) / 2;
     keep.forEach(h => {
+      // A basement window sits in the plane of the wall over it (h.depth).
+      const mid = h.depth ? (h.depth.lo + h.depth.hi) / 2 : mid0;
       facing([at(h.t0, lo, h.y0), at(h.t0, hi, h.y0), at(h.t0, hi, h.y1), at(h.t0, lo, h.y1)],
         { x: u.x, y: 0, z: u.z }, kind, colour, null, out);
       facing([at(h.t1, lo, h.y0), at(h.t1, hi, h.y0), at(h.t1, hi, h.y1), at(h.t1, lo, h.y1)],
@@ -576,8 +586,10 @@
       if (L) {
         const w = h.t1 - h.t0, ht = h.y1 - h.y0;
         const fw = Math.min(L.frameIn / 12, w * 0.3, ht * 0.3);
-        const half = Math.min(1.5 / 12, Math.max(0.5 / 12, (hi - lo) / 2 - 0.25 / 12));
-        const f0 = mid - half, f1 = mid + half;
+        const dLo = h.depth ? h.depth.lo : lo, dHi = h.depth ? h.depth.hi : hi;
+        const dMid = (dLo + dHi) / 2;
+        const half = Math.min(1.5 / 12, Math.max(0.5 / 12, (dHi - dLo) / 2 - 0.25 / 12));
+        const f0 = dMid - half, f1 = dMid + half;
         const fc = rgbOf(L.frameColour) || COLOURS.fascia;
         const bar = (a, b, y0, y1, kind, col) => {
           if (b - a > 1e-4 && y1 - y0 > 1e-4) wallBox(at, frame.u, frame.n, [a, b, a, b], f0, f1, y0, y1, kind, col, out);
@@ -628,6 +640,10 @@
       }
       const leafFace = (a, b) => {
         const face = { pts: [at(a, mid, gy0), at(b, mid, gy0), at(b, mid, gy1), at(a, mid, gy1)], kind: fill[0], colour: fill[1], twoSided: true };
+        // Where a window runs on into the next wall, no line where its two
+        // panes meet (jb, 3 Dec 2026: "lines in the window in 3D where the
+        // floor and basement wall meet").
+        if (h.openBottom || h.openTop) face.seams = [!!h.openBottom, false, !!h.openTop, false];
         out.push(face);
         return face;
       };
@@ -849,6 +865,11 @@
     // is cut too (jb: "no floor band in the window area").
     let stackedPieces = new Map();
     try { if (CV.stackedWindowPieces) stackedPieces = CV.stackedWindowPieces(env, stack); } catch (e) { stackedPieces = new Map(); }
+    // A BASEMENT WINDOW AS DEEP AS THE WALL OVER IT (jb, 3 Dec 2026): its
+    // frame and glass in that wall's plane, so the panes line up all the way
+    // up; the rest of the concrete's depth is the open return round it.
+    let depthBands = new Map();
+    try { if (CV.windowDepthBands) depthBands = CV.windowDepthBands(env, stack); } catch (e) { depthBands = new Map(); }
     const holesFor = (wall, floor, top, garage) => [...(fenByWall.get(String(wall.id)) || []),
       ...(stackedPieces.get(String(wall.id)) || []).filter(p => !p.own).map(p => ({ ...p.f, wallId: wall.id,
         offset: p.offset, width: p.width, sillHeight: p.sill, headHeight: p.head, stackPiece: p }))].map(f => {
@@ -880,6 +901,7 @@
         ? (stackedPieces.get(String(wall.id)) || []).find(p => p.own && p.f === f) : null);
       return { t0: c - width / 2, t1: c + width / 2, y0, y1: Math.min(floor + head + rise, top),
         openTop: !!(piece && !piece.hasHead), openBottom: !!(piece && !piece.hasSill),
+        depth: f.type === 'window' && !f.stackPiece ? depthBands.get(String(f.id)) || null : null,
         type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
         // Its frame, mullions and colours (drawing-format resolveOpeningLook).
         // A door unpicked takes its side's colours (jb, 29 Nov 2026): SLATE
@@ -1912,6 +1934,23 @@
       });
     }
 
+    // ── DECK SKIRTS (jb, 2 Dec 2026) ─────────────────────────────────────
+    // "a flat peice sam color as the deck that goes to 2" above grade": a
+    // 1 1/2" board round each open edge of a deck whose OBJ / PROP says DECK
+    // SKIRT ON, 1/2" in under its edge, the corners mitred -- the same
+    // solids the elevations and sections draw (cut-view.js deckSkirtBuilds).
+    if (CV.deckSkirtBuilds && window.DraftDeckSkirt) {
+      let builds = [];
+      try { builds = CV.deckSkirtBuilds(env, stack); } catch (e) { builds = []; }
+      builds.forEach(build => {
+        const n0 = faces.length;
+        try {
+          build.solids.forEach(sol => prism(sol.ring.map(p => ({ x: p.x, z: p.z })), sol.y0, sol.y1, 'stringer', COLOURS.deck, faces));
+        } catch (e) { faces.length = n0; return; }
+        if (faces.length > n0) { counts.deckSkirts = (counts.deckSkirts || 0) + 1; mark(n0, `L${build.deck.levelId}`); }
+      });
+    }
+
     // ── WINDOW WELLS (jb, 2 Dec 2026) ────────────────────────────────────
     // "elevations and 3D ... yes": the three 1 1/2" walls in the deck's
     // wood, 2" over the grass, and the granular rock fill at the bottom --
@@ -1952,9 +1991,11 @@
     // ── FIXTURES (jb, 1 Dec 2026: "start the 3D cabinets toilet etc") ───
     // Cabinets, counters, uppers, appliances, the bath and laundry pieces,
     // the built-ins and the fireplace, as simple solids (fixtures-3d.js).
-    // Not printed: PRINT MODEL is the shell.
+    // Not printed: PRINT MODEL is the shell. A HOLOGRAM'S FIXTURES STAND TOO
+    // (jb, 3 Dec 2026: "it isn't showing the toilets and cabinets in the
+    // holograms"): its copy carries them, moved with its walls.
     counts.fixtures = 0;
-    if (!PRINT && !opts.inner && window.DraftFixtures3D) {
+    if (!PRINT && window.DraftFixtures3D) {
       const n0 = faces.length;
       try {
         window.DraftFixtures3D.build({ saved, env, levelById, out: faces, prism, holedSlab, facing, counts });
@@ -2861,6 +2902,8 @@
     const landingList = landingCount === 1 && landings.length > 1 && parts.landing ? [parts.landing] : landings;
     let y = storey.floorTop;
     let fi = 0, li = 0;
+    // Set by a flat landing for the flight that walks down off it.
+    let offFlatLanding = false;
     const block = (ring, top, kind, colour) => prism(ring, top - Math.min(riser, 0.75), top, kind, colour, out);
     // AS A STAIR IS BUILT (jb, 27 Nov 2026): 2x12 stringers notched to the
     // steps -- 11 1/4" measured square from the outer corner of a notch to
@@ -2891,6 +2934,8 @@
       const isFlight = idx === 0 || idx === seq.length - 1 || (seq.length === 5 && idx === 2);
       if (isFlight) {
         const run = flights[fi++];
+        const offLanding = offFlatLanding;
+        offFlatLanding = false;
         if (!run) return;
         const d = run.dir, side = { x: -d.z, z: d.x }, half = run.widthFt / 2;
         const count = Math.max(0, Math.round(run.treads != null ? run.treads : item.treads));
@@ -2949,7 +2994,7 @@
             if (!(hi - lo > 1e-4)) return;
             prism([at(u, -half), at(u + BOARD_FT, -half), at(u + BOARD_FT, half), at(u, half)], lo, hi, 'riser', COLOURS.riser, out);
           };
-          riserAt(0, tops[0], idx === 0 ? yTop - TREAD_FT : yTop);
+          riserAt(0, tops[0], idx === 0 || (offLanding && !PRINT) ? yTop - TREAD_FT : yTop);
           tops.forEach((t, k) => riserAt((k + 1) * step, k + 1 < count ? tops[k + 1] : yFoot, t - TREAD_FT));
         }
         // THE HEAD OF THE FLIGHT (jb, 28 Nov 2026: "the top step looks like
@@ -2965,6 +3010,16 @@
             extrudeProfile([[-back, storey.floorBottom], [0, storey.floorBottom], [0, nLow], [-back, nLow]], at3, -half, half, 'stair-head', COLOURS.stair, out);
           }
           extrudeProfile([[-back, nLow], [BOARD_FT + NOSE_FT, nLow], [BOARD_FT + NOSE_FT, nTop], [-back, nTop]], at3, -half, half, 'stair-head', COLOURS.stair, out);
+        }
+        // THE LANDING'S EDGE (jb, 3 Dec 2026: "the bottom flight -top- step
+        // that hits the landing looks like it has a backing but no
+        // nosing"): a flat landing ends as a floor does over the flight
+        // walking down off it -- a nosing board flush with the landing's top
+        // over the top riser, as the STAIR SECTION draws the landing's end
+        // (1 1/2" backing, 1/2" nosing), so its top step reads like the rest.
+        if (!PRINT && offLanding) {
+          const nTop = yTop, nLow = yTop - TREAD_FT;
+          extrudeProfile([[0, nLow], [BOARD_FT + NOSE_FT, nLow], [BOARD_FT + NOSE_FT, nTop], [0, nTop]], at3, -half, half, 'stair-head', COLOURS.stair, out);
         }
         // THE UNDERSIDE BOARD, along the stringers' bottom edge from the top
         // of the flight down to where it meets the floor or landing.
@@ -3004,6 +3059,7 @@
       // A landing of winders stands at the middle of its fall.
       const top = y - riser * Math.ceil(drops / 2);
       y -= riser * drops;
+      offFlatLanding = drops === 1;
       if (landing && landing.poly && landing.poly.length >= 3) {
         block(landing.poly.map(p => ({ x: p.x, z: p.z })), top, 'landing', COLOURS.landing);
       }
@@ -3226,10 +3282,37 @@
           out.push(f);
         });
         counts.holograms += 1;
+        counts.fixtures = (counts.fixtures || 0) + ((built.counts && built.counts.fixtures) || 0);
       } catch (e) {
         if (typeof console !== 'undefined') console.warn(`hologram ${holo.name || holo.id} could not be built`, e);
       }
     });
+  }
+
+  // ONE SUITE ON ITS OWN (jb, 3 Dec 2026: "each suite in a list so it will
+  // show just each suite without anything else"). The hologram's file built
+  // the way buildHolograms builds it in place (inside, on the host's floors
+  // at the host's heights, its DEMO parts left out), but not moved, turned or
+  // mirrored: the suite as its own file draws it, and no ground under it.
+  // `chain` is the hologram and the holograms it sits inside, itself first;
+  // each one's LEVEL MAP is carried out to the host, as drawn() does.
+  function buildAlone(host, chain) {
+    const H = window.DraftHologram;
+    const F = window.DraftDrawingFormat;
+    const holo = chain[0];
+    let source = holo.source || {};
+    chain.forEach(h => { source = H.levelsMoved({ ...h, source }); });
+    const at = { id: holo.id, name: holo.name, demo: holo.demo, mode: holo.mode, source,
+      x: 0, z: 0, angleDeg: 0, pivotX: 0, pivotZ: 0, flip: false };
+    const hostLevels = F.levels(host.levels);
+    const own = F.levels(source.levels);
+    const levels = [...hostLevels, ...own.filter(l => !hostLevels.some(h => h.id === l.id))];
+    const heights = {};
+    SHELL_HEIGHT_KEYS.forEach(key => { heights[key] = host[key]; });
+    const moved = H.placed(at, H.parts(at).existing);
+    const built = build({ ...moved, holograms: [], ...heights }, { inner: true, levels });
+    built.faces.forEach(f => { f.hologram = `alone:${holo.id}`; });
+    return { faces: built.faces, counts: built.counts, bounds: boundsOf(built.faces), dirt: null };
   }
 
   // ── PHASE 2: WHAT HANGS OFF A ROOF'S EDGES ──────────────────────────────
@@ -4122,24 +4205,39 @@
     const idx = [];
     for (let i = 0; i < n; i += 1) idx.push(i);
     const cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    const inside = (p, a, b, c) => {
+    // A corner of the ring inside the ear, or ON its edge, keeps it from
+    // being cut (jb, 3 Dec 2026: "the slabs in the basement overlap at the
+    // interior corners creating webs"): an inside corner lying exactly on
+    // the ear's long side (PHASE2's basement slab, corner (-331, -58) on
+    // the line from (-331, 11) to (-331, -94)) was let through, and the ear
+    // spread a sheet of slab across the notch outside the outline. A corner
+    // sitting on one of the ear's own corners (a doubled point) does not
+    // count. `loose` is the old strict test, the fallback for a ring too
+    // bent to cut the careful way.
+    const same = (p, q) => Math.abs(p[0] - q[0]) < 1e-9 && Math.abs(p[1] - q[1]) < 1e-9;
+    const inside = (p, a, b, c, loose) => {
+      if (same(p, a) || same(p, b) || same(p, c)) return false;
       const d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p);
-      return ccw ? d1 > 1e-12 && d2 > 1e-12 && d3 > 1e-12 : d1 < -1e-12 && d2 < -1e-12 && d3 < -1e-12;
+      const e = loose ? 1e-12 : -1e-12;
+      return ccw ? d1 > e && d2 > e && d3 > e : d1 < -e && d2 < -e && d3 < -e;
     };
     const tris = [];
     let guard = n * n;
     while (idx.length > 3 && guard-- > 0) {
       let clipped = false;
-      for (let k = 0; k < idx.length; k += 1) {
-        const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length];
-        const a = flat[i0], b = flat[i1], c = flat[i2];
-        const turn = cross(a, b, c);
-        if (ccw ? turn <= 1e-12 : turn >= -1e-12) continue;
-        if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inside(flat[j], a, b, c))) continue;
-        tris.push([i0, i1, i2]);
-        idx.splice(k, 1);
-        clipped = true;
-        break;
+      for (const loose of [false, true]) {
+        for (let k = 0; k < idx.length; k += 1) {
+          const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length];
+          const a = flat[i0], b = flat[i1], c = flat[i2];
+          const turn = cross(a, b, c);
+          if (ccw ? turn <= 1e-12 : turn >= -1e-12) continue;
+          if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inside(flat[j], a, b, c, loose))) continue;
+          tris.push([i0, i1, i2]);
+          idx.splice(k, 1);
+          clipped = true;
+          break;
+        }
+        if (clipped) break;
       }
       if (!clipped) break;   // degenerate: fan the rest rather than lose it
     }
@@ -4173,5 +4271,5 @@
       f.refl = { ax, grade };
     });
   }
-  window.DraftHouseMesh = Object.freeze({ build, dirtCaps, DIRT_FT, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame, fasciaStandOutFt });
+  window.DraftHouseMesh = Object.freeze({ build, buildAlone, dirtCaps, DIRT_FT, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame, fasciaStandOutFt });
 })();

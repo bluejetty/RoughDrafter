@@ -1162,6 +1162,26 @@
     askToSave(`This drawing has unsaved edits. Save before ${what}?`, proceed);
   };
 
+  // GOING TO ANOTHER PAGE SAVES ON THE WAY, WITHOUT ASKING (jb, 3 Dec 2026:
+  // "maybe that could be reworded or just do it automatically", then picked
+  // "Save automatically"). Every other page -- CONSTRUCTION LAYOUT, EXT.
+  // FINISH and the rest -- reads the drawing from this browser's store, so a
+  // departure that did not save would open the LAST SAVED house over there.
+  // This is the plain SAVE: the browser store only, free, no file and no
+  // bone. A real file is still only SAVE AS.
+  //
+  // THE QUESTION COMES BACK ONLY WHEN THE SAVE DID NOT LAND -- another tab
+  // holds the drawing, or another window saved first. Then the drafter is
+  // asked exactly as before, lease note and TAKE OVER included, and nothing
+  // is lost by the attempt: save() leaves the edits on screen and UNSAVED.
+  // Opening ANOTHER DRAWING still asks (guardUnsaved): that replaces this
+  // one, and Discard is a real answer there.
+  const leaveSaving = async (what, proceed) => {
+    if (!dirty) { proceed(); return; }
+    if (await save()) { proceed(); return; }
+    askToSave(`This drawing has unsaved edits. Save before ${what}?`, proceed);
+  };
+
   if (fileGuard) {
     fileGuard.querySelector('[data-guard-save]').addEventListener('click', async () => {
       const proceed = guardProceed;
@@ -1320,7 +1340,7 @@
     event.preventDefault();
     const where = (link.textContent || 'another page').trim();
     const href = link.href;
-    guardUnsaved(`leaving for ${where}`, () => { window.location.href = href; });
+    leaveSaving(`leaving for ${where}`, () => { window.location.href = href; });
   }, true);
 
   // ── NEW CLEARS THE DRAWING, NOT JUST THE SCREEN ─────────────────────────
@@ -1471,6 +1491,24 @@
       });
   };
 
+  // A LOCKED COPY (locked-copy.js; jb, 3 Dec 2026: "if i open it in my
+  // browser with the NOTEPAD CODE ... it will just open it as if unlocked.
+  // or if they don't have that code in their notepad they won't even see it
+  // it will just take them to the 3D page"). With the code on the NOTES pad
+  // the drawing inside opens like any .draft (a SAVE writes it unlocked);
+  // without it this tab goes to the 3D page with the file, saying nothing.
+  // Resolves the file to adopt, or null when the 3D page took it.
+  const openLocked = async file => {
+    const L = window.DraftLockedCopy;
+    if (!file || !L || typeof file.text !== 'function') return file;
+    const text = await file.text();
+    const got = await L.read(text);
+    if (!got) return file;
+    if (got.drawing) return new File([JSON.stringify(got.drawing)], file.name, { type: 'application/json' });
+    if (!L.handOff(text, file.name)) say('This file opens in ROUGH 3D', '<p>Open it from the 3D page: <a href="./viewer/index.html">ROUGH 3D</a>.</p>');
+    return null;
+  };
+
   if (fileInput) {
     fileInput.addEventListener('change', async event => {
       const file = event.target.files && event.target.files[0];
@@ -1479,7 +1517,8 @@
       event.target.value = '';
       // A SAVED FILE OPENS ONTO LEVELS / LAYERS (Movie, 10 Oct), so the
       // previews of what was just opened are the first thing in view.
-      const opened = file && (await window.DraftZipBundle?.looksLikeZip(file)) ? await openZipBundle(file) : file;
+      const zipped = file && (await window.DraftZipBundle?.looksLikeZip(file)) ? await openZipBundle(file) : file;
+      const opened = await openLocked(zipped);
       if (opened && (await adoptAndShow(await unpackUnderlayFiles(opened)))) setRail('right', true);
     });
   }

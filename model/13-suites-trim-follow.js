@@ -1523,7 +1523,10 @@
     // STRETCH from its base point: the box reads how far the cursor pulls.
     const stretchReady = !moveReady && stretchTypable();
     const dimReady = !moveReady && !stretchReady && dimTypedReady();
-    const moveTypable = moveReady || dimReady || stretchReady;
+    // A LENGTH TYPED WITH THE BUTTON STILL DOWN (typedMidDrag) keeps the box
+    // open until the release finishes it: a refresh in between shut it and
+    // emptied it, and the release then moved by the hand alone.
+    const moveTypable = moveReady || dimReady || stretchReady || typedMidDrag;
     const typable = !!(((drawsRun() && drawStart)
       || (activeTool === 'outline' && outlineCorners.length)) && cursorWorld) || moveTypable
       || !!shedRun() || loopTypable();
@@ -2510,7 +2513,7 @@
   if (dxfItem) dxfItem.addEventListener('click', () => openUnderlayCard('dxf'));
   // THE CONVERTER IS ONE PAGE OVER and comes back through ?trace=handoff, so
   // the drawing is asked about first like any other way off the page.
-  const goToDxfPage = () => guardUnsaved('opening the DXF page', () => {
+  const goToDxfPage = () => leaveSaving('opening the DXF page', () => {
     location.href = new URL('DXF/', location.href).href;
   });
   if (hologramChip && hologramAsk) {
@@ -4305,7 +4308,7 @@
       const wall = openingHostWall(item);
       const width = Number(brushLoad.props.width) || 0;
       const fit = wall && G.clampOpeningToWall(wall, Number(item.offset) || 0, width,
-        { walls: walls(), thicknessFt: openingThicknessFt() });
+        { walls: openingHostSiblings(wall), thicknessFt: openingThicknessFt() });
       if (!fit || Math.abs(fit.offset - (Number(item.offset) || 0)) > 1e-6) {
         brushWarn(`TOO BIG — that wall cannot carry a `
           + `${F.formatArchitecturalInches(width * 12)} opening there. Nothing changed.`, { opening: item });

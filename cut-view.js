@@ -374,6 +374,11 @@ if (!window.DraftCutView) {
   // inches, written by drawing-format's roofFasciaIn; a roof without one, or
   // a harness fixture made by hand, wears the standard board.
   const roofFasciaFt = roof => (Number(roof?.fascia) > 0 ? Number(roof.fascia) : ROOF_FASCIA_IN) / 12;
+  // THE FASCIA BOARD'S THICKNESS ON A SECTION (jb, 3 Dec 2026: "for sections
+  // can we make the fascia board a 1/6", then "sounds good 3/4" fascia"). A
+  // true 1x6 is 3/4" x 5 1/2"; the height is the roof's own `fascia` above,
+  // this is the one number for how thick the cut board is drawn.
+  const FASCIA_BOARD_THICK_IN = 0.75;
 
   // ── THE SEAM RULE ──────────────────────────────────────────────────────
   //
@@ -944,6 +949,10 @@ if (!window.DraftCutView) {
   // within half the thinner wall's thickness of the window's wall's body
   // (offset walls: jb, "add some tolerance"), the window's width falls on
   // it, and its height span takes in some of the window's.
+  // How deep a floor band between two stacked walls can be: a floor package
+  // and its plates, with room to spare (a 16" joist + sheathing + plates is
+  // under 2').
+  const BAND_REACH_FT = 3;
   function stackedWindowPieces(env, stack) {
     const out = new Map();
     const fens = typeof env.fenestrations === 'function' ? env.fenestrations() || [] : [];
@@ -1005,9 +1014,18 @@ if (!window.DraftCutView) {
         const along = (c.x - w.start.x) * wi.ux + (c.z - w.start.z) * wi.uz;
         const a0 = Math.max(along - f.width / 2, 0), a1 = Math.min(along + f.width / 2, wi.len);
         if (a1 - a0 < 0.25) return;
-        // Up: the part of the window this wall's height takes in.
-        const bot = Math.max(lo, wi.span.floor), top = Math.min(up, wi.span.top);
-        if (top - bot < 0.05) return;
+        // Up: the part of the window this wall's height takes in. A wall
+        // standing on the floor over the window's own wall reaches down
+        // through that floor's band to the wall's top (jb, 2 Dec 2026: "i
+        // moved the basement window down a bit, i think its only halfway
+        // through the floor band"): a head in the band is this wall's piece,
+        // its head below its own floor.
+        const overBand = wi.span.floor >= hi.span.top - SAME_POINT_FT
+          && wi.span.floor - hi.span.top < BAND_REACH_FT;
+        const reach = overBand ? Math.min(wi.span.floor, hi.span.top) : wi.span.floor;
+        const bot = Math.max(lo, reach), top = Math.min(up, wi.span.top);
+        if (top - bot < (overBand ? SAME_POINT_FT : 0.05)) return;
+        if (!overBand && top - Math.max(lo, wi.span.floor) < 0.05) return;
         pieces.push({ wall: w, f, offset: (a0 + a1) / 2, width: a1 - a0, own: false, span: wi.span,
           sill: bot - wi.span.floor, head: top - wi.span.floor,
           hasSill: lo >= wi.span.floor - SAME_POINT_FT, hasHead: up <= wi.span.top + SAME_POINT_FT });
@@ -1033,6 +1051,81 @@ if (!window.DraftCutView) {
     out.forEach((list, key) => {
       const kept = list.filter(p => !p.own || !(p.hasHead && p.hasSill));
       if (kept.length) out.set(key, kept); else out.delete(key);
+    });
+    return out;
+  }
+
+  // ── A BASEMENT WINDOW IS AS DEEP AS THE WALL OVER IT (jb, 3 Dec 2026) ───
+  // "always have it sized for 2x6 ext wall if the upper floor is 2x6 ... in
+  // the basement too and frame around any extra depth needed ... have a
+  // ledge where the top is (but the window will carry through to the 2x6 up
+  // top and the glass will all line up)"; asked, "should be a flush window
+  // that is same width as main floor wall all the way down, extra in the
+  // basement framed out with a ledge", and a 2x4 wall over it gives a 2x4
+  // deep window. A window in a FOUNDATION wall with a wall standing over it
+  // on the storey above (the same tolerance as stackedWindowPieces) sits in
+  // that wall's body, flush with both its faces; the rest of the concrete's
+  // depth is the framed-out return round it, open to the basement.
+  // By window id: { lo, hi } across its own wall (feet along the wall's
+  // left-hand normal from its stored line, the measure wallFaceOffsets
+  // gives), with the wall's own faces as wallLo / wallHi, and the wall over
+  // it as `above`. Only where the wall over is thinner than the window's.
+  function windowDepthBands(env, stack) {
+    const out = new Map();
+    const fens = typeof env.fenestrations === 'function' ? env.fenestrations() || [] : [];
+    const windows = fens.filter(f => f && f.type === 'window' && f.width > 0);
+    if (!windows.length || !stack) return out;
+    const WT = window.DraftWallTypes, G = window.DraftGeometry2D;
+    const walls = (env.walls() || []).filter(w => w && w.start && w.end && !w.endCapOf);
+    const cache = {};
+    const geo = new Map();
+    const geoOf = w => {
+      if (geo.has(w)) return geo.get(w);
+      const dx = w.end.x - w.start.x, dz = w.end.z - w.start.z, len = Math.hypot(dx, dz);
+      let t = 0;
+      try { t = WT && WT.wallThicknessFt ? WT.wallThicknessFt(w) : 0; } catch (e) { t = 0; }
+      if (!(t > 0)) t = 5.5 / 12;
+      const faces = G && G.wallFaceOffsets ? G.wallFaceOffsets(w, t) : { startOff: -t / 2, endOff: t / 2 };
+      const it = len > SAME_POINT_FT ? { len, ux: dx / len, uz: dz / len, nx: -dz / len, nz: dx / len, t, faces,
+        span: stackWallSpanFt(env, stack, w, cache) } : null;
+      geo.set(w, it);
+      return it;
+    };
+    const isBasement = w => (w.view || 'plan') === 'foundation' || Number(w.levelId) === 1;
+    const byId = new Map(walls.map(w => [String(w.id), w]));
+    windows.forEach(f => {
+      const host = byId.get(String(f.wallId));
+      if (!host || !isBasement(host)) return;
+      const hi = geoOf(host);
+      if (!hi || !hi.span) return;
+      const hLo = Math.min(hi.faces.startOff, hi.faces.endOff), hHi = Math.max(hi.faces.startOff, hi.faces.endOff);
+      const hostMid = (hLo + hHi) / 2;
+      const c = { x: host.start.x + hi.ux * f.offset + hi.nx * hostMid, z: host.start.z + hi.uz * f.offset + hi.nz * hostMid };
+      let best = null;
+      walls.forEach(w => {
+        if (w === host || isBasement(w) || w.hoodOf || w.pony) return;
+        const wi = geoOf(w);
+        if (!wi || !wi.span) return;
+        if (Math.abs(wi.ux * hi.uz - wi.uz * hi.ux) > 0.02) return;
+        // The storey right over the basement: its floor at the concrete's
+        // top, give or take a floor band.
+        if (wi.span.floor < hi.span.top - SAME_POINT_FT || wi.span.floor - hi.span.top > BAND_REACH_FT) return;
+        // The window's middle falls on it, along.
+        const along = (c.x - w.start.x) * wi.ux + (c.z - w.start.z) * wi.uz;
+        if (along < -SAME_POINT_FT || along > wi.len + SAME_POINT_FT) return;
+        // Its body, across the window's wall.
+        const across = o => (w.start.x + wi.nx * o - host.start.x) * hi.nx + (w.start.z + wi.nz * o - host.start.z) * hi.nz;
+        const a = across(wi.faces.startOff), b = across(wi.faces.endOff);
+        const wLo = Math.min(a, b), wHi = Math.max(a, b);
+        const gap = Math.max(hLo - wHi, wLo - hHi, 0);
+        if (gap > Math.min(hi.t, wi.t) / 2 + SAME_POINT_FT) return;
+        const lo = Math.max(wLo, hLo), hi2 = Math.min(wHi, hHi);
+        if (!(hi2 - lo > 0.1)) return;
+        const miss = Math.abs(((wLo + wHi) / 2) - ((hLo + hHi) / 2));
+        if (!best || miss < best.miss) best = { lo, hi: hi2, miss, above: w };
+      });
+      if (!best || !(hHi - hLo - (best.hi - best.lo) > 0.05)) return;
+      out.set(String(f.id), { lo: best.lo, hi: best.hi, wallLo: hLo, wallHi: hHi, above: best.above });
     });
     return out;
   }
@@ -2285,6 +2378,34 @@ if (!window.DraftCutView) {
       return { stair, lay, solids: DS.solids(stair, lay), footprint: DS.planParts(stair, lay).footprint };
     }).filter(Boolean);
   };
+  // ── DECK SKIRTS (jb, 2 Dec 2026) ───────────────────────────────────────
+  //
+  // "a cover peice for the underside of the deck (maybe 1/2" in at the
+  // underside of the deck to create a small shadow ...) and then a flat
+  // peice sam color as the deck that goes to 2" above grade" -- a 1 1/2"
+  // board round the deck's open edges (deck-skirt.js), on a deck whose
+  // OBJ / PROP says DECK SKIRT ON. Each laid out from the deck's own top and
+  // framing; the solids are the ones the 3D builds, so every view draws the
+  // same skirt.
+  const deckSkirtBuilds = (env, stack) => {
+    const SK = typeof window !== 'undefined' ? window.DraftDeckSkirt : null;
+    if (!SK || !env || !stack || !Array.isArray(stack.floors)) return [];
+    const floors = typeof env.floors === 'function' ? (env.floors() || []) : [];
+    if (!floors.some(SK.isOn)) return [];
+    const walls = typeof env.walls === 'function' ? (env.walls() || []) : [];
+    const stairs = typeof env.deckStairs === 'function' ? (env.deckStairs() || []) : [];
+    const grade = Number.isFinite(stack.foundation?.grade) ? stack.foundation.grade : 0;
+    return geo().deckFloors(floors, walls).filter(SK.isOn).map(deck => {
+      const level = stack.floors.find(l => Number(l.id) === Number(deck.levelId));
+      if (!level) return null;
+      const spec = geo().deckSpec(deck);
+      const lay = SK.layout(deck, { deckTopFt: level.floorTop - spec.dropFt, deckThickFt: spec.thickFt, houseGradeFt: grade });
+      const own = walls.filter(w => w && Number(w.levelId) === Number(deck.levelId) && (w.view || 'plan') === 'plan');
+      const runList = SK.runs(deck, { walls: own, stairs: stairs.filter(s => s && Number(s.levelId) === Number(deck.levelId)) });
+      const solids = SK.solids(deck, runList, lay);
+      return solids.length ? { deck, lay, runs: runList, solids } : null;
+    }).filter(Boolean);
+  };
   // ── WINDOW WELLS (jb, 2 Dec 2026) ──────────────────────────────────────
   //
   // "make it outside deck material make a 1.5" ... box that is open at the
@@ -3474,6 +3595,8 @@ if (!window.DraftCutView) {
     // band is drawn on its own below, ending in a line at the wall.
     const sectionDecks = geo().deckFloors(env.floors(), env.walls());
     const sectionDeckSays = [];
+    // Each window piece cut in a wall beside the wall's own opening (drawSectionWall).
+    const stackedSays = [];
     const levelRuns = levelId => {
       const polys = env.floors().filter(floor => floor.levelId === levelId
         && !floor.garage && (floor.view || 'plan') !== 'foundation'
@@ -3836,6 +3959,8 @@ if (!window.DraftCutView) {
     // from the wall above -- the wall is open between its sill and head and
     // the window unit stands in it, as in a wall above. A piece that runs on
     // past this wall's top draws no head here: the wall above has it.
+    let depthBands = new Map();
+    try { depthBands = windowDepthBands(env, stack); } catch (e) { depthBands = new Map(); }
     fdnCrossings.forEach(c => {
       if (c.garage) return;
       const span = stackWallSpanFt(env, stack, c.wall, {});
@@ -3851,8 +3976,16 @@ if (!window.DraftCutView) {
       const bot = Math.max(span.floor + piece.sill, fdn.wallBottom + (Number(c.wall.baseHeight) || 0));
       const top = Math.min(span.floor + piece.head, span.top);
       if (top - bot < 0.05) return;
+      // As deep as the wall over it (windowDepthBands), on the cut.
+      const band = own ? depthBands.get(String(own.id)) : (piece.f ? depthBands.get(String(piece.f.id)) : null);
+      let depth = null;
+      if (band && band.wallHi - band.wallLo > 1e-6) {
+        const scale = c.width / (band.wallHi - band.wallLo), lowU = c.u - c.width / 2;
+        const toU = o => (c.sliceSign === -1 ? lowU + (band.wallHi - o) * scale : lowU + (o - band.wallLo) * scale);
+        depth = { u0: Math.min(toU(band.lo), toU(band.hi)), u1: Math.max(toU(band.lo), toU(band.hi)) };
+      }
       paintSectionWindow(ctx, X, Y, pxPerFt, c.u, c.width, bot, top, piece.hasSill, piece.hasHead, C, INK, ink,
-        { wallTop: span.top, wallFoot: fdn.wallBottom + (Number(c.wall.baseHeight) || 0) });
+        { wallTop: span.top, wallFoot: fdn.wallBottom + (Number(c.wall.baseHeight) || 0) }, depth);
     });
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-drain-tile', JSON.stringify(sectionTileSays));
     // ── THE SLAB STOPS AT THE INSIDE FACE ────────────────────────────────
@@ -4106,7 +4239,7 @@ if (!window.DraftCutView) {
     }
     // THE WINDOW WELLS THE LINE CUTS (jb, 2 Dec 2026), over the grade line
     // they are dug through.
-    drawSectionWindowWells(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK);
+    const wellCovers = drawSectionWindowWells(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK) || [];
 
     // Floor levels: assembly band, then the crossed walls standing on it.
     stack.floors.forEach(level => {
@@ -4228,10 +4361,12 @@ if (!window.DraftCutView) {
       crossings.filter(c => c.wall.levelId === level.id && (c.wall.view || 'plan') === 'plan')
         .forEach(c => {
           const gableTop = gableTopOf(c, level);
-          if (gableTop != null) sectionGableSays.push({ id: c.wall.id, u: Number(c.u.toFixed(3)), top: Number(gableTop.toFixed(4)), plate: Number(level.wallTop.toFixed(4)) });
-          drawSectionWall(env, ctx, X, Y, pxPerFt, c, level, { ...(opts || {}), stackedPieces, gableTop }, C, fdn);
+          if (gableTop != null) sectionGableSays.push({ id: c.wall.id, u: Number(c.u.toFixed(3)), top: Number(gableTop.toFixed(4)), plate: Number(level.wallTop.toFixed(4)),
+            lo: Number((c.u - c.width / 2).toFixed(4)), hi: Number((c.u + c.width / 2).toFixed(4)) });
+          drawSectionWall(env, ctx, X, Y, pxPerFt, c, level, { ...(opts || {}), stackedPieces, gableTop, stackedSays }, C, fdn);
         });
     });
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-stacked-windows', JSON.stringify(stackedSays));
 
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-decks', JSON.stringify(sectionDeckSays));
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-gable-walls', JSON.stringify(sectionGableSays));
@@ -4262,16 +4397,44 @@ if (!window.DraftCutView) {
     // AND THE DECKS AND ROOFS WHOLLY PAST IT (jb, 2 Dec 2026).
     drawSectionDecksBeyond(env, ctx, cut, axis, stack, X, Y, C, cutSolids, sectionDecks,
       new Set(sectionDeckSays.map(d => d.id)));
+    // AND A FOUNDATION STUB STICKING OUT PAST THE HOUSE (jb, 3 Dec 2026),
+    // over the decks behind it: what of it is out of the ground whole, what
+    // the ground and a window well hide dotted. The cut footings hide it too.
+    const cutFootings = fdnCrossings.filter(c => c.wall.baseHeight <= SAME_POINT_FT).map(c => {
+      const sp = sectionConcreteSpan(c), mid = (sp.lo + sp.hi) / 2, fw = fdn.footingWidthIn / 12;
+      const base = fdn.wallBottom + (Number(c.wall.baseHeight) || 0);
+      return { lo: mid - fw / 2, hi: mid + fw / 2, bottom: base - fdn.footingIn / 12, top: base };
+    });
+    drawSectionStubFoundations(env, ctx, cut, axis, stack, X, Y, C, [...cutSolids, ...cutFootings, ...wellCovers],
+      crossings, sectionDecks);
     // Under the roof the line cuts is its attic, closed by the cut: a roof
     // seen beyond shows only above the cut roof's own line.
     // Each attic is clipped away as its own outline (the cut roof's profile
     // over its plate): cut into 3" boxes it made the open-box subtraction
     // hundreds of boxes and the section blew its frame budget.
+    // AT A GABLE END THE ATTIC STOPS AT THE GABLE WALL (jb, 3 Dec 2026,
+    // TIMBER S4: "whats this gap here" -- "bottom of fascia maybe?"). Out
+    // past the wall there is only the rake overhang, the roof's own top
+    // chord deep, and open air under it; the attic once ran out to the rake
+    // board and down to the plate, and hid the foot of the front entry
+    // roof's 18" fascia, seen beyond, for the last 6" before the wall.
+    const ROOF_UNDER_FT = ROOF_CHORD_IN / 12;
     const attics = roofChords.map(chord => {
       const prof = chord.profile.map(p => ({ u: p.u, y: p.rise }));
       if (prof.length < 2) return null;
       const base = chord.elev - 0.05;
-      return [...prof, { u: prof[prof.length - 1].u, y: base }, { u: prof[0].u, y: base }];
+      const first = prof[0], last = prof[prof.length - 1];
+      const near = (g, end) => (end < 0
+        ? g.lo > first.u - SAME_POINT_FT && g.lo < first.u + 2.5
+        : g.hi < last.u + SAME_POINT_FT && g.hi > last.u - 2.5);
+      const lg = sectionGableSays.find(g => near(g, -1)), rg = sectionGableSays.find(g => near(g, 1));
+      const tail = rg && rg.hi < last.u - SAME_POINT_FT
+        ? [{ u: last.u, y: last.y - ROOF_UNDER_FT }, { u: rg.hi, y: last.y - ROOF_UNDER_FT }, { u: rg.hi, y: base }]
+        : [{ u: last.u, y: base }];
+      const head = lg && lg.lo > first.u + SAME_POINT_FT
+        ? [{ u: lg.lo, y: base }, { u: lg.lo, y: first.y - ROOF_UNDER_FT }, { u: first.u, y: first.y - ROOF_UNDER_FT }]
+        : [{ u: first.u, y: base }];
+      return [...prof, ...tail, ...head];
     }).filter(Boolean);
     drawSectionRoofsBeyond(env, ctx, cut, axis, stack, X, Y, C, cutSolids, attics);
     // A DOOR SEEN BEYOND, under the stairs and everything nearer.
@@ -4283,12 +4446,14 @@ if (!window.DraftCutView) {
     drawSectionStairs(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, ptAtU, cutSolids);
     // AND THE DECK STAIRS, cut or seen beyond (jb, 30 Nov 2026).
     drawSectionDeckStairs(env, ctx, cut, axis, stack, X, Y, C, INK, cutSolids);
+    // AND THE DECK SKIRTS, cut or seen beyond (jb, 2 Dec 2026).
+    const skirtBoxes = drawSectionDeckSkirts(env, ctx, cut, axis, stack, X, Y, C, INK, cutSolids);
     // AND THE BATH FIXTURES BEYOND THE CUT (Movie, 9 Oct: "redraw all").
     drawSectionFixtures(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, cutSolids);
     // AND THE POSTS ON PILES, cut or seen beyond (jb, 25 Nov 2026: a
     // drive-under roof on posts, its pile caps shown "from under grade to
     // where the wood starts").
-    drawSectionPosts(env, ctx, cut, axis, stack, X, Y, C, INK, ink, yBottom);
+    drawSectionPosts(env, ctx, cut, axis, stack, X, Y, C, INK, ink, yBottom, skirtBoxes);
     // AND THE RAILINGS, cut or seen beyond (jb, 30 Nov 2026).
     drawSectionRailings(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink);
     // AND THE PONY WALLS THE LINE CUTS, as a cut wall.
@@ -4303,6 +4468,9 @@ if (!window.DraftCutView) {
       ctx.strokeStyle = INK; ctx.lineWidth = 1.5;
       ctx.beginPath();
       let pen = null;
+      // Each drop is the board's outer face; its inner face and foot are
+      // drawn after, a 3/4" board standing inward off the roof's edge.
+      const boards = [];
       // The board under a break is the board of the roof whose edge it is:
       // the envelope's break points are a profile's own ends, so the chord
       // that owns the point names the fascia.
@@ -4314,7 +4482,10 @@ if (!window.DraftCutView) {
           // A BREAK. Usually an eave: the fascia drops and the pen lifts. A
           // roof running in UNDER a higher eave (`noDrop`) has no fascia there
           // -- it just stops behind the other one.
-          if (pen && !s.noDrop) ctx.lineTo(X(pen.u), Y(pen.elev - fasciaAt(pen)));
+          if (pen && !s.noDrop) {
+            ctx.lineTo(X(pen.u), Y(pen.elev - fasciaAt(pen)));
+            boards.push({ u: pen.u, top: pen.elev, drop: fasciaAt(pen), side: -1 });
+          }
           pen = null;
           return;
         }
@@ -4323,12 +4494,26 @@ if (!window.DraftCutView) {
           else {
             ctx.moveTo(X(s.u), Y(s.elev - fasciaAt(s)));   // fascia drop at the edge
             ctx.lineTo(X(s.u), Y(s.elev));
+            boards.push({ u: s.u, top: s.elev, drop: fasciaAt(s), side: 1 });
           }
         } else ctx.lineTo(X(s.u), Y(s.elev));
         pen = s;
       });
-      if (pen) ctx.lineTo(X(pen.u), Y(pen.elev - fasciaAt(pen)));
+      if (pen) {
+        ctx.lineTo(X(pen.u), Y(pen.elev - fasciaAt(pen)));
+        boards.push({ u: pen.u, top: pen.elev, drop: fasciaAt(pen), side: -1 });
+      }
+      const boardFt = FASCIA_BOARD_THICK_IN / 12;
+      boards.forEach(b => {
+        const inner = b.u + b.side * boardFt;
+        ctx.moveTo(X(b.u), Y(b.top - b.drop));
+        ctx.lineTo(X(inner), Y(b.top - b.drop));
+        ctx.lineTo(X(inner), Y(b.top));
+      });
       ctx.stroke();
+      if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-fascia-boards', JSON.stringify(boards.map(b => ({
+        u: Number(b.u.toFixed(4)), inner: Number((b.u + b.side * boardFt).toFixed(4)),
+        top: Number(b.top.toFixed(4)), foot: Number((b.top - b.drop).toFixed(4)) }))));
       // The truss in section, chords only -- the settled ruling (Movie,
       // 17 Sep 2026, on the PROJECT detail: "lock that in !!"), drawn with
       // the same joints here. The plate line doubles as soffit and ceiling;
@@ -4356,6 +4541,7 @@ if (!window.DraftCutView) {
         else ctx.lineTo(X(p.u), Y(lift(p)));
       });
       ctx.strokeStyle = ink(0.6); ctx.lineWidth = 1;
+      const gableStrips = [], chordTops = [];
       ctx.beginPath();
       roofChords.forEach(chord => {
         const prof = chord.profile;
@@ -4437,9 +4623,32 @@ if (!window.DraftCutView) {
           heelFace(wallU, chord.elev);
           heelFace(wallU - chordFt, chord.elev + chordFt);
         }
+        // AT A GABLE END the wall the cut slices climbs to the roof
+        // (gableTopOf), so the bottom chord's upper line stops at the wall's
+        // inside face rather than running on through it and out across the
+        // rake (jb, 3 Dec 2026, TIMBER S4: "gable wall i made a mark for an
+        // extra horizontal line we should cut"). And the strip between the
+        // wall's outside face and the rake board -- the underside of the rake
+        // overhang, seen beyond as it runs down to the eave -- takes a light
+        // tone (jb: "the background of the gable wall lets make it a little
+        // darker but not too darks since it s background"), down to the
+        // soffit, where the far eave's fascia is seen beyond it.
+        const gableAt = (end, reach) => sectionGableSays.find(g => (end < 0
+          ? g.lo > first.u - SAME_POINT_FT && g.lo < first.u + reach + 1.5
+          : g.hi < last.u + SAME_POINT_FT && g.hi > last.u - reach - 1.5));
+        const leftGable = leftEave ? null : gableAt(-1, overLo);
+        const rightGable = rightEave ? null : gableAt(1, overHi);
+        const boardIn = FASCIA_BOARD_THICK_IN / 12;
+        if (leftGable && leftGable.lo - (first.u + boardIn) > SAME_POINT_FT) {
+          gableStrips.push({ u0: first.u + boardIn, u1: leftGable.lo, bottom: soffitElev, top: underAt(first.u) });
+        }
+        if (rightGable && (last.u - boardIn) - rightGable.hi > SAME_POINT_FT) {
+          gableStrips.push({ u0: rightGable.hi, u1: last.u - boardIn, bottom: soffitElev, top: underAt(last.u) });
+        }
         // The bottom chord's upper line stops against the heels.
-        const bcLo = leftEave ? first.u + overLo + chordFt : first.u;
-        const bcHi = rightEave ? last.u - overHi - chordFt : last.u;
+        const bcLo = leftEave ? first.u + overLo + chordFt : leftGable ? Math.max(first.u, leftGable.hi) : first.u;
+        const bcHi = rightEave ? last.u - overHi - chordFt : rightGable ? Math.min(last.u, rightGable.lo) : last.u;
+        if (bcHi > bcLo) chordTops.push({ lo: Number(bcLo.toFixed(4)), hi: Number(bcHi.toFixed(4)) });
         if (bcHi > bcLo) {
           // Over a raised tray or a vault the chord's upper line rises with
           // its underside.
@@ -4474,6 +4683,14 @@ if (!window.DraftCutView) {
         }
       });
       ctx.stroke();
+      ctx.fillStyle = ink(0.06);
+      gableStrips.forEach(g => {
+        if (!(g.top - g.bottom > SAME_POINT_FT)) return;
+        ctx.fillRect(X(g.u0), Y(g.top), X(g.u1) - X(g.u0), Y(g.bottom) - Y(g.top));
+      });
+      if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-gable-strips', JSON.stringify(gableStrips.map(g => ({
+        u0: Number(g.u0.toFixed(4)), u1: Number(g.u1.toFixed(4)), bottom: Number(g.bottom.toFixed(4)), top: Number(g.top.toFixed(4)) }))));
+      if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-chord-tops', JSON.stringify(chordTops));
     }
     if (hologramPass(opts)) return;
     paintElevationMarks(env, ctx, cut, X, Y, pxPerFt, C, opts,
@@ -4507,6 +4724,11 @@ if (!window.DraftCutView) {
   }
 
   // Does a wall cross the line of sight from `pt` back to the cut?
+  // A wall counts from 1/8" in front of the point on (jb, 2 Dec 2026,
+  // TIMBER S4: "the refrig is showing through this section" -- the fridge
+  // stood an inch behind the centre of a partition, and the old slack, a
+  // fiftieth of the whole sight line, was 2" at 8 ft and let it through).
+  const SIGHT_SLACK_FT = 1 / 96;
   function sightBlocked(pt, depth, dir, walls) {
     const end = { x: pt.x + dir.x * depth, z: pt.z + dir.z * depth };
     return walls.some(wall => {
@@ -4516,7 +4738,7 @@ if (!window.DraftCutView) {
       if (Math.abs(den) < 1e-9) return false;
       const t = ((a.x - pt.x) * d2z - (a.z - pt.z) * d2x) / den;
       const v = ((a.x - pt.x) * d1z - (a.z - pt.z) * d1x) / den;
-      return t > 0.02 && t < 1 && v >= 0 && v <= 1;
+      return t * depth > SIGHT_SLACK_FT && t < 1 && v >= 0 && v <= 1;
     });
   }
 
@@ -4548,16 +4770,32 @@ if (!window.DraftCutView) {
   const SEEN_STEP_FT = 2 / 12;
   function seenSpans(cut, axis, dir, uLo, uHi, depth, blocked) {
     const u0 = cut.startPt.x * axis.x + cut.startPt.z * axis.z;
+    const at = u => ({ x: cut.startPt.x + axis.x * (u - u0) - dir.x * depth, z: cut.startPt.z + axis.z * (u - u0) - dir.z * depth });
+    const hidden = u => blocked(at(u), depth);
     const n = Math.max(3, Math.ceil((uHi - uLo) / SEEN_STEP_FT));
     const step = (uHi - uLo) / n;
+    const mids = Array.from({ length: n }, (_, i) => uLo + (i + 0.5) * step);
+    const shut = mids.map(hidden);
+    // WHERE A WALL'S END FALLS BETWEEN TWO LOOKS, the edge is found to a
+    // hundredth of an inch, not left on the 2" grid (jb, 3 Dec 2026, TIMBER
+    // S4: "the island top counter two tiny lines poking past into the 'stair
+    // landing room'" -- the counter ran up to 2" past the partition's end).
+    const edge = (a, b, aShut) => {
+      for (let k = 0; k < 14; k += 1) {
+        const m = (a + b) / 2;
+        if (hidden(m) === aShut) a = m; else b = m;
+      }
+      return (a + b) / 2;
+    };
     const spans = [];
+    let open = null;
     for (let i = 0; i < n; i += 1) {
-      const u = uLo + (i + 0.5) * step;
-      const pt = { x: cut.startPt.x + axis.x * (u - u0) - dir.x * depth, z: cut.startPt.z + axis.z * (u - u0) - dir.z * depth };
-      if (blocked(pt, depth)) continue;
-      const lo = uLo + i * step, hi = lo + step;
-      const last = spans[spans.length - 1];
-      if (last && Math.abs(last.hi - lo) < 1e-9) last.hi = hi; else spans.push({ lo, hi });
+      if (shut[i]) continue;
+      if (open == null) open = i === 0 ? uLo : edge(mids[i - 1], mids[i], true);
+      if (i === n - 1 || shut[i + 1]) {
+        spans.push({ lo: open, hi: i === n - 1 ? uHi : edge(mids[i], mids[i + 1], false) });
+        open = null;
+      }
     }
     return spans;
   }
@@ -4638,7 +4876,8 @@ if (!window.DraftCutView) {
           const layout = SG.stairLayout(top.floorTop - bottomFt);
           if (!(layout.riseFt > 0.5)) return;
           const lines = RL.nosingLines(SG.stairPlanParts(stair, layout), {
-            topFt: top.floorTop, bottomFt, riserFt: layout.riserIn / 12, treadFt: SG.STAIR_TREAD_RUN_IN / 12 });
+            topFt: top.floorTop, bottomFt, riserFt: layout.riserIn / 12, treadFt: SG.STAIR_TREAD_RUN_IN / 12,
+            layout, landings: true });
           // ON THE FLOOR IT LEAVES a guard along the flight is the well's,
           // level over that floor; only a handrail follows the nosings there.
           // On the floor it comes up to, a guard along it follows them too.
@@ -4680,7 +4919,7 @@ if (!window.DraftCutView) {
       if (!level) return null;
       const decks = floors.filter(f => deckSet.has(f) && Number(f.levelId) === Number(level.id) && f.points && f.points.length >= 3);
       const handrail = RL.spec(railing).kind === 'handrail';
-      const lines = (linesBy.get(Number(level.id)) || []).filter(line => handrail || !line.own);
+      const lines = (linesBy.get(Number(level.id)) || []).filter(line => !line.landing && (handrail || !line.own));
       // Its posts as the plan stands them: none at an end against one of
       // its storey's walls, one only at a corner two guards share.
       const levelWalls = walls.filter(w => w && w.start && w.end && Number(w.levelId) === Number(railing.levelId)
@@ -4973,7 +5212,15 @@ if (!window.DraftCutView) {
   // through or looks at, with no ground-floor wall between it and the cut,
   // farthest first so a nearer post stands in front. Drawn as the
   // elevation draws them (paintPostStack).
-  function drawSectionPosts(env, ctx, cut, axis, stack, X, Y, C, INK, ink, yBottom) {
+  //
+  // A DECK SKIRT NEARER THAN THE POST HIDES IT (jb, 3 Dec 2026, TIMBER S4:
+  // "the elephant foot should be 'behind' the deck skirt in this section").
+  // The skirts are painted first; each post is then painted everywhere
+  // except where a skirt board whose middle is nearer than the post's
+  // centre stands -- cut by the line, or seen between the line and the
+  // post. Below the skirt (its 2" over grade) the foot still shows, as on
+  // the elevations; a post in front of a skirt stands over it as before.
+  function drawSectionPosts(env, ctx, cut, axis, stack, X, Y, C, INK, ink, yBottom, skirtBoxes = []) {
     const posts = pilePosts(env, stack);
     if (!posts.length) return;
     const dir = cut.dirVec || { x: -axis.z, z: axis.x };
@@ -4987,10 +5234,29 @@ if (!window.DraftCutView) {
       .filter(({ post, depth }) => depth > -Math.max(post.sizeIn, post.cap ? post.cap.sizeIn : 0) / 24)
       .filter(({ post, depth }) => depth <= 0 || !sightBlocked(post.point, depth, dir, walls))
       .sort((a, b) => b.depth - a.depth)
-      .forEach(({ post }) => {
+      .forEach(({ post, depth }) => {
         const u = post.point.x * axis.x + post.point.z * axis.z;
-        paintPostStack(ctx, X, Y, post, u, stack.foundation.grade, yBottom, C, INK, ink);
+        const reach = Math.max(post.sizeIn || 0, post.cap ? post.cap.sizeIn : 0, post.efoot ? (post.efoot.sizeIn || 12) * 1.5 : 0, 12) / 24;
+        const hiders = (skirtBoxes || []).filter(b => b.depth < depth - 1e-3
+          && b.hi > u - reach && b.lo < u + reach && b.top > b.bottom);
+        if (hiders.length) {
+          // Each hole reaches 1.5 px over the board, so the post's top
+          // stroke under the deck does not show along the skirt's head.
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(-1e5, -1e5); ctx.lineTo(1e5, -1e5); ctx.lineTo(1e5, 1e5); ctx.lineTo(-1e5, 1e5); ctx.closePath();
+          hiders.forEach(b => {
+            const x0 = Math.max(-1e5, Math.min(X(b.lo), X(b.hi))), x1 = Math.min(1e5, Math.max(X(b.lo), X(b.hi)));
+            const y0 = Math.max(-1e5, Math.min(Y(b.top), Y(b.bottom)) - 1.5), y1 = Math.min(1e5, Math.max(Y(b.top), Y(b.bottom)));
+            ctx.moveTo(x0, y0); ctx.lineTo(x0, y1); ctx.lineTo(x1, y1); ctx.lineTo(x1, y0); ctx.closePath();
+          });
+          ctx.clip('evenodd');
+        }
+        const painted = paintPostStack(ctx, X, Y, post, u, stack.foundation.grade, yBottom, C, INK, ink);
+        if (hiders.length) ctx.restore();
         drawn.push({ u: Number(u.toFixed(3)), foot: Number(post.foot.toFixed(4)), top: Number(post.top.toFixed(4)),
+          ...(hiders.length ? { behindSkirt: true } : {}),
+          lowest: Number(painted.lowest.toFixed(4)), ...(post.efoot ? { efoot: true } : {}),
           ...(post.cap ? { capTop: Number(post.cap.top.toFixed(4)) } : {}) });
       });
     ctx.restore();
@@ -5457,6 +5723,106 @@ if (!window.DraftCutView) {
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-deck-stairs', JSON.stringify(says));
   }
 
+  // ── A DECK SKIRT, CUT OR SEEN BEYOND (jb, 2 Dec 2026) ─────────────────
+  //
+  // A board the line passes through is sliced: the 1 1/2" of it, from the
+  // deck's underside down to 2" over grade, the cut deck wood's dark grey,
+  // standing 1/2" in under the deck's edge. One past the cut is seen: its
+  // face in the deck's light grey, under whatever the cut slices.
+  function drawSectionDeckSkirts(env, ctx, cut, axis, stack, X, Y, C, INK, cutSolids = []) {
+    let builds = [];
+    try { builds = deckSkirtBuilds(env, stack); } catch (e) { builds = []; }
+    const says = [];
+    // What a post behind them is hidden by (drawSectionPosts): each board
+    // as it stands on the sheet, at the depth of its middle.
+    const boxes = [];
+    if (!builds.length) {
+      if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-deck-skirts', '[]');
+      return boxes;
+    }
+    const SK = window.DraftDeckSkirt;
+    const projU = pt => pt.x * axis.x + pt.z * axis.z;
+    const dir = cut.dirVec || { x: -axis.z, z: axis.x };
+    const depthOf = pt => -((pt.x - cut.startPt.x) * dir.x + (pt.z - cut.startPt.z) * dir.z);
+    const u0 = projU(cut.startPt);
+    const grade = Number.isFinite(stack.foundation?.grade) ? stack.foundation.grade : -Infinity;
+    const cutBoxes = (cutSolids || []).slice();
+    const openOf = boxes => {
+      let open = [{ lo: -1e6, hi: 1e6, bottom: -1e6, top: 1e6 }];
+      boxes.forEach(box => {
+        open = open.flatMap(r => {
+          if (box.hi <= r.lo || box.lo >= r.hi || box.top <= r.bottom || box.bottom >= r.top) return [r];
+          const out = [];
+          if (box.lo > r.lo) out.push({ ...r, hi: box.lo });
+          if (box.hi < r.hi) out.push({ ...r, lo: box.hi });
+          const lo = Math.max(r.lo, box.lo), hi = Math.min(r.hi, box.hi);
+          if (box.bottom > r.bottom) out.push({ lo, hi, bottom: r.bottom, top: box.bottom });
+          if (box.top < r.top) out.push({ lo, hi, bottom: box.top, top: r.top });
+          return out;
+        });
+      });
+      return open;
+    };
+    const open = openOf(cutBoxes);
+    builds.forEach(({ deck, solids }) => {
+      const cutSpans = [], past = [];
+      solids.forEach(sol => {
+        const ds = sol.ring.map(depthOf);
+        if (Math.max(...ds) < -1e-6) return;
+        const bottom = Math.max(sol.y0, grade);
+        if (!(sol.y1 - bottom > 1e-4)) return;
+        if (Math.min(...ds) > 1e-6) {
+          past.push({ sol, bottom, depth: Math.min(...ds) });
+          const us = sol.ring.map(projU);
+          boxes.push({ lo: Math.min(...us), hi: Math.max(...us), bottom, top: sol.y1,
+            depth: (Math.min(...ds) + Math.max(...ds)) / 2 });
+          return;
+        }
+        const hit = SK.sliceRing(sol.ring, cut.startPt, axis);
+        if (!hit) return;
+        // Along the line carried past both its ends, as the deck's own band
+        // is (deckRuns, jb 2 Dec 2026: the deck "all the way").
+        cutSpans.push({ lo: u0 + hit[0], hi: u0 + hit[1], bottom, top: sol.y1 });
+        boxes.push({ lo: u0 + hit[0], hi: u0 + hit[1], bottom, top: sol.y1, depth: 0 });
+      });
+      // Seen past the cut, far first.
+      past.sort((p, q) => q.depth - p.depth).forEach(({ sol, bottom }) => {
+        const us = sol.ring.map(projU);
+        const lo = Math.min(...us), hi = Math.max(...us);
+        if (hi - lo < 1e-4) return;
+        open.forEach(r => {
+          const xa = Math.max(-1e5, X(Math.max(r.lo, lo))), xb = Math.min(1e5, X(Math.min(r.hi, hi)));
+          const ya = Math.max(-1e5, Y(Math.min(r.top, sol.y1))), yb = Math.min(1e5, Y(Math.max(r.bottom, bottom)));
+          if (!(xb - xa > 0.01) || !(yb - ya > 0.01)) return;
+          ctx.save();
+          ctx.beginPath(); ctx.rect(xa, ya, xb - xa, yb - ya); ctx.clip();
+          const x0 = X(lo), x1 = X(hi), yT = Y(sol.y1), yB = Y(bottom);
+          ctx.setLineDash([]);
+          ctx.fillStyle = C.face; ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+          ctx.fillStyle = DECK_SHADE(C); ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+          ctx.lineWidth = 0.75; ctx.strokeStyle = weight(C.ink, 0.6);
+          ctx.strokeRect(x0, yT, x1 - x0, yB - yT);
+          ctx.restore();
+        });
+      });
+      // Sliced, over everything else of it.
+      cutSpans.forEach(s => {
+        const x0 = X(s.lo), x1 = X(s.hi), yT = Y(s.top), yB = Y(s.bottom);
+        ctx.setLineDash([]);
+        ctx.fillStyle = C.face; ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+        ctx.fillStyle = weight(C.ink, 0.45); ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+        ctx.lineWidth = 1.25; ctx.strokeStyle = INK;
+        ctx.strokeRect(x0, yT, x1 - x0, yB - yT);
+      });
+      if (cutSpans.length || past.length) {
+        says.push({ id: deck.id || null, cut: cutSpans.map(s => ({ lo: Number(s.lo.toFixed(4)), hi: Number(s.hi.toFixed(4)),
+          top: Number(s.top.toFixed(4)), bottom: Number(s.bottom.toFixed(4)) })), seen: past.length });
+      }
+    });
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-deck-skirts', JSON.stringify(says));
+    return boxes;
+  }
+
   // ── A WINDOW WELL CUT BY THE SECTION (jb, 2 Dec 2026) ─────────────────
   //
   // "sections if they cut through": each of its solids the line passes
@@ -5479,10 +5845,19 @@ if (!window.DraftCutView) {
       const a = Math.max(hit[0], sLo), b = Math.min(hit[1], sHi);
       return b - a > 1e-6 ? [u0 + a, u0 + b] : null;
     };
+    const covers = [];
     builds.forEach(b => {
       const lay = b.lay;
       const cutParts = [];
       const hole = slice(b.plan.inside);
+      // WHAT THE WELL STANDS IN FRONT OF (jb, 3 Dec 2026): its walls, its
+      // fill and the hole between, top to the foot of the fill.
+      const body = [hole, ...b.solids.filter(sol => sol.part !== 'pipe').map(sol => slice(sol.ring))].filter(Boolean);
+      if (body.length) {
+        const low = Math.min(...b.solids.filter(sol => sol.part !== 'pipe').map(sol => sol.y0));
+        covers.push({ lo: Math.min(...body.map(sp => sp[0])), hi: Math.max(...body.map(sp => sp[1])),
+          bottom: Number.isFinite(low) ? low : lay.fillTopFt, top: lay.topFt });
+      }
       if (hole && lay.topFt > lay.fillTopFt) {
         ctx.fillStyle = C.ground;
         ctx.fillRect(X(hole[0]), Y(lay.topFt + 0.05), (hole[1] - hole[0]) * pxPerFt, (lay.topFt + 0.05 - lay.fillTopFt) * pxPerFt);
@@ -5529,6 +5904,7 @@ if (!window.DraftCutView) {
         tileFt: lay.tileFt == null ? null : Number(lay.tileFt.toFixed(4)) });
     });
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-window-wells', JSON.stringify(says));
+    return covers;
   }
 
   // ── A WALL SEEN BEYOND THE CUT (jb, 2 Dec 2026) ───────────────────────
@@ -5609,16 +5985,293 @@ if (!window.DraftCutView) {
       ctx.fillStyle = C.ground;
       ctx.fillRect(l, yt, w, yb - yt);
       ctx.strokeStyle = SEEN; ctx.lineWidth = 1;
+      // ONE FACE, ONE OUTLINE (jb, 3 Dec 2026, TIMBER S4: "the stub wall
+      // has lines on it, all the same surface shouldn't show those lines").
+      // The 2 ft stub and the 1 ft return beside it are two walls in one
+      // plane, and the side wall running away behind them showed its end
+      // through: an end is not drawn where another wall of the storey runs
+      // on from it in the same plane or stands across it, as near or nearer.
+      const lEdge = !beyondEdgeHidden(items, it, Math.min(it.lo, it.hi), -1);
+      const rEdge = !beyondEdgeHidden(items, it, Math.max(it.lo, it.hi), 1);
       ctx.beginPath();
-      ctx.moveTo(l, yb); ctx.lineTo(l, yt); ctx.lineTo(l + w, yt); ctx.lineTo(l + w, yb);
+      if (lEdge) { ctx.moveTo(l, yb); ctx.lineTo(l, yt); } else ctx.moveTo(l, yt);
+      ctx.lineTo(l + w, yt);
+      if (rEdge) ctx.lineTo(l + w, yb);
       ctx.stroke();
       ctx.restore();
       says.push({ id: it.wall.id, lo: Number(it.lo.toFixed(3)), hi: Number(it.hi.toFixed(3)),
+        near: Number(it.near.toFixed(3)), ...(lEdge && rEdge ? {} : { edges: [lEdge, rEdge] }),
         bottom: Number(it.bottom.toFixed(4)), top: Number(it.top.toFixed(4)),
         spans: spans.map(sp => [Number(sp.lo.toFixed(3)), Number(sp.hi.toFixed(3))]) });
     });
     ctx.restore();
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-walls-beyond', JSON.stringify(says));
+  }
+
+  // Is the end of a wall seen beyond, at station u, not an edge on the
+  // sheet? `side` is the way out of the wall from that end (-1 its low end,
+  // +1 its high end). Hidden where another wall of the same storey, as tall
+  // and no farther off, either stands across u or runs on from it in the
+  // same plane (within 1/2" of the same depth) -- one face, no seam.
+  const BEYOND_PLANE_FT = 0.5 / 12;
+  function beyondEdgeHidden(items, it, u, side) {
+    const tol = 0.01;
+    return items.some(o => {
+      if (o === it || Number(o.wall.levelId) !== Number(it.wall.levelId)) return false;
+      if (o.near > it.near + BEYOND_PLANE_FT) return false;
+      if (o.bottom > it.bottom + tol || o.top < it.top - tol) return false;
+      const lo = Math.min(o.lo, o.hi), hi = Math.max(o.lo, o.hi);
+      if (lo < u - tol && hi > u + tol) return true;
+      if (Math.abs(o.near - it.near) > BEYOND_PLANE_FT) return false;
+      return side < 0 ? Math.abs(hi - u) <= tol && lo < u - tol : Math.abs(lo - u) <= tol && hi > u + tol;
+    });
+  }
+
+  // ── A FOUNDATION STUB SEEN BEYOND THE CUT (jb, 3 Dec 2026) ─────────────
+  //
+  // TIMBER S4: "the 2ft stub wall that sticks out the front doesn't show
+  // properly. its cut up and the deck in front etc.. maybe could show the
+  // dotted lines for the stub wall foundation". Then: "the window well is in
+  // front of the stub wall so it will 'cover over' the stub wall at that
+  // location and under you will see the dotted lines below the window well",
+  // in the same line weight.
+  //
+  // A section drew no foundation wall it did not slice, so under the stub's
+  // framing there was nothing and the deck behind it showed through. NOW A
+  // FOUNDATION WALL WITH A FREE END -- a stub out past the house -- seen
+  // past the cut is drawn, run on along its face through the walls it lines
+  // up with until a wall turns toward the cut (TIMBER: the 2 ft stub and the
+  // 1 ft return to the house corner, one face):
+  //   * out of the ground, grade to where the framing above stands on it
+  //     (the floor, when a wall of the first storey stands on its line; the
+  //     top of the concrete when none does), in the seen line, filled so a
+  //     deck farther off does not show through, with the top of the concrete
+  //     across it -- the elevation's line where the concrete meets the
+  //     finish;
+  //   * in the ground, its sides and its footing dotted, in the same line;
+  //   * never over what the cut slices, a cut footing, a window well the cut
+  //     passes, or a deck band nearer than it at that station.
+  // A stub wholly behind a nearer one (TIMBER's back stub, behind the front
+  // one) is not drawn twice.
+  function drawSectionStubFoundations(env, ctx, cut, axis, stack, X, Y, C, blocks, crossings, decks) {
+    const says = [];
+    const say = () => { if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-stub-foundations', JSON.stringify(says)); };
+    const fdn = stack.foundation;
+    if (!fdn || !Number.isFinite(fdn.wallBottom)) { say(); return; }
+    const all = typeof env.walls === 'function' ? env.walls() || [] : [];
+    const fdnWalls = all.filter(w => w && w.start && w.end && (w.view || 'plan') === 'foundation'
+      && Math.hypot(w.end.x - w.start.x, w.end.z - w.start.z) > SAME_POINT_FT);
+    if (!fdnWalls.length) { say(); return; }
+    const crossed = new Set((crossings || []).map(c => c.wall));
+    const dir = cut.dirVec || { x: -axis.z, z: axis.x };
+    const depthOf = pt => -((pt.x - cut.startPt.x) * dir.x + (pt.z - cut.startPt.z) * dir.z);
+    const projU = pt => pt.x * axis.x + pt.z * axis.z;
+    const TOL = 0.02;
+    const same = (p, q) => Math.hypot(p.x - q.x, p.z - q.z) < TOL;
+    const onBody = (p, w) => {
+      const dx = w.end.x - w.start.x, dz = w.end.z - w.start.z, len2 = dx * dx + dz * dz;
+      const t = ((p.x - w.start.x) * dx + (p.z - w.start.z) * dz) / len2;
+      if (t < -1e-6 || t > 1 + 1e-6) return false;
+      return Math.hypot(w.start.x + dx * t - p.x, w.start.z + dz * t - p.z) < TOL;
+    };
+    const unit = w => {
+      const len = Math.hypot(w.end.x - w.start.x, w.end.z - w.start.z);
+      return { x: (w.end.x - w.start.x) / len, z: (w.end.z - w.start.z) / len };
+    };
+    const inLine = (a, b) => { const p = unit(a), q = unit(b); return Math.abs(p.x * q.z - p.z * q.x) < 1e-3; };
+    const others = (w, p) => fdnWalls.filter(o => o !== w && onBody(p, o));
+    const corners = w => {
+      const len = Math.hypot(w.end.x - w.start.x, w.end.z - w.start.z);
+      const ux = (w.end.x - w.start.x) / len, uz = (w.end.z - w.start.z) / len;
+      const t = railHalfThickFt(w) * 2;
+      const offs = geo().wallFaceOffsets ? geo().wallFaceOffsets(w, t) : { startOff: -t / 2, endOff: t / 2 };
+      return [w.start, w.end].flatMap(p => [offs.startOff, offs.endOff].map(o => ({ x: p.x - uz * o, z: p.z + ux * o })));
+    };
+    // OUT PAST THE HOUSE: a stub whose free end is inside the foundation's
+    // own slab is a wall in the basement (a tee), seen in the open, and is
+    // not this. A drawing with no slab outline draws none.
+    const slabs = (typeof env.floors === 'function' ? env.floors() || [] : [])
+      .filter(f => f && Number(f.levelId) === Number(fdnWalls[0].levelId) && (f.view || 'plan') === 'foundation'
+        && (f.points || []).length >= 3);
+    const inside = (p, pts) => {
+      let inn = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+        const a = pts[i], b = pts[j];
+        if ((a.z > p.z) !== (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) inn = !inn;
+      }
+      return inn;
+    };
+    const outPast = p => slabs.length > 0 && !slabs.some(f => inside(p, f.points));
+    // Each stub, run on from its fixed end along its face.
+    const chains = [];
+    const used = new Set();
+    fdnWalls.forEach(stub => {
+      if (used.has(stub) || crossed.has(stub)) return;
+      const free = [stub.start, stub.end].filter(p => !others(stub, p).length);
+      if (free.length !== 1 || !outPast(free[0])) return;
+      const chain = [stub];
+      let w = stub, at = same(free[0], stub.start) ? stub.end : stub.start;
+      for (let k = 0; k < 12; k += 1) {
+        const meet = others(w, at);
+        // A wall turning toward the cut here ends the face.
+        const turnsNear = meet.some(o => !inLine(o, w) && [o.start, o.end].some(q => !same(q, at) && depthOf(q) < depthOf(at) - TOL));
+        if (turnsNear) break;
+        const next = meet.find(o => inLine(o, w) && !chain.includes(o) && (same(o.start, at) || same(o.end, at)));
+        if (!next || crossed.has(next)) break;
+        // Only while the face it shows the cut is still out of the house.
+        const n = unit(next), nx = -n.z, nz = n.x;
+        const facing = nx * dir.x + nz * dir.z;
+        if (Math.abs(facing) < 0.2) break;
+        const sgn = facing > 0 ? 1 : -1;   // toward the cut
+        const half = railHalfThickFt(next) + 0.05;
+        const mid = { x: (next.start.x + next.end.x) / 2 + sgn * nx * half, z: (next.start.z + next.end.z) / 2 + sgn * nz * half };
+        if (!outPast(mid)) break;
+        chain.push(next);
+        w = next; at = same(next.start, at) ? next.end : next.start;
+      }
+      const pts = chain.flatMap(corners);
+      const ds = pts.map(depthOf);
+      if (!(Math.min(...ds) > 0.01)) return;
+      chain.forEach(c => used.add(c));
+      const us = pts.map(projU);
+      chains.push({ chain, near: Math.min(...ds), mid: (Math.min(...ds) + Math.max(...ds)) / 2, lo: Math.min(...us), hi: Math.max(...us) });
+    });
+    if (!chains.length) { say(); return; }
+    chains.sort((a, b) => a.near - b.near);
+    const grade = Number.isFinite(fdn.grade) ? fdn.grade : null;
+    const SEEN = weight(C.ink, 0.6);
+    const FO = window.DraftFootingOutline;
+    let footRects = [];
+    try {
+      footRects = FO && FO.footingRects ? FO.footingRects({ walls: fdnWalls, levelId: fdnWalls[0].levelId,
+        footingWidthIn: () => Number(fdn.footingWidthIn) || 20 }) : [];
+    } catch (e) { footRects = []; }
+    const firstStorey = stack.floors.slice().sort((a, b) => a.floorTop - b.floorTop)
+      .find(l => l.floorTop > fdn.wallTop - SAME_POINT_FT);
+    const drawn = [];
+    chains.forEach(ch => {
+      // Wholly behind a nearer stub already drawn: not drawn again.
+      if (drawn.some(d => d.lo <= ch.lo + TOL && d.hi >= ch.hi - TOL)) return;
+      const base = fdn.wallBottom + Math.min(...ch.chain.map(w => Number(w.baseHeight) || 0));
+      const concTop = Math.min(fdn.wallBottom + Math.max(...ch.chain.map(w => Number(w.topHeight) || 0)),
+        fdn.wallTop - houseSillPlateFt());
+      if (!(concTop - base > SAME_POINT_FT)) return;
+      // The framing that stands on it: a wall of the first storey along its line.
+      const standsOn = firstStorey && all.some(w => w && w.start && w.end && (w.view || 'plan') === 'plan'
+        && Number(w.levelId) === Number(firstStorey.id)
+        && ch.chain.some(f => inLine(f, w) && (onBody(w.start, f) || onBody(w.end, f) || onBody(f.start, w) || onBody(f.end, w))
+          && !(same(w.start, f.end) && !onBody(w.end, f) && !onBody(f.start, w))
+          && !(same(w.end, f.start) && !onBody(w.start, f) && !onBody(f.end, w))
+          && !(same(w.start, f.start) && !onBody(w.end, f) && !onBody(f.end, w))
+          && !(same(w.end, f.end) && !onBody(w.start, f) && !onBody(f.start, w))));
+      const faceTop = standsOn ? firstStorey.floorTop : concTop;
+      // Its footing, as the plan draws it.
+      const fr = footRects.filter(r => ch.chain.includes(r.wall));
+      const bearing = ch.chain.every(w => !(Number(w.baseHeight) > SAME_POINT_FT));
+      const fus = fr.flatMap(r => r.ring.map(projU));
+      const foot = bearing && fus.length ? { lo: Math.min(...fus), hi: Math.max(...fus),
+        bottom: base - (Number(fdn.footingIn) || 0) / 12, top: base } : null;
+      // A deck band nearer than the stub at a station stays in front of it.
+      const deckBoxes = [];
+      (decks || []).forEach(deck => {
+        const level = stack.floors.find(l => Number(l.id) === Number(deck.levelId));
+        const pts = deck.points || [];
+        if (!level || pts.length < 3) return;
+        const spec = geo().deckSpec(deck);
+        const top = level.floorTop - spec.dropFt, bottom = top - spec.thickFt;
+        const nearAt = u => {
+          let best = Infinity;
+          pts.forEach((p, i) => {
+            const q = pts[(i + 1) % pts.length];
+            const ua = projU(p), ub = projU(q);
+            if ((ua - u) * (ub - u) > 0 || Math.abs(ub - ua) < 1e-9) return;
+            const t = (u - ua) / (ub - ua);
+            best = Math.min(best, depthOf({ x: p.x + (q.x - p.x) * t, z: p.z + (q.z - p.z) * t }));
+          });
+          return best;
+        };
+        const n = Math.max(3, Math.ceil((ch.hi - ch.lo) / (2 / 12)));
+        const step = (ch.hi - ch.lo) / n;
+        for (let i = 0; i < n; i += 1) {
+          const u = ch.lo + (i + 0.5) * step;
+          if (nearAt(u) < ch.near - TOL) deckBoxes.push({ lo: ch.lo + i * step, hi: ch.lo + (i + 1) * step, bottom, top });
+        }
+      });
+      const open = openPastCut([...(blocks || []), ...deckBoxes]);
+      const lo = ch.lo, hi = ch.hi;
+      const allLo = foot ? Math.min(lo, foot.lo) : lo, allHi = foot ? Math.max(hi, foot.hi) : hi;
+      // And only where no other foundation wall stands between it and the
+      // cut (the house's own front wall, seen from inside the basement),
+      // looked at from its middle: a stub running away from the cut meets
+      // the house at its near end.
+      // The footing shows past an end of the wall only where that end does.
+      const between = wallsBetween(fdnWalls.filter(w => !ch.chain.includes(w)), axis, cut, dir, lo, hi, ch.mid);
+      const spans = (between.length ? seenSpans(cut, axis, dir, lo, hi, Math.max(0.05, ch.mid),
+        (pt, d) => sightBlocked(pt, d, dir, between)) : [{ lo, hi }])
+        .map(sp => ({ lo: sp.lo <= lo + TOL ? allLo : sp.lo, hi: sp.hi >= hi - TOL ? allHi : sp.hi }));
+      if (!spans.length) return;
+      const openSeen = open.flatMap(r => spans.map(sp => ({ ...r, lo: Math.max(r.lo, sp.lo), hi: Math.min(r.hi, sp.hi) })))
+        .filter(r => r.hi - r.lo > 1e-6);
+      ctx.save();
+      if (!clipSeen(ctx, X, Y, spans, open)) { ctx.restore(); return; }
+      ctx.strokeStyle = SEEN; ctx.lineWidth = 1;
+      const xl = Math.min(X(lo), X(hi)), xr = Math.max(X(lo), X(hi));
+      const ground = grade != null ? grade : base;
+      const shown = Math.max(ground, base);
+      // Out of the ground: whole.
+      if (faceTop > shown + SAME_POINT_FT) {
+        ctx.setLineDash([]);
+        const yT = Y(faceTop), yG = Y(shown);
+        // Down to the grade line, not over it. Filled box by open box, not
+        // through the clip alone: the DXF recorder (the DETAIL SNAPSHOT
+        // camera) cuts away what a fill covers whatever the clip, and the
+        // cut wall beside the stub is in the fill's square.
+        ctx.fillStyle = C.ground;
+        openSeen.forEach(r => {
+          const a = Math.max(Math.min(lo, hi), r.lo), b = Math.min(Math.max(lo, hi), r.hi);
+          const t = Math.min(faceTop, r.top), bt = Math.max(shown, r.bottom);
+          if (!(b - a > 1e-6) || !(t - bt > 1e-6)) return;
+          const xa = Math.min(X(a), X(b)), xb = Math.max(X(a), X(b));
+          const ya = Y(t), yb = Math.min(Y(bt), yG - 1);
+          if (xb - xa > 0.01 && yb - ya > 0.01) ctx.fillRect(xa, ya, xb - xa, yb - ya);
+        });
+        ctx.beginPath();
+        ctx.moveTo(xl, yG); ctx.lineTo(xl, yT);
+        ctx.moveTo(xr, yG); ctx.lineTo(xr, yT);
+        if (standsOn && faceTop > concTop + SAME_POINT_FT && concTop > shown + SAME_POINT_FT) {
+          ctx.moveTo(xl, Y(concTop)); ctx.lineTo(xr, Y(concTop));
+        }
+        if (!standsOn) { ctx.moveTo(xl, yT); ctx.lineTo(xr, yT); }
+        ctx.stroke();
+      }
+      // In the ground: dotted.
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      const hidTop = Math.min(shown, Math.max(faceTop, base));
+      if (hidTop > base + SAME_POINT_FT) {
+        ctx.moveTo(xl, Y(hidTop)); ctx.lineTo(xl, Y(base));
+        ctx.moveTo(xr, Y(hidTop)); ctx.lineTo(xr, Y(base));
+      }
+      if (foot) {
+        const fl = Math.min(X(foot.lo), X(foot.hi)), frx = Math.max(X(foot.lo), X(foot.hi));
+        const yB = Y(foot.bottom), yTop = Y(foot.top);
+        ctx.moveTo(fl, yTop); ctx.lineTo(fl, yB); ctx.lineTo(frx, yB); ctx.lineTo(frx, yTop);
+        if (fl < xl - 0.5) { ctx.moveTo(fl, yTop); ctx.lineTo(xl, yTop); }
+        if (frx > xr + 0.5) { ctx.moveTo(xr, yTop); ctx.lineTo(frx, yTop); }
+      } else if (hidTop > base + SAME_POINT_FT) {
+        ctx.moveTo(xl, Y(base)); ctx.lineTo(xr, Y(base));
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      drawn.push(ch);
+      const r4 = v => Number(v.toFixed(4));
+      says.push({ walls: ch.chain.map(w => w.id), lo: r4(lo), hi: r4(hi), near: r4(ch.near), base: r4(base),
+        concTop: r4(concTop), faceTop: r4(faceTop), grade: grade == null ? null : r4(grade),
+        footing: foot ? { lo: r4(foot.lo), hi: r4(foot.hi), bottom: r4(foot.bottom) } : null,
+        deckInFront: deckBoxes.length > 0, spans: spans.map(sp => [r4(sp.lo), r4(sp.hi)]) });
+    });
+    say();
   }
 
   // ── A DECK SEEN BEYOND THE CUT (jb, 2 Dec 2026) ───────────────────────
@@ -5997,6 +6650,7 @@ if (!window.DraftCutView) {
     const depthOf = pt => -((pt.x - cut.startPt.x) * dir.x + (pt.z - cut.startPt.z) * dir.z);
     const RAIL_FT = 3;
     const runStep = SG.STAIR_TREAD_RUN_IN / 12;
+    const railSays = [];
     stairs.forEach(stair => {
       const top = stack.floors.find(level => level.id === Number(stair.levelId));
       if (!top) return;
@@ -6073,6 +6727,50 @@ if (!window.DraftCutView) {
         : stair.rail === 'none' || !stair.rail ? []
           : [stair.rail === 'right' ? 1 : -1];
       const yOf = e => Y(top.floorTop + e);
+      // ── A DOOR ON THE LANDING BREAKS THE RAIL (jb, 2 Dec 2026, TIMBER S3:
+      // "the handrail for going downstairs should have a gap in the rail at
+      // the landing where the door opening is"). The level rail over a
+      // landing ran straight across the side door at knob height. A door in
+      // a wall along the landing, where that rail line passes through the
+      // doorway, takes the door's width out of the rail.
+      const landingRail = (lo, hi, poly, eL) => {
+        const spans = landingRailSpans(lo, hi, poly, eL);
+        spans.forEach(([a, b]) => railSays.push({ level: Number(stair.levelId), lo: Number(a.toFixed(3)), hi: Number(b.toFixed(3)), e: Number(eL.toFixed(4)) }));
+        return spans;
+      };
+      const landingRailSpans = (lo, hi, poly, eL) => {
+        let spans = [[lo, hi]];
+        const walls = typeof env.walls === 'function' ? (env.walls() || []) : [];
+        const doors = typeof env.fenestrations === 'function' ? (env.fenestrations() || []) : [];
+        doors.forEach(f => {
+          if (!f || f.type !== 'door' || !(f.width > 0)) return;
+          const wall = walls.find(w => w.id === f.wallId);
+          if (!wall || !wall.start || !wall.end || Number(wall.levelId) !== Number(stair.levelId)) return;
+          const len = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
+          if (!(len > SAME_POINT_FT)) return;
+          const ux = (wall.end.x - wall.start.x) / len, uz = (wall.end.z - wall.start.z) / len;
+          const mid = { x: wall.start.x + ux * f.offset, z: wall.start.z + uz * f.offset };
+          // A foot past the wall face: TIMBER's landing stops 10 1/2" short
+          // of the outside wall's inside face, and its side door is still on it.
+          const reach = railHalfThickFt(wall) + 1;
+          const near = poly.some((a, i) => {
+            const b = poly[(i + 1) % poly.length];
+            const ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez;
+            const t = l2 > 0 ? Math.max(0, Math.min(1, ((mid.x - a.x) * ex + (mid.z - a.z) * ez) / l2)) : 0;
+            return Math.hypot(a.x + ex * t - mid.x, a.z + ez * t - mid.z) <= reach;
+          });
+          if (!near) return;
+          // Only where the rail line runs through the doorway itself.
+          const foot = doorRiseFt(f), head = foot + (f.headHeight > 0 ? f.headHeight : 6 + 8 / 12);
+          if (!(foot < eL + RAIL_FT && head > eL + RAIL_FT)) return;
+          const half = Math.abs(ux * axis.x + uz * axis.z) * f.width / 2;
+          if (!(half > SAME_POINT_FT)) return;
+          const c = projU(mid), dLo = c - half, dHi = c + half;
+          spans = spans.flatMap(([a, b]) => (dHi <= a || dLo >= b ? [[a, b]]
+            : [[a, Math.min(b, dLo)], [Math.max(a, dHi), b]].filter(([p, q]) => q - p > SAME_POINT_FT)));
+        });
+        return spans;
+      };
       // ── BEYOND THE CUT, BEHIND WHAT IT SLICES (jb, 22 Nov 2026) ─────────
       //
       // On S2 a flight seen end-on past the landing painted its risers up
@@ -6140,7 +6838,9 @@ if (!window.DraftCutView) {
           ctx.strokeRect(x, yOf(band.e), wid, (8 / 12) * pxPerFt);
           if (railSides.length) {
             ctx.beginPath();
-            ctx.moveTo(x, yOf(band.e + RAIL_FT)); ctx.lineTo(x + wid, yOf(band.e + RAIL_FT));
+            landingRail(lo, hi, landing.poly, band.e).forEach(([a, b]) => {
+              ctx.moveTo(X(a), yOf(band.e + RAIL_FT)); ctx.lineTo(X(b), yOf(band.e + RAIL_FT));
+            });
             ctx.stroke();
           }
         });
@@ -6201,12 +6901,14 @@ if (!window.DraftCutView) {
             seen ? { line: ink(0.45), stringer: weight(C.assembly, 0.08),
               tread: weight(C.face, 0.5), riser: weight(C.face, 0.5) } : inks);
           if (railSides.length) {
-            const end = SS.flightRailEnd(flight, layout);
+            // 36" over the nosings, a step at the landing (SS.flightRailPoints).
             ctx.strokeStyle = seen ? ink(0.45) : C.line;
             ctx.lineWidth = seen ? 1 : 2;
             ctx.beginPath();
-            ctx.moveTo(X(station(flight.u0)), yOf(flight.e0 + RAIL_FT));
-            ctx.lineTo(X(station(end.u)), yOf(end.e + RAIL_FT));
+            SS.flightRailPoints(flight, layout).forEach((p, i) => {
+              const x = X(station(p.u)), y = yOf(p.e + RAIL_FT);
+              if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+            });
             ctx.stroke();
           }
           };
@@ -6317,13 +7019,16 @@ if (!window.DraftCutView) {
           if (railSides.length) {
             ctx.strokeStyle = C.line; ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.moveTo(x, yOf(eL + RAIL_FT)); ctx.lineTo(x + wid, yOf(eL + RAIL_FT));
+            landingRail(span.min, span.max, landing.poly, eL).forEach(([a, b]) => {
+              ctx.moveTo(X(a), yOf(eL + RAIL_FT)); ctx.lineTo(X(b), yOf(eL + RAIL_FT));
+            });
             ctx.stroke();
           }
         });
       });
       ctx.restore();
     });
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-landing-rails', JSON.stringify(railSays));
   }
 
   // One crossed wall on the section: the stud rectangle for its level, with
@@ -6530,7 +7235,7 @@ if (!window.DraftCutView) {
   // and under it, and the unit -- 2x6 frame members at head and sill (only
   // where this piece HAS them) reaching 1/2" past each face, two panes 1/2"
   // apart between. Used for the concrete and for a piece run into a wall.
-  function paintSectionWindow(ctx, X, Y, pxPerFt, u, width, bot, top, hasSill, hasHead, C, INK, ink, wall) {
+  function paintSectionWindow(ctx, X, Y, pxPerFt, u, width, bot, top, hasSill, hasHead, C, INK, ink, wall, depth) {
     const x = X(u - width / 2), wid = width * pxPerFt;
     ctx.save();
     ctx.setLineDash([]);
@@ -6542,9 +7247,32 @@ if (!window.DraftCutView) {
     if (bot > wall.wallFoot + SAME_POINT_FT) { ctx.moveTo(x, Y(bot)); ctx.lineTo(x + wid, Y(bot)); }
     ctx.stroke();
     ctx.fillStyle = C.face; ctx.lineWidth = 1;
-    const frameDeep = Math.max(6 / 12, width + 1 / 12);
+    // A BASEMENT WINDOW AS DEEP AS THE WALL OVER IT (jb, 3 Dec 2026,
+    // windowDepthBands): the unit stands in that wall's plane, flush with it,
+    // and the rest of the concrete's depth is the framed-out return, open to
+    // the basement up to the concrete's top, where the ledge is, the jamb of
+    // the return seen beyond the cut. `depth` is that plane on the cut,
+    // { u0, u1 }.
+    if (depth && depth.u1 - depth.u0 > 0.05) {
+      const ru0 = depth.u0 - (u - width / 2) > 0.01 ? u - width / 2 : depth.u1;
+      const ru1 = depth.u0 - (u - width / 2) > 0.01 ? depth.u0 : u + width / 2;
+      if (!hasHead && ru1 - ru0 > 0.01) {
+        ctx.strokeStyle = INK; ctx.lineWidth = 1.25;
+        ctx.beginPath(); ctx.moveTo(X(ru0), Y(top)); ctx.lineTo(X(ru1), Y(top)); ctx.stroke();
+        // And the return's jamb seen past the glass, light: the inside face
+        // of the unit up from the sill to the ledge.
+        ctx.strokeStyle = ink(0.35); ctx.lineWidth = 1;
+        const jx = depth.u0 - (u - width / 2) > 0.01 ? depth.u0 : depth.u1;
+        ctx.beginPath(); ctx.moveTo(X(jx), Y(top)); ctx.lineTo(X(jx), Y(bot)); ctx.stroke();
+        ctx.strokeStyle = INK;
+      }
+      u = (depth.u0 + depth.u1) / 2;
+      width = depth.u1 - depth.u0;
+    }
+    const frameDeep = depth ? width : Math.max(6 / 12, width + 1 / 12);
     const fx = X(u - frameDeep / 2), fw = frameDeep * pxPerFt;
     const frameThick = (2 / 12) * pxPerFt;
+    ctx.lineWidth = 1;
     if (hasHead) { ctx.fillRect(fx, Y(top), fw, frameThick); ctx.strokeRect(fx, Y(top), fw, frameThick); }
     if (hasSill) { ctx.fillRect(fx, Y(bot + 2 / 12), fw, frameThick); ctx.strokeRect(fx, Y(bot + 2 / 12), fw, frameThick); }
     const glassTop = top - (hasHead ? 2 / 12 : 0), glassBottom = bot + (hasSill ? 2 / 12 : 0);
@@ -6721,6 +7449,51 @@ if (!window.DraftCutView) {
       ctx.fillRect(X(u) - slabW / 2, Y(gapTop), slabW, (gapTop - gapBottom) * pxPerFt);
       ctx.strokeRect(X(u) - slabW / 2, Y(gapTop), slabW, (gapTop - gapBottom) * pxPerFt);
     }
+    // ── AND A WINDOW RUN INTO THIS WALL BESIDE ITS OWN (jb, 2 Dec 2026,
+    // TIMBER S3: "the window on the section missing top where it goes under
+    // the band/upper wall") ────────────────────────────────────────────────
+    // The main floor window over the basement one is this wall's own opening
+    // at the cut, and the basement window's piece run up into the same wall
+    // under it was left out: the wall stood solid down through the band and
+    // the basement window had no top. Cut it too, down through the band.
+    const extra = ownOpening && opening.type === 'window'
+      ? stackedHere.find(p => !p.own && Math.abs(alongWall - p.offset) < p.width / 2) : null;
+    if (extra) {
+      const eTop = Math.min(bottom + extra.head, top);
+      const eBot = extra.hasSill ? bottom + extra.sill
+        : extra.bandSill < 0 ? bottom + extra.bandSill : Math.max(bottom, foot);
+      const clear = eTop <= gapBottom + SAME_POINT_FT || eBot >= gapTop - SAME_POINT_FT;
+      if (clear && eTop - eBot > SAME_POINT_FT) {
+        if (opts && Array.isArray(opts.stackedSays)) opts.stackedSays.push({ wall: String(wall.id),
+          top: Number(eTop.toFixed(4)), bottom: Number(eBot.toFixed(4)), head: !!extra.hasHead,
+          ownSill: Number(gapBottom.toFixed(4)) });
+        ctx.save();
+        ctx.fillStyle = C.ground;
+        ctx.fillRect(x, Y(eTop), wid, (eTop - eBot) * pxPerFt);
+        ctx.strokeStyle = INK; ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(x, Y(eTop)); ctx.lineTo(x, Y(eBot));
+        ctx.moveTo(x + wid, Y(eTop)); ctx.lineTo(x + wid, Y(eBot));
+        // The wall left over it (or under it) closes on the opening.
+        if (eTop < top - SAME_POINT_FT) { ctx.moveTo(x, Y(eTop)); ctx.lineTo(x + wid, Y(eTop)); }
+        if (extra.hasSill && eBot > foot + SAME_POINT_FT) { ctx.moveTo(x, Y(eBot)); ctx.lineTo(x + wid, Y(eBot)); }
+        ctx.stroke();
+        ctx.lineWidth = 1; ctx.fillStyle = C.face;
+        const frameDeep = Math.max(6 / 12, width + 1 / 12);
+        const fx = X(u - frameDeep / 2), fw = frameDeep * pxPerFt;
+        const frameThick = (2 / 12) * pxPerFt;
+        if (extra.hasHead) { ctx.fillRect(fx, Y(eTop), fw, frameThick); ctx.strokeRect(fx, Y(eTop), fw, frameThick); }
+        if (extra.hasSill) { ctx.fillRect(fx, Y(eBot + 2 / 12), fw, frameThick); ctx.strokeRect(fx, Y(eBot + 2 / 12), fw, frameThick); }
+        const glassTop = eTop - (extra.hasHead ? 2 / 12 : 0), glassBottom = eBot + (extra.hasSill ? 2 / 12 : 0);
+        if (glassTop > glassBottom) {
+          [0.375 / 12, -0.375 / 12].forEach(off => {
+            const gx = X(u + off);
+            ctx.beginPath(); ctx.moveTo(gx, Y(glassTop)); ctx.lineTo(gx, Y(glassBottom)); ctx.stroke();
+          });
+        }
+        ctx.restore();
+      }
+    }
   }
 
   // A cut that crosses nothing but faces the model is an elevation: wall
@@ -6761,7 +7534,42 @@ if (!window.DraftCutView) {
     };
     ctx.setLineDash([]);
     const cap = post.cap;
-    if (cap) {
+    const ef = post.efoot;
+    // How deep the drawing of what it stands on goes: a pile's shaft runs
+    // off the sheet, an elephant foot stops 2" under grade.
+    let lowest = yBottom;
+    if (ef && Number.isFinite(ef.top) && Number.isFinite(ef.bottom)) {
+      // AN ELEPHANT FOOT (jb, 3 Dec 2026: "looks right on the 3D but on
+      // elevation/section they look like piles ... 2" below grade just
+      // resting near grade level with that shape like in 3D"). The precast
+      // block the viewer builds (viewer/house-mesh.js buildFraming): its foot
+      // 1.5x its size wide, its top 0.8x (never narrower than the post plus
+      // an inch each side), set 2" into grade. No shaft under it: the
+      // buried 2" is dashed with its bottom, the rest solid.
+      const w = (ef.sizeIn || 12) / 12;
+      const loHalf = w * 0.75;
+      const hiHalf = Math.max(w * 0.4, half + 0.08);
+      const halfAt = e => loHalf + (hiHalf - loHalf) * (e - ef.bottom) / (ef.top - ef.bottom);
+      const g = Math.max(ef.bottom, Math.min(ef.top, grade));
+      if (g > ef.bottom) {
+        ctx.strokeStyle = ink(0.5); ctx.lineWidth = 1;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(X(u - halfAt(g)), Y(g)); ctx.lineTo(X(u - loHalf), Y(ef.bottom));
+        ctx.lineTo(X(u + loHalf), Y(ef.bottom)); ctx.lineTo(X(u + halfAt(g)), Y(g));
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (ef.top > g) {
+        ctx.beginPath();
+        ctx.moveTo(X(u - halfAt(g)), Y(g)); ctx.lineTo(X(u + halfAt(g)), Y(g));
+        ctx.lineTo(X(u + hiHalf), Y(ef.top)); ctx.lineTo(X(u - hiHalf), Y(ef.top));
+        ctx.closePath();
+        ctx.fillStyle = C.faceShade; ctx.fill();
+        ctx.strokeStyle = INK; ctx.lineWidth = 1; ctx.stroke();
+      }
+      lowest = ef.bottom;
+    } else if (cap) {
       const capHalf = cap.sizeIn / 24;
       // The pile from under the cap down off the sheet.
       dashed(u - pileHalf, u + pileHalf, cap.bottom, yBottom);
@@ -6778,6 +7586,7 @@ if (!window.DraftCutView) {
       box(u - bHalf, u + bHalf, post.seat, post.foot, INK);
     }
     box(u - half, u + half, post.foot, post.top, C.face);
+    return { lowest };
   }
 
   function drawElevationView(env, ctx, w, h, cut, stack, axis, header, opts) {
@@ -11481,7 +12290,24 @@ if (!window.DraftCutView) {
     const ponyElevSays = [];
     let ponies = [];
     try { ponies = ponyWallProfiles(env, stack); } catch (e) { ponies = []; }
+    // INSIDE THE HOUSE IT IS NOT AN OUTSIDE VIEW'S (jb, 2 Dec 2026: "the
+    // handrail is showing through the foundation wall" on TIMBER's E2): a
+    // pony wall over a floor of the house -- not a deck -- stands behind the
+    // outside walls, and under grade nothing is filled to hide it. Only one
+    // out on a deck or in the yard is drawn.
+    const ponyFloors = (() => {
+      try {
+        const floors = typeof env.floors === 'function' ? env.floors() || [] : [];
+        const decks = new Set(geo().deckFloors(floors, typeof env.walls === 'function' ? env.walls() || [] : []));
+        return floors.filter(f => !decks.has(f) && f.points && f.points.length >= 3);
+      } catch (e) { return []; }
+    })();
+    const indoors = wall => {
+      const mid = { x: (wall.start.x + wall.end.x) / 2, z: (wall.start.z + wall.end.z) / 2 };
+      return ponyFloors.some(f => pointInPolygon(mid, f.points));
+    };
     ponies.forEach(pw => {
+      if (indoors(pw.wall)) return;
       const a = proj(pw.wall.start), b = proj(pw.wall.end);
       if (Math.max(a.u, b.u) < uMin - 0.5 || Math.min(a.u, b.u) > uMax + 0.5) return;
       ponyItems.push({ depth: Math.max(a.d, b.d), go: () => paintPonyWall(ctx, X, Y, pw, p => proj(p).u, C, INK) });
@@ -11566,6 +12392,49 @@ if (!window.DraftCutView) {
           top: Number(top.toFixed(4)), bottom: Number(bottom.toFixed(4)), behindFoundation: behind });
       }
     });
+    // ── THE DECK SKIRTS (jb, 2 Dec 2026) ────────────────────────────────
+    //
+    // "a flat peice sam color as the deck that goes to 2" above grade": each
+    // board the deck's wood grey, from the deck's underside down to 2" over
+    // grade, sorted with the house at its nearest point and laid back down
+    // over the deck and the posts with the deck stairs (below) -- the posts
+    // and piers behind it are what it hides. Its top edge is drawn heavy:
+    // the 1/2" it is set in under the deck's face is the shadow line jb
+    // asked for, which on a drawing is a darker line under the deck's band.
+    const skirtSays = [];
+    let skirtBuilds = [];
+    try { skirtBuilds = deckSkirtBuilds(env, stack); } catch (e) { skirtBuilds = []; }
+    skirtBuilds.forEach(({ deck, lay, solids }) => {
+      solids.forEach(sol => {
+        const us = sol.ring.map(p => proj(p).u);
+        const lo = Math.min(...us), hi = Math.max(...us);
+        if (hi - lo < 1e-4 || hi < uMin - 0.5 || lo > uMax + 0.5) return;
+        const depth = Math.max(...sol.ring.map(p => proj(p).d));
+        const bottom = Math.max(sol.y0, fdn.grade);
+        if (!(sol.y1 - bottom > 1e-4)) return;
+        const drawPiece = () => {
+          const x0 = X(lo), x1 = X(hi), yT = Y(sol.y1), yB = Y(bottom);
+          ctx.setLineDash([]);
+          ctx.fillStyle = C.face; ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+          ctx.fillStyle = DECK_SHADE(C); ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+          ctx.lineWidth = 0.9; ctx.strokeStyle = INK;
+          ctx.strokeRect(x0, yT, x1 - x0, yB - yT);
+          // THE SHADOW LINE under the deck's band.
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.moveTo(x0, yT + 1); ctx.lineTo(x1, yT + 1); ctx.stroke();
+        };
+        deckStairItems.push({ depth, deck: true, go: () => {
+          ctx.save();
+          clipBehindFoundation(depth);
+          drawPiece();
+          ctx.restore();
+        } });
+        deckStairPieces.push({ depth, draw: drawPiece, skirt: true, lo, hi, bottom, top: sol.y1 });
+        skirtSays.push({ id: deck.id || null, lo: Number(lo.toFixed(3)), hi: Number(hi.toFixed(3)),
+          top: Number(sol.y1.toFixed(4)), bottom: Number(bottom.toFixed(4)) });
+      });
+    });
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-deck-skirts', JSON.stringify(skirtSays));
     // ── THE WINDOW WELLS (jb, 2 Dec 2026) ───────────────────────────────
     //
     // "elevations and 3D ... yes". What stands out of the ground -- the 2"
@@ -13210,8 +14079,9 @@ if (!window.DraftCutView) {
       if (u < uMin - 0.5 || u > uMax + 0.5) return;
       const depth = post.point.x * dir.x + post.point.z * dir.z;
       if (fdnGeoms.some(g => g.depth > depth + 1 && u > g.lo + 0.05 && u < g.hi - 0.05)) return;
-      paintPostStack(ctx, X, Y, post, u, fdn.grade, yBottom, C, INK, ink);
+      const painted = paintPostStack(ctx, X, Y, post, u, fdn.grade, yBottom, C, INK, ink);
       drawn.push({ u: Number(u.toFixed(3)), foot: Number(post.foot.toFixed(4)),
+        lowest: Number(painted.lowest.toFixed(4)), ...(post.efoot ? { efoot: true } : {}),
         top: Number(post.top.toFixed(4)), carries: post.carries,
         ...(post.cap ? { capTop: Number(post.cap.top.toFixed(4)), capBottom: Number(post.cap.bottom.toFixed(4)),
           capIn: post.cap.sizeIn } : {}),
@@ -13252,7 +14122,7 @@ if (!window.DraftCutView) {
           top: g.garage ? g.topE : Math.max(g.topE, fdn.wallTop) }))];
       let overDeck = 0;
       deckStairPieces.slice().sort((a, b) => a.depth - b.depth).forEach(piece => {
-        if (deckPieces.some(d => d.depth < piece.depth - 0.05 && d.hi > piece.lo && d.lo < piece.hi
+        if (!piece.skirt && deckPieces.some(d => d.depth < piece.depth - 0.05 && d.hi > piece.lo && d.lo < piece.hi
           && d.top > piece.bottom && d.bottom < piece.top)) overDeck += 1;
         const near = occ.filter(o => o.depth > piece.depth + 0.05
           && o.hi > piece.lo - 0.5 && o.lo < piece.hi + 0.5 && o.top > piece.bottom - 0.5 && o.bottom < piece.top + 0.5);
@@ -13349,7 +14219,7 @@ if (!window.DraftCutView) {
     garageDepthFt,
     cutAxis,
     sectionLevelStack,
-    deckStairBuilds,
+    deckStairBuilds, deckSkirtBuilds,
     windowWellBuilds,
     extendRunsToEaves,
     sectionWallCrossings,
@@ -13375,6 +14245,7 @@ if (!window.DraftCutView) {
     doorPoint,
     stackWallSpanFt,
     stackedWindowPieces,
+    windowDepthBands,
     windowSillFt,
     sameGarageBody,
     gradeFromBearing,

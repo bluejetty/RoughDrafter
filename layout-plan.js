@@ -162,7 +162,10 @@ if (!window.DraftLayoutPlan) {
   // for a ghost nobody draws makes the house smaller on the page for nothing,
   // and a box that leaves out a ghost that IS drawn clips it off the paper.
   // The default is on, because every construction sheet draws it.
-  function planBounds(saved, levelId, { floorBelow: withBelow = true } = {}) {
+  // `dims: false` leaves the dimensions out, for a sheet that draws none: the
+  // REAL ESTATE listing (jb, 3 Dec 2026). A stray hand dimension a hundred
+  // feet off the house shrank the listing's MAIN FL to a smudge.
+  function planBounds(saved, levelId, { floorBelow: withBelow = true, dims = true } = {}) {
     // A FULL FLOOR'S FRAME TAKES IN ITS HALF-FLOOR, drawn on the same sheet.
     const half = halfLevelUnder(levelId);
     const box = wallBounds(planWalls(saved, levelId)
@@ -188,10 +191,10 @@ if (!window.DraftLayoutPlan) {
       [-1, 1].forEach(sx => [-1, 1].forEach(sz =>
         eat({ x: x + sx * DIM_LABEL_ROOM_FT, z: z + sz * DIM_LABEL_ROOM_FT })));
     });
-    onLevel('dimensions').forEach(eatDimension);
+    if (dims) onLevel('dimensions').forEach(eatDimension);
     // AND THE BEAM ROWS BORROWED FROM THE LEVEL UNDER, which the floor
     // layout draws (structureUnder) and which stand outside the walls.
-    const under = structureUnder(saved, levelId);
+    const under = dims ? structureUnder(saved, levelId) : null;
     if (under) {
       (Array.isArray(saved?.dimensions) ? saved.dimensions : [])
         .filter(item => heldByUnder(item, under)
@@ -211,9 +214,13 @@ if (!window.DraftLayoutPlan) {
     // corner, fell outside the frame and the window clipped it. The tag's
     // point with room for its name, and its shape.
     const TAG_ROOM_FT = 1.5;
+    // A BUILDING AREA TAG is a block of rows (jb, 3 Dec 2026), and its
+    // JUSTIFY point may be a corner: room enough round it for the rows.
+    const STAMP_ROOM_FT = 9;
     onLevel('roomTags').forEach(tag => {
+      const room = tag.stamp ? STAMP_ROOM_FT : TAG_ROOM_FT;
       if (tag.at) [-1, 1].forEach(sx => [-1, 1].forEach(sz =>
-        eat({ x: num(tag.at.x) + sx * TAG_ROOM_FT, z: num(tag.at.z) + sz * TAG_ROOM_FT })));
+        eat({ x: num(tag.at.x) + sx * room, z: num(tag.at.z) + sz * room })));
       (Array.isArray(tag.points) ? tag.points : []).forEach(eat);
     });
     // AND THE GHOST OF THE STOREY UNDERNEATH (Movie, 12 Oct: "adjust the
@@ -335,21 +342,35 @@ if (!window.DraftLayoutPlan) {
       : ''),
   });
 
-  // A ROOM TAG ON PAPER: its name, the size as typed on a listing only, and
+  // A ROOM TAG ON PAPER: its name, the size as typed (every sheet), and
   // the AREA a shaped tag measures in the drawing's own units -- the same
   // figure MODEL shows under the name (model/01 roomTagEnv), not the
   // painter's SQ FT fallback on a metric drawing. Printing, so no UNDER MIN
   // nag reaches paper.
   // `inkScale` locks a SCREEN-size tag to the size it prints, so it zooms
   // with the paper like the dimensions (jb, 19 Nov).
-  const roomTagEnv = (saved, listing, inkScale) => ({
+  const roomTagEnv = (saved, inkScale) => ({
     color: '#1d1f20',
     inkScale,
     isPrinting: true,
-    areaFor: listing ? (tag => tag.size || '') : (() => ''),
+    // THE TYPED SIZE TEXT ON EVERY SHEET (jb, 2 Dec 2026: "shows on the
+    // model plan but not on construction plan"). It was a listing's alone
+    // (Movie, 1 Oct, below); jb's TOTAL and 2ND FL tags carry their figure
+    // there, so a construction sheet prints it as MODEL draws it: the name,
+    // the typed text, then the measured area when SHOW AREA is on.
+    areaFor: tag => tag.size || '',
     areaLabel: sqFt => (saved?.units === 'metric'
       ? `${(Math.round(sqFt * 0.09290304 * 10) / 10).toLocaleString('en-US')} m\u00b2`
       : `${Math.round(sqFt).toLocaleString('en-US')} SQ FT`),
+    // A BUILDING AREA TAG (jb, 3 Dec 2026): the same rows MODEL draws, in
+    // one block, so a sheet at any scale keeps them apart.
+    stampCells: tag => (window.DraftAreaStamp
+      ? window.DraftAreaStamp.cells(tag, saved, {
+        metric: saved?.units === 'metric',
+        areaLabel: sqFt => (saved?.units === 'metric'
+          ? `${(Math.round(sqFt * 0.09290304 * 10) / 10).toLocaleString('en-US')} m\u00b2`
+          : `${Math.round(sqFt).toLocaleString('en-US')} SQ FT`),
+      }) : []),
   });
 
   // THE FIGURE ON A SHEET'S DIMENSION: the drawing's own switch (a sheet off
@@ -1046,7 +1067,8 @@ if (!window.DraftLayoutPlan) {
     // construction plan"): a tag with an area shape on the SITE plan is how
     // he labels a lot's parcels, and the sheet painted its note and not
     // its tag. A hologram's tags draw, as they do on a storey's pass.
-    const roomTags = of('roomTags');
+    // A BUILDING AREA TAG is its own storey's, never a ghost on another's.
+    const roomTags = of('roomTags').filter(tag => !(hologram && tag?.stamp));
     if (!lines.length && !notes.length && !dims.length && !shapes.length && !roomTags.length) return false;
     const fmt = window.DraftFormatters || {};
     composition.drawPlan(ctx, toS, {
@@ -1057,7 +1079,7 @@ if (!window.DraftLayoutPlan) {
       walls: [], floors: [], roofs: [], fixtures: [], stairs: [],
       beams: [], columns: [], fenestrations: [],
       roomTags,
-      roomTagEnv: roomTagEnv(saved, false, env.inkScale),
+      roomTagEnv: roomTagEnv(saved, env.inkScale),
       shapes,
       shapeEnv: shapeEnv(saved, env.inkScale),
       lines,
@@ -1644,7 +1666,9 @@ if (!window.DraftLayoutPlan) {
         ? window.DraftFootingOutline.footingOutline({
           walls: of('walls'), levelId, levelAssemblies: saved?.levelAssemblies,
         }) : [],
-      wallEnv: { wallTypes: WALL_TYPES, solid: listing },
+      // isPrinting: the walls' centreline end dots are MODEL's editing
+      // marks and stay off the sheet (render-2d drawWallSeg2D).
+      wallEnv: { wallTypes: WALL_TYPES, solid: listing, isPrinting: true },
       floorEnv: {
         cornerMarks: false,
         surfaceOpeningsFor,
@@ -1859,11 +1883,11 @@ if (!window.DraftLayoutPlan) {
         // when it zooms instead of holding their screen size (Movie, 11 Oct).
         inkScale: env.inkScale,
       }),
-      // THE NAME ON A CONSTRUCTION PLAN, THE NAME AND THE SIZE ON A LISTING
-      // (Movie, 1 Oct: "the 2nd line will be only for REAL ESTATE LAYOUTS -
-      // the 1st Line (ROOM TITLE) will be needed for both"). Printing, so no
-      // UNDER MIN nag reaches paper.
-      roomTagEnv: unless(roomTagEnv(saved, listing, env.inkScale)),
+      // THE NAME AND THE TYPED SIZE on a construction plan and a listing
+      // both (jb, 2 Dec 2026), where it was once a listing's alone (Movie,
+      // 1 Oct: "the 2nd line will be only for REAL ESTATE LAYOUTS").
+      // Printing, so no UNDER MIN nag reaches paper.
+      roomTagEnv: unless(roomTagEnv(saved, env.inkScale)),
       roomTags: only(of('roomTags')),
       noteEnv: hologram ? null : unless({ color: '#1d1f20', fillColor: paperColor, inkScale: env.inkScale }),
     });

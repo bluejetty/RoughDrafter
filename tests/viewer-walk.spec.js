@@ -68,14 +68,23 @@ test('WALK puts you out front on the ground looking at the front door, eye 5\'-6
   const inside = await p.evaluate(() => ({ ...DraftViewerWalk.walker }));
   expect(inside.x).toBeLessThan(8.8);
   expect(inside.kind).toBe('floor');
+  // Drawn where you now stand, so the spot is seen (spot-memory.js).
+  await p.evaluate(() => DraftViewer.redraw());
+  await p.waitForTimeout(100);
   await p.keyboard.press('Escape');
   await expect(p.locator('body')).toHaveAttribute('data-walking', '');
   expect(await p.evaluate(() => DraftViewer.state.camera)).toEqual(orbit);
-  // WALK again starts at the same spot, whatever you did last time.
+  // WALK again puts you back where you left off (jb, 3 Dec 2026: "if they
+  // leave and come back they will be in the same location"); RESET puts you
+  // out front again.
   await p.locator('#walk').click();
   const again = await p.evaluate(() => ({ ...DraftViewerWalk.walker }));
-  expect(again.x).toBeCloseTo(w.x, 3);
-  expect(again.z).toBeCloseTo(w.z, 3);
+  expect(again.x).toBeCloseTo(inside.x, 3);
+  expect(again.z).toBeCloseTo(inside.z, 3);
+  await p.locator('#walk-reset').click();
+  const reset = await p.evaluate(() => ({ ...DraftViewerWalk.walker }));
+  expect(reset.x).toBeCloseTo(w.x, 3);
+  expect(reset.z).toBeCloseTo(w.z, 3);
   expect(errors).toEqual([]);
 });
 
@@ -93,7 +102,7 @@ test('a house with no outside door: WALK puts you on the lawn in the middle of t
   expect(r.w.x).toBeCloseTo((r.b.lo.x + r.b.hi.x) / 2, 3);
 });
 
-test('the keys walk you, a drag looks round, and the plain painter draws half size while you move', async ({ page: p }) => {
+test('the keys walk you, a drag grabs the view, and the plain painter draws half size while you move', async ({ page: p }) => {
   await viewer(p);
   await p.evaluate(() => { DraftViewerWalk.start(); DraftViewerWalk.standAt(0, 0, 5, 'floor', 'L3'); DraftViewerWalk.walker.yaw = 0; });
   const full = await p.evaluate(() => document.getElementById('plain').width);
@@ -109,13 +118,28 @@ test('the keys walk you, a drag looks round, and the plain painter draws half si
   await p.waitForTimeout(300);
   await p.keyboard.up('ArrowLeft');
   expect(await p.evaluate(() => DraftViewerWalk.walker.yaw)).toBeGreaterThan(10);
-  // A drag up looks up.
+  // A drag grabs the view (jb, 3 Dec 2026): pull it down and you look up,
+  // pull it right and you turn left, the grabbed spot staying under the
+  // pointer -- so 100 px is the lens's share of the screen height.
   const box = await p.locator('#stage').boundingBox();
-  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  const want = await p.evaluate(px => {
+    const l = DraftViewer.state.lens, fov = l && l.walk > 0 ? l.walk : 65;
+    return 2 * Math.tan(fov / 2 * Math.PI / 180) / document.getElementById('stage').clientHeight * 180 / Math.PI * px;
+  }, 100);
+  await p.mouse.move(cx, cy);
   await p.mouse.down();
-  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 100, { steps: 5 });
+  await p.mouse.move(cx, cy + 100, { steps: 5 });
   await p.mouse.up();
-  expect(await p.evaluate(() => DraftViewerWalk.walker.pitch)).toBeLessThan(-15);
+  const pitch = await p.evaluate(() => DraftViewerWalk.walker.pitch);
+  expect(pitch).toBeCloseTo(-want, 1);
+  const yaw0 = await p.evaluate(() => DraftViewerWalk.walker.yaw);
+  await p.mouse.move(cx, cy);
+  await p.mouse.down();
+  await p.mouse.move(cx + 100, cy, { steps: 5 });
+  await p.mouse.up();
+  const turned = (await p.evaluate(() => DraftViewerWalk.walker.yaw) - yaw0 + 360) % 360;
+  expect(turned).toBeCloseTo(want, 1);
 });
 
 test('the thumb pad walks forward and back only: a bit to the side turns you as you walk on, right over turns you on the spot; A / D only sidestep', async ({ page: p }) => {
@@ -143,11 +167,12 @@ test('the thumb pad walks forward and back only: a bit to the side turns you as 
   // jb, 30 Nov 2026: "he can only go FORWARD and BACKWARD, if he presses to
   // the side he will slow down and start to turn (in spot, not advancing)".
   // Right over: no step at all, a turn on the spot, easing in like a person
-  // leaning into a turn (about 17 degrees in the first second).
+  // leaning into a turn (about 25 degrees in the first second since jb's
+  // 3 Dec "about 50% faster"; was about 17).
   const over = await run(1, 0, 1);
   expect(Math.hypot(over.x, over.z - 8)).toBeLessThan(0.01);
-  expect(over.yaw).toBeLessThan(-10);
-  expect(over.yaw).toBeGreaterThan(-20);
+  expect(over.yaw).toBeLessThan(-20);
+  expect(over.yaw).toBeGreaterThan(-30);
   // Right over with a touch forward: as good as on the spot.
   const nearly = await run(0.97, -0.24, 1);
   expect(Math.hypot(nearly.x, nearly.z - 8)).toBeLessThan(0.2);
@@ -197,7 +222,8 @@ test('the thumb pad walks forward and back only: a bit to the side turns you as 
 test('the thumb pad sits bottom centre with its foot under the bone: the bone still takes its clicks, the pad still steers', async ({ page: p }) => {
   // jb, 29 Nov 2026: "move the joystick to centered with the bone button, and
   // it can slide under the button ... the user still should be able to move
-  // the joystick and won't interfere".
+  // the joystick and won't interfere". jb, 3 Dec 2026: on a wide screen the
+  // bone went to the foot of the right bar; the pad stays bottom centre.
   for (const size of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
     await p.setViewportSize(size);
     await viewer(p);
@@ -205,11 +231,19 @@ test('the thumb pad sits bottom centre with its foot under the bone: the bone st
     const pad = await p.locator('#walk-pad').boundingBox();
     const bone = await p.locator('#bone-foot').boundingBox();
     const knob = await p.locator('#walk-knob').boundingBox();
-    // Centred on each other, the bone over the pad's foot, the knob clear above it.
-    expect(Math.abs((pad.x + pad.width / 2) - (bone.x + bone.width / 2))).toBeLessThan(2);
-    expect(bone.y).toBeLessThan(pad.y + pad.height);
-    expect(bone.y).toBeGreaterThan(pad.y + pad.height / 2);
-    expect(knob.y + knob.height).toBeLessThan(bone.y);
+    const stage = await p.locator('#stage').boundingBox();
+    // The pad bottom centre of the picture either way.
+    expect(Math.abs((pad.x + pad.width / 2) - (stage.x + stage.width / 2))).toBeLessThan(2);
+    if (size.width < 820) {
+      // Centred on each other, the bone over the pad's foot, the knob clear above it.
+      expect(Math.abs((pad.x + pad.width / 2) - (bone.x + bone.width / 2))).toBeLessThan(2);
+      expect(bone.y).toBeLessThan(pad.y + pad.height);
+      expect(bone.y).toBeGreaterThan(pad.y + pad.height / 2);
+      expect(knob.y + knob.height).toBeLessThan(bone.y);
+    } else {
+      // The bone off the picture, in the right bar.
+      expect(bone.x).toBeGreaterThanOrEqual(stage.x + stage.width);
+    }
     // What is on top at the bone's middle is the bone.
     const top = await p.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('#bone-foot'), [bone.x + bone.width / 2, bone.y + bone.height / 2]);
     expect(top).toBe(true);
@@ -495,10 +529,16 @@ test('WALK / DRONE sits on the picture, level with the bone, halfway from the bo
     // On the picture, not in a side bar.
     expect(w.x).toBeGreaterThanOrEqual(stage.x);
     expect(w.x + w.width).toBeLessThanOrEqual(stage.x + stage.width);
-    // Level with the bone: middles within 2px.
-    expect(Math.abs((w.y + w.height / 2) - (bone.y + bone.height / 2))).toBeLessThanOrEqual(2);
-    // Right of the bone.
-    expect(w.x).toBeGreaterThan(bone.x + bone.width);
+    if (size.width >= 820) {
+      // jb, 3 Dec 2026: the bone moved to the foot of the right bar; the
+      // button keeps its spot on the picture, left of the bone.
+      expect(w.x + w.width).toBeLessThan(bone.x);
+    } else {
+      // Level with the bone: middles within 2px.
+      expect(Math.abs((w.y + w.height / 2) - (bone.y + bone.height / 2))).toBeLessThanOrEqual(2);
+      // Right of the bone.
+      expect(w.x).toBeGreaterThan(bone.x + bone.width);
+    }
     // On a wide picture, centred halfway between the bone and the right bar.
     if (size.width >= 820) {
       const want = stage.x + stage.width * 0.75;
@@ -524,5 +564,30 @@ test('WALK / DRONE sits on the picture, level with the bone, halfway from the bo
       const h = await help.boundingBox();
       expect(h.x + h.width).toBeLessThan(w.x);
     }
+  }
+});
+
+test('the bone sits by itself at the foot of the right bar, centred across it, well below NOTEPAD (jb, 3 Dec 2026)', async ({ page: p }) => {
+  // "place the BONE button in the center bottom on the right blue bar (under
+  // notes but way down at the very bottom by itself".
+  for (const size of [{ width: 1366, height: 768 }, { width: 1366, height: 680 }, { width: 1024, height: 768 }, { width: 1920, height: 1080 }]) {
+    await p.setViewportSize(size);
+    await viewer(p);
+    const bar = await p.locator('#tools').boundingBox();
+    const bone = await p.locator('#bone-foot').boundingBox();
+    const notes = await p.locator('#pad-tab').boundingBox();
+    expect(Math.abs((bone.x + bone.width / 2) - (bar.x + bar.width / 2))).toBeLessThanOrEqual(2);
+    expect(bone.y + bone.height).toBeLessThanOrEqual(bar.y + bar.height);
+    expect(bar.y + bar.height - (bone.y + bone.height)).toBeLessThan(24);
+    expect(bone.y - (notes.y + notes.height)).toBeGreaterThan(40);
+    // Still the bone under the pointer, and a press opens the bones card on the picture.
+    const top = await p.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('#bone-foot'), [bone.x + bone.width / 2, bone.y + bone.height / 2]);
+    expect(top).toBe(true);
+    await p.locator('#bone-foot').click();
+    await expect(p.locator('#spend')).toBeVisible();
+    const card = await p.locator('#spend').boundingBox();
+    const stage = await p.locator('#stage').boundingBox();
+    expect(card.x).toBeGreaterThanOrEqual(stage.x);
+    expect(card.x + card.width).toBeLessThanOrEqual(stage.x + stage.width);
   }
 });

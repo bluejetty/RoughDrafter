@@ -11,7 +11,7 @@
 //   W / S or the up and down arrows   walk forward and back
 //   A / D                             step sideways
 //   the left and right arrows         turn
-//   drag                              look round, up and down
+//   drag                              grab the view and pull it round
 //   Shift                             walk faster
 //   the thumb pad (bottom centre,     walk on a tablet; push it to the side and
 //     its foot under the bone)        you turn that way; drag elsewhere looks
@@ -52,7 +52,8 @@
   const STEP_UP = 1.0;          // a stair's rise, with room to spare
   const STEP_UP_GROUND = 3.0;   // from grade, up through a door with no steps drawn
   const STEP_DOWN = 3.0;        // the most you go down in one step; more is a rail
-  const WALK_FPS = 4.5;         // feet a second
+  // jb, 3 Dec 2026: "walk about 25% faster" (was 4.5).
+  const WALK_FPS = 5.6;         // feet a second
   const RUN_FPS = 11;
   const TURN_DPS = 100;         // degrees a second on the arrow keys
   // jb, 29 Nov 2026: "can it also cause the guy to start turning in the
@@ -67,7 +68,10 @@
   // "i want to try to make it like a guy walking how he would turn": the
   // turn eases in over about half a second and eases out when you let go,
   // the way a person leans into a turn, rather than snapping round.
-  const PAD_TURN_DPS = 25;
+  // jb, 3 Dec 2026: "increase the spead of turning about 50% faster ...
+  // (i might want even faster)": 25 -> 37.5, easing kept. This one number
+  // sets how fast the pad turns you, right over.
+  const PAD_TURN_DPS = 37.5;
   const PAD_TURN_EASE = 0.35;   // seconds for the turn to come most of the way up to speed
   // jb, 30 Nov 2026: "for the joystick, he can only go FORWARD and BACKWARD,
   // if he presses to the side he will slow down and start to turn (in spot,
@@ -76,7 +80,13 @@
   // right over you stand and turn on the spot. A / D still step sideways.
   const RISE_FPS = 7;           // how fast the eye climbs a step
   const FALL_FPS = 16;          // and drops
-  const LOOK_DEG_PX = 0.25;     // degrees of look per pixel dragged
+  // A DRAG GRABS THE VIEW (jb, 3 Dec 2026): "grab a spot and move it around
+  // on the screen (rather than the inverted move)". The spot under the
+  // pointer follows it, like dragging a street-view picture: drag right and
+  // the scene goes right (you turn left), drag down and it comes down (you
+  // look up). Degrees per pixel come from the lens, so the grabbed spot stays
+  // about under the pointer (exact at the middle of the screen).
+  const lookDegPx = heightPx => 2 * Math.tan(rad(walkLens() / 2)) / Math.max(heightPx, 1) * 180 / Math.PI;
   const FOV = 65;
   const LEAD = 1;               // feet from the eye to the camera's target
   // THE EYE FOLLOWS THE STAIR (jb, 29 Nov 2026): "when a guy comes towards
@@ -423,6 +433,30 @@
     return { ...at, yaw: F.yaw, door: null };
   }
 
+  // ── BACK WHERE YOU LEFT OFF (jb, 3 Dec 2026) ───────────────────────────
+  //
+  // "save the location of a user so if they leave and come back they will
+  // be in the same location": WALK puts you back where you last stood in
+  // this house, looking the same way (spot-memory.js keeps it). The spot
+  // must still be on the house: standing on a floor, a stair or the ground
+  // (or out past the grass, within reach of the house). A house redrawn
+  // since, with no floor there now, starts you out front instead.
+  const REACH_FT = 150;
+  function keptSpot() {
+    const S = window.DraftViewerSpots;
+    const s = S && S.walk(V().state);
+    if (!s) return null;
+    const b = V().state.bounds;
+    if (b && (s.x < b.lo.x - REACH_FT || s.x > b.hi.x + REACH_FT || s.z < b.lo.z - REACH_FT || s.z > b.hi.z + REACH_FT)) return null;
+    const under = floorAt(s.x, s.z, s.feet, STEP_UP_GROUND);
+    const pitch = Math.max(-80, Math.min(80, s.pitch));
+    if (under && !under.blocked && Math.abs(under.y - s.feet) <= STEP_UP_GROUND) {
+      return { x: s.x, y: under.y, z: s.z, kind: under.kind, group: under.group, yaw: s.yaw, pitch };
+    }
+    if (s.kind === 'ground') return { x: s.x, y: s.feet, z: s.z, kind: 'ground', group: 'ground', yaw: s.yaw, pitch };
+    return null;
+  }
+
   function start() {
     const v = V();
     if (!v.state.shown || !v.state.shown.length) return;
@@ -430,6 +464,15 @@
     v.closeOthers && v.closeOthers('');
     walker.orbit = v.state.camera;
     $('walk').classList.add('lit');
+    const at = keptSpot() || frontSpot();
+    walker.yaw = at.yaw;
+    standAt(at.x, at.y, at.z, at.kind, at.group);
+    if (at.pitch) { walker.pitch = at.pitch; show(); }
+  }
+
+  // RESET while walking (spot-memory.js): out front, facing the front door.
+  function startFront() {
+    if (!walker.on) return;
     const at = frontSpot();
     walker.yaw = at.yaw;
     standAt(at.x, at.y, at.z, at.kind, at.group);
@@ -590,7 +633,7 @@
 
     // The mouse: caught on the stage before the viewer's orbit drag.
     let drag = null;
-    const onUi = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk, #walk-pad'));
+    const onUi = e => !!(e.target.closest && e.target.closest('.panel, #embed-bar, #pad, #pad-tab, #bone-foot, #walk, #walk-reset, #walk-pad'));
     stage.addEventListener('pointerdown', e => {
       if (!walker.on) return;
       if (onUi(e)) return;
@@ -603,8 +646,9 @@
       e.stopPropagation();
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag.x = e.clientX; drag.y = e.clientY;
-      walker.yaw = (walker.yaw - dx * LOOK_DEG_PX + 360) % 360;
-      walker.pitch = Math.max(-80, Math.min(80, walker.pitch + dy * LOOK_DEG_PX));
+      const k = lookDegPx(stage.clientHeight);
+      walker.yaw = (walker.yaw + dx * k + 360) % 360;
+      walker.pitch = Math.max(-80, Math.min(80, walker.pitch - dy * k));
       blur();
       show();
     }, true);
@@ -665,7 +709,7 @@
 
   window.DraftViewerWalk = Object.freeze({
     EYE, RADIUS, STEP_UP, STEP_UP_GROUND,
-    start, stop, standAt, step, frontDoor, frontSpot, floorAt, wallsNear,
+    start, startFront, stop, standAt, step, keptSpot, frontDoor, frontSpot, floorAt, wallsNear,
     keys, walker, pad,
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
