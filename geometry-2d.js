@@ -2213,6 +2213,83 @@ const roofGableOpen = (roof, i) => {
   const n = (roof && roof.points || []).length;
   return Array.isArray(list) && list.length === n && list[i] === true;
 };
+// A GABLE WALL PIECE'S OWN BOTTOM AND THICKNESS (jb, 4 Dec 2026: "'break'
+// the gable wall and move it around and change the 'bottom height' of the
+// gable wall"). roof.edgeGableWall, one entry per edge: null, or
+// { bottom: feet from MAIN FL 0'-0" where the wall starts, thick: inches }.
+// No bottom = the wall starts at the plate as before; no thickness = 5 1/2".
+// A list that no longer matches the ring reads as every edge plain.
+const GABLE_WALL_THICK_IN = 5.5;
+const roofGableWallOf = (roof, i) => {
+  const list = roof && roof.edgeGableWall;
+  const n = (roof && roof.points || []).length;
+  if (!Array.isArray(list) || list.length !== n) return null;
+  const e = list[i];
+  return e && typeof e === 'object' ? e : null;
+};
+// A ROOF EDGE'S WALL LINE: the edge moved in by its own overhang, its ends
+// where it meets the next edges' wall lines -- except where the next edge
+// runs on IN LINE with it (a bust gable's pieces, jb 4 Dec 2026): there the
+// end is the edge's own corner moved in by its own overhang, so a piece set
+// back under the roof stands square and the pieces beside it do not slant
+// back to meet it. `overs` per edge, feet. { a, b } or null.
+const roofEdgeWallLine = (points, overs, i) => {
+  const n = (points || []).length;
+  if (n < 3) return null;
+  const P = k => points[((k % n) + n) % n];
+  const area = points.reduce((sum, p, k) => sum + (p.x * P(k + 1).z - P(k + 1).x * p.z), 0);
+  const sign = area > 0 ? 1 : -1;
+  const line = k => {
+    const a = P(k), b = P(k + 1);
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    if (!(len > 1e-9)) return null;
+    const u = { x: (b.x - a.x) / len, z: (b.z - a.z) / len };
+    // Into the roof: the left of a ring of positive area in x/z.
+    const inw = { x: -u.z * sign, z: u.x * sign };
+    const o = Number(overs[((k % n) + n) % n]) || 0;
+    return { a: { x: a.x + inw.x * o, z: a.z + inw.z * o }, b: { x: b.x + inw.x * o, z: b.z + inw.z * o }, u };
+  };
+  const me = line(i);
+  if (!me) return null;
+  const meet = (q, other) => {
+    if (!other) return q;
+    const cross = me.u.x * other.u.z - me.u.z * other.u.x;
+    if (Math.abs(cross) < 1e-6) return q;
+    const t = ((other.a.x - me.a.x) * other.u.z - (other.a.z - me.a.z) * other.u.x) / cross;
+    return { x: me.a.x + me.u.x * t, z: me.a.z + me.u.z * t };
+  };
+  return { a: meet(me.a, line(i - 1)), b: meet(me.b, line(i + 1)) };
+};
+// EAVE WALL/BEAM (jb, 4 Dec 2026: "i want the gable to go all 3 edges (even
+// flat one"): a wall under an EAVE edge, switched on per edge, standing
+// `back` feet in from the roof edge (0 = the roof edge), from its BOTTOM
+// HEIGHT up under the roof. Kept in the same per-edge entry as a gable
+// wall's bottom and thickness.
+const roofEaveWallOn = (roof, i) => {
+  const kind = Array.isArray(roof?.edges) ? roof.edges[i] : null;
+  if (kind === 'gable' || kind === 'sloped' || kind === 'joint') return false;
+  const e = roofGableWallOf(roof, i);
+  return !!(e && e.on === true);
+};
+const roofEaveWallBackFt = (roof, i) => {
+  const e = roofGableWallOf(roof, i);
+  const v = e ? Number(e.back) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : 0;
+};
+// Each edge's WALL LINE distance in from the roof edge: a gable's overhang
+// (its wall's set back), an eave with its EAVE WALL on at that wall's set
+// back, any other eave at its overhang (the plate line). `overs` per edge.
+const roofWallOvers = (roof, overs) => (overs || []).map((v, i) => (roofEaveWallOn(roof, i) ? roofEaveWallBackFt(roof, i) : v));
+const roofGableBottomFt = (roof, i) => {
+  const e = roofGableWallOf(roof, i);
+  const v = e ? Number(e.bottom) : NaN;
+  return e && e.bottom != null && Number.isFinite(v) ? v : null;
+};
+const roofGableThickFt = (roof, i) => {
+  const e = roofGableWallOf(roof, i);
+  const v = e ? Number(e.thick) : NaN;
+  return (Number.isFinite(v) && v > 0 ? v : GABLE_WALL_THICK_IN) / 12;
+};
 const roofFaces = (roof, arcs) => {
   // A SLIVER OR A SPIKE IN THE RING: the ring without it (cleanRoofRing).
   const cleaned = cleanRoofRing(roof);
@@ -5897,6 +5974,13 @@ const roofProfile = (roof, faces, cutA, cutB, axis) => {
     mergeVertex,
     roofFaces,
     roofGableOpen,
+    roofGableWallOf,
+    roofEdgeWallLine,
+    roofEaveWallOn,
+    roofEaveWallBackFt,
+    roofWallOvers,
+    roofGableBottomFt,
+    roofGableThickFt,
     cutRoofSegment,
     roofFaceRise,
     crossGableShapes,

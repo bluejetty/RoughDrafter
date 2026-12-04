@@ -1583,6 +1583,26 @@ if (!window.DraftDrawingFormat) {
             ? roof.edgeOpen.map(value => value === true) : null;
           return open && open.some(Boolean) ? { edgeOpen: open } : {};
         })()),
+        // A GABLE WALL PIECE'S BOTTOM AND THICKNESS (jb, 4 Dec 2026), per
+        // edge: null or { bottom: ft from MAIN FL 0'-0" (-40..80), thick:
+        // inches (1..48) }. Kept only when it matches the ring and sets one.
+        ...((() => {
+          if (!Array.isArray(roof?.edgeGableWall) || roof.edgeGableWall.length !== points.length) return {};
+          const list = roof.edgeGableWall.map(e => {
+            if (!e || typeof e !== 'object') return null;
+            const b = Number(e.bottom), t = Number(e.thick);
+            const out = {};
+            if (e.bottom != null && Number.isFinite(b)) out.bottom = Math.min(80, Math.max(-40, b));
+            if (Number.isFinite(t) && t > 0) out.thick = Math.min(48, Math.max(1, t));
+            // EAVE WALL/BEAM (jb, 4 Dec 2026): on an eave edge, `on` stands a
+            // wall under it, `back` feet in from the roof edge (0..20).
+            if (e.on === true) out.on = true;
+            const bk = Number(e.back);
+            if (e.back != null && Number.isFinite(bk)) out.back = Math.min(20, Math.max(0, bk));
+            return Object.keys(out).length ? out : null;
+          });
+          return list.some(Boolean) ? { edgeGableWall: list } : {};
+        })()),
         // RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026), inches, + or -.
         // Kept only when it moves the roof, clamped to what the roof allows.
         ...((() => {
@@ -1997,7 +2017,7 @@ if (!window.DraftDrawingFormat) {
         // the space between a U's flights. Written only when set.
         ...(['landExtraU', 'landExtraV'].reduce((o, k) => (stair?.[k] != null && Number(stair[k]) >= 0
           && Number(stair[k]) <= 48 ? { ...o, [k]: Number(stair[k]) } : o), {})),
-        ...(stair?.uGapIn != null && Number(stair.uGapIn) >= 0 && Number(stair.uGapIn) <= 96
+        ...(stair?.uGapIn != null && Number(stair.uGapIn) >= 0 && Number(stair.uGapIn) <= 240
           ? { uGapIn: Number(stair.uGapIn) } : {}),
         // EACH FLIGHT ITS OWN WIDTH (jb, 1 Dec 2026): inches per leg after
         // the top (an L's second flight; a U's middle and return flights),
@@ -2008,7 +2028,7 @@ if (!window.DraftDrawingFormat) {
             const v = stair.flightWidthIn[i];
             return i > 0 && v != null && Number(v) >= 24 && Number(v) <= 120 ? Number(v) : null;
           }) } : {}),
-        ...(stair?.upperLandExtraIn != null && Number(stair.upperLandExtraIn) >= 0 && Number(stair.upperLandExtraIn) <= 96
+        ...(stair?.upperLandExtraIn != null && Number(stair.upperLandExtraIn) >= 0 && Number(stair.upperLandExtraIn) <= 240
           ? { upperLandExtraIn: Number(stair.upperLandExtraIn) } : {}),
         // CHANGE BOTH FLIGHTS (jb, 25 Nov 2026): an edit to this flight is
         // matched on the flights stacked over and under it. Written only when

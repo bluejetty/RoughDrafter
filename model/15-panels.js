@@ -3524,7 +3524,11 @@
         const widIn = (F0.hi3 - F0.lo1) * 12;
         const flightsIn = widIn - split.sepFt * 12;
         box.append(inchRow(`LANDING WIDTH (${across})`, 'landing width', widIn, '"',
-          Math.ceil(flightsIn), Math.floor(flightsIn + 96), v => write({ uGapIn: Math.max(0, Math.round((v - flightsIn) * 8) / 8) })));
+          Math.ceil(flightsIn), Math.floor(flightsIn + SG.STAIR_U_GAP_MAX_IN),
+          // A new width puts the middle flight back centred between the
+          // landings (jb, 4 Dec 2026: "move the stair flight centralized
+          // between the landings"); UPPER LANDING EXTRA can still set it off.
+          v => write({ uGapIn: Math.max(0, Math.round((v - flightsIn) * 8) / 8), upperLandExtraIn: null })));
         // THE SPARE BETWEEN THE LANDINGS (jb, 1 Dec 2026: "extra should go
         // to the top and bottom landings even it out or allow the user to
         // adjust that"): what the middle flight does not take, half to each
@@ -3534,6 +3538,51 @@
           const spare = Math.round(F.spareIn * 8) / 8;
           box.append(inchRow('UPPER LANDING EXTRA', 'upper landing extra', F.upperExtraIn, `" OF ${spare}" (REST TO LOWER)`,
             0, Math.floor(spare * 8) / 8, v => write({ upperLandExtraIn: v })));
+        }
+      }
+      // THE STAIR OVERALL (jb, 4 Dec 2026: "maybe we need some dimension
+      // WIDTH OVERALL ... for L and U SHAPE ... in the OBJ PROP"): outer edge
+      // to outer edge of everything drawn -- flights, landings, middle flight
+      // -- along the top flight (LENGTH) and across it (WIDTH). Typing a size
+      // grows or shrinks the landing to it; the flights keep their treads.
+      // LENGTH is the landing's length (landExtraU); WIDTH is an L's landing
+      // toward the turn (landExtraV) or a U's space between its flights
+      // (uGapIn, the middle flight put back centred).
+      {
+        const len0 = Math.hypot(dx0, dz0) || 1;
+        const du = { x: dx0 / len0, z: dz0 / len0 }, dv = { x: -du.z, z: du.x };
+        const overallOf = st => {
+          const p = SG.stairPlanParts(st, layout);
+          const pts = [];
+          [...p.runs, ...(p.middle ? [p.middle] : [])].forEach(r => {
+            const n = { x: -r.dir.z, z: r.dir.x }, hw = r.widthFt / 2;
+            const e = { x: r.start.x + r.dir.x * r.lenFt, z: r.start.z + r.dir.z * r.lenFt };
+            [r.start, e].forEach(q => pts.push({ x: q.x + n.x * hw, z: q.z + n.z * hw }, { x: q.x - n.x * hw, z: q.z - n.z * hw }));
+          });
+          (p.landings || []).forEach(l => pts.push(...l.poly));
+          const span = d => { const v = pts.map(q => q.x * d.x + q.z * d.z); return (Math.max(...v) - Math.min(...v)) * 12; };
+          return { u: span(du), v: span(dv) };
+        };
+        const now = overallOf(stair);
+        const r8 = v => Math.round(v * 8) / 8;
+        const exU = extraNow('landExtraU');
+        box.append(inchRow(`LENGTH OVERALL (${along})`, 'overall length', now.u, '"',
+          Math.ceil(now.u - exU), Math.floor(now.u + 48 - exU),
+          v => write({ landExtraU: Math.max(0, Math.min(48, r8(exU + v - now.u))) })));
+        if (split.shape === 'L') {
+          const exV = extraNow('landExtraV');
+          box.append(inchRow(`WIDTH OVERALL (${across})`, 'overall width', now.v, '"',
+            Math.ceil(now.v - exV), Math.floor(now.v + 48 - exV),
+            v => write({ landExtraV: Math.max(0, Math.min(48, r8(exV + v - now.v))) })));
+        } else {
+          // What is not the space between the flights stays as drawn (both
+          // flights, any SHIFT).
+          // The narrowest is the middle flight's own run between them.
+          const fixedIn = now.v - split.sepFt * 12;
+          const lo = fixedIn + (split.midTreads > 0 ? split.sepFt * 12 - F.spareIn : 0);
+          box.append(inchRow(`WIDTH OVERALL (${across})`, 'overall width', now.v, '"',
+            Math.ceil(lo), Math.floor(lo + SG.STAIR_U_GAP_MAX_IN),
+            v => write({ uGapIn: Math.max(0, Math.min(SG.STAIR_U_GAP_MAX_IN, r8(v - fixedIn))), upperLandExtraIn: null })));
         }
       }
     }
@@ -3912,6 +3961,14 @@
     if (refusal) { roof.points = was; return refusal; }
     return null;
   };
+  // Does edge i run on in line with the edge before or after it?
+  const roofEdgeInLineNext = (pts, i) => {
+    const n = pts.length;
+    const dirOf = k => { const a = pts[((k % n) + n) % n], b = pts[(((k + 1) % n) + n) % n]; const l = Math.hypot(b.x - a.x, b.z - a.z); return l > 1e-9 ? { x: (b.x - a.x) / l, z: (b.z - a.z) / l } : null; };
+    const me = dirOf(i);
+    if (!me) return false;
+    return [i - 1, i + 1].some(k => { const o = dirOf(k); return o && Math.abs(me.x * o.z - me.z * o.x) < 1e-6 && me.x * o.x + me.z * o.z > 0; });
+  };
   // A roof edge's wall line: the edge in by its own overhang (the same ring
   // the roof plan's inner gable stroke is drawn on).
   const roofWallLine = (roof, index) => {
@@ -3919,9 +3976,15 @@
     const pts = roof?.points || [];
     const n = pts.length;
     if (n < 3 || index == null || index >= n) return null;
-    const overs = roofOverhangs(roof);
+    const overs = G.roofWallOvers ? G.roofWallOvers(roof, roofOverhangs(roof)) : roofOverhangs(roof);
     const ring = overs.some(v => v > 0) ? G.offsetOutlineVariable(pts.map(pt => ({ x: pt.x, z: pt.z })), overs.map(v => -v)) : pts;
-    const a = ring[index], b = ring[(index + 1) % n];
+    let a = ring[index], b = ring[(index + 1) % n];
+    // A bust piece beside an in-line piece set back to a different depth:
+    // each stands square on its own line (no slant back to meet the other).
+    if (G.roofEdgeWallLine && roofEdgeInLineNext(pts, index)) {
+      const own = G.roofEdgeWallLine(pts, overs, index);
+      if (own) { a = own.a; b = own.b; }
+    }
     if (!a || !b || ![a.x, a.z, b.x, b.z].every(Number.isFinite)) return null;
     return { a: { x: a.x, z: a.z }, b: { x: b.x, z: b.z }, over: overs[index] };
   };
@@ -3958,23 +4021,257 @@
     list[index] = !!open;
     if (list.some(Boolean)) roof.edgeOpen = list; else delete roof.edgeOpen;
   };
+  // ── A GABLE WALL BUST INTO PIECES (jb, 4 Dec 2026) ─────────────────────
+  //
+  // "i'd like to be able to 'break' the gable wall and move it around and
+  // change the 'bottom height' of the gable wall" -- "or BUST might be the
+  // proper word". BUST GABLE WALL (OBJ / PROP) is BREAK held on the roof: a
+  // click on the band puts a node on the roof edge there, and each piece is
+  // a gable edge of its own. Picks jb took ("go"): a piece pushed OUT brings
+  // only its own part of the roof edge with it (the roof jogs, as a broken
+  // roof edge MOVEd does -- model/09 roofJogInline); BOTTOM HEIGHT from MAIN
+  // FL 0'-0"; THICKNESS per piece. The returns either side of a moved piece
+  // are gable edges too, and wear the piece's bottom and thickness.
+  const gableEdgeDir = (pts, k) => {
+    const n = pts.length, a = pts[(k + n) % n], b = pts[(k + 1 + n) % n];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    return len > 1e-9 ? { x: (b.x - a.x) / len, z: (b.z - a.z) / len, len } : null;
+  };
+  const gableParallel = (u, v) => !!u && !!v && Math.abs(u.x * v.z - u.z * v.x) < 1e-3;
+  // The gable returns of piece `index`: a gable neighbour that steps off
+  // the piece's line to an edge running parallel to it again.
+  const gablePieceReturns = (roof, index) => {
+    const pts = roof?.points || [];
+    const n = pts.length;
+    if (n < 4) return [];
+    const u = gableEdgeDir(pts, index);
+    const out = [];
+    [[-1, -2], [1, 2]].forEach(([near, far]) => {
+      const k = (index + near + n) % n;
+      if (roofEdgeKind(roof.edges?.[k]) !== 'gable') return;
+      const v = gableEdgeDir(pts, k);
+      if (!v || gableParallel(u, v)) return;
+      if (gableParallel(u, gableEdgeDir(pts, index + far))) out.push(k);
+    });
+    return out;
+  };
+  // A PIECE: a gable edge with a gable neighbour in line with it (the other
+  // half of the bust), or a return already stepped off.
+  const gablePieceBusted = (roof, index) => {
+    const pts = roof?.points || [];
+    const n = pts.length;
+    if (n < 4 || roofEdgeKind(roof.edges?.[index]) !== 'gable') return false;
+    const u = gableEdgeDir(pts, index);
+    const inline = [-1, 1].some(step => {
+      const k = (index + step + n) % n;
+      return roofEdgeKind(roof.edges?.[k]) === 'gable' && gableParallel(u, gableEdgeDir(pts, k));
+    });
+    return inline || gablePieceReturns(roof, index).length > 0;
+  };
+  // ONE PIECE SLID `inFt` INTO THE ROOF (minus = out), its part of the roof
+  // edge with it and its overhang kept. Returns { index } (the piece's index
+  // now) or a refusal. Every list is copied first, so the drag's `before`
+  // is never spliced under it.
+  const slideGablePiece = (roof, index, inFt) => {
+    roof.points = roof.points.map(p => ({ ...p }));
+    roof.edges = roof.points.map((_, k) => roofEdgeKind(roof.edges?.[k]));
+    roof.edgeOverhang = roofOverhangs(roof).slice();
+    const n0 = roof.points.length;
+    ['edgeHeelIn', 'edgeOpen'].forEach(key => {
+      if (Array.isArray(roof[key])) roof[key] = roof[key].length === n0 ? roof[key].slice() : undefined;
+      if (roof[key] === undefined) delete roof[key];
+    });
+    if (Array.isArray(roof.edgeGableWall)) {
+      if (roof.edgeGableWall.length === n0) roof.edgeGableWall = roof.edgeGableWall.map(e => (e ? { ...e } : null));
+      else delete roof.edgeGableWall;
+    }
+    const foot = roofFootprint(roof);
+    if (foot && foot.length === n0) roof.footprint = foot.map(p => ({ ...p }));
+    else delete roof.footprint;
+    if (Math.abs(inFt) < 1e-6) return { index };
+    let i = roofJogInline(roof, index);
+    const sign = ringArea(roof.points) > 0 ? 1 : -1;
+    const slid = slideEdge(roof.points, i, inFt * sign);
+    const was = roof.points;
+    roof.points = slid.map((p, k) => ({ ...was[k], x: p.x, z: p.z }));
+    // Back in line: a return of no length goes (the bust node stays).
+    const first = roof.points[i];
+    dropEmptyGableReturns(roof);
+    const iNow = roof.points.indexOf(first);
+    if (iNow < 0) return 'That runs the gable wall piece onto its own corner.';
+    i = iNow;
+    // The returns the jog made, or that were there: the piece's own wall.
+    const gw = roofGableWallOf(roof, i);
+    if (gw) gablePieceReturns(roof, i).forEach(k => setRoofGableWall(roof, k, gw));
+    const refusal = setGableSetBack(roof, i, roofOverhangs(roof)[i]);
+    if (refusal) return refusal;
+    if (Math.sign(ringArea(roof.points)) !== sign) return 'That runs the gable wall piece past the other side of the roof.';
+    return { index: i };
+  };
+  // A return pulled back to no length when its piece comes back in line.
+  const dropEmptyGableReturns = roof => {
+    for (let guard = 0; guard < 50 && roof.points.length > 3; guard += 1) {
+      const n = roof.points.length;
+      const k = roof.points.findIndex((p, j) => {
+        const q = roof.points[(j + 1) % n];
+        return Math.hypot(q.x - p.x, q.z - p.z) < 1e-4;
+      });
+      if (k < 0) return;
+      // Edge k has no length: point k goes (it sits on point k + 1), and
+      // edge k with it -- edge k - 1 now runs to the very same spot.
+      roof.points.splice(k, 1);
+      ['edges', 'edgeOverhang', 'edgeHeelIn', 'edgeOpen', 'edgeGableWall'].forEach(key => {
+        if (Array.isArray(roof[key]) && roof[key].length === n) roof[key] = roof[key].filter((_, m) => m !== k);
+      });
+      if (Array.isArray(roof.footprint) && roof.footprint.length === n) roof.footprint = roof.footprint.filter((_, m) => m !== k);
+    }
+  };
+  // The piece's bottom / thickness record (geometry-2d roofGableWallOf),
+  // set or cleared key by key; the list goes once nothing is set.
+  const roofGableWallOf = (roof, k) => window.DraftGeometry2D.roofGableWallOf(roof, k);
+  const setRoofGableWall = (roof, index, patch) => {
+    const n = (roof.points || []).length;
+    const list = Array.isArray(roof.edgeGableWall) && roof.edgeGableWall.length === n
+      ? roof.edgeGableWall.map(e => (e ? { ...e } : null)) : roof.points.map(() => null);
+    const e = { ...(list[index] || {}), ...patch };
+    Object.keys(e).forEach(key => { if (e[key] == null) delete e[key]; });
+    list[index] = Object.keys(e).length ? e : null;
+    if (list.some(Boolean)) roof.edgeGableWall = list; else delete roof.edgeGableWall;
+  };
+  // ── EAVE WALL/BEAM (jb, 4 Dec 2026) ──────────────────────────────────────
+  // "i want the gable to go all 3 edges (even flat one" -- a wall under an
+  // EAVE edge, as a gable edge has: ON / OFF (off to start, so no house
+  // changes), SET BACK FROM ROOF EDGE (the roof stays), BUST, BOTTOM HEIGHT,
+  // THICKNESS. Its top is the roof. jb named it ("EAVE WALL/BEAM because it
+  // will be easy for a user to visuallize where it would be located"; a beam
+  // may be built into it).
+  const EAVE_WALL_LABEL = 'EAVE WALL/BEAM';
+  const eaveWallRows = (box, lone, index, again) => {
+    const G2 = window.DraftGeometry2D;
+    const F = window.DraftFormatters;
+    const on = !!G2.roofEaveWallOn(lone, index);
+    box.append(propRow(EAVE_WALL_LABEL, [['on', 'ON'], ['off', 'OFF']], on ? 'on' : 'off', id => {
+      if ((id === 'on') === on) return;
+      editRoofs([lone], roof => { setRoofGableWall(roof, index, { on: id === 'on' ? true : null }); roof.follows = 'none'; return null; });
+      sayOnStrip(id === 'on' ? `${EAVE_WALL_LABEL} ON -- a wall under this eave, up to the roof. Set its BOTTOM HEIGHT and SET BACK.`
+        : `${EAVE_WALL_LABEL} OFF -- no wall under this eave.`);
+      again();
+    }));
+    if (!on) return;
+    box.append(propField('SET BACK FROM ROOF EDGE', G2.roofEaveWallBackFt(lone, index), ft => {
+      if (!(ft >= 0 && ft <= 20)) return `An ${EAVE_WALL_LABEL} sets back from 0" to 20' in from the roof edge.`;
+      editRoofs([lone], roof => { setRoofGableWall(roof, index, { back: ft > 1e-9 ? Math.round(ft * 1e6) / 1e6 : null }); return null; });
+      sayOnStrip(ft > 0 ? `${EAVE_WALL_LABEL} set back ${F.formatArchitecturalInches(ft * 12)} -- the roof edge stays, the eave overhangs it.`
+        : `${EAVE_WALL_LABEL} out at the roof edge.`);
+      return null;
+    }, again));
+    const bust = document.createElement('button');
+    bust.type = 'button';
+    bust.className = 'sel-chip';
+    bust.dataset.gableWallBust = '';
+    bust.textContent = 'BUST ' + EAVE_WALL_LABEL;
+    bust.title = 'Click on the wall to break it into pieces there -- as many as you like; ENTER ends it. Then set each piece on its own.';
+    bust.addEventListener('click', () => { if (typeof pressBreak === 'function') pressBreak(); });
+    box.append(bust);
+    const bottom = G2.roofGableBottomFt(lone, index);
+    const bottomRow = propField('BOTTOM HEIGHT (FROM MAIN FL 0\'-0")', bottom, ft => {
+      if (!(ft > -40 && ft < 80)) return 'A wall bottom goes from -40\' to 80\' off MAIN FL 0\'-0".';
+      editRoofs([lone], roof => { setRoofGableWall(roof, index, { bottom: Math.round(ft * 1e6) / 1e6 }); return null; });
+      sayOnStrip(`${EAVE_WALL_LABEL} starts at ${ft < 0 ? '-' : '+'}${F.formatArchitecturalInches(Math.abs(ft) * 12)} -- it runs up to the roof.`);
+      return null;
+    }, again);
+    if (bottom == null) {
+      const inp = bottomRow.querySelector('input');
+      if (inp) inp.placeholder = 'AT THE PLATE';
+    }
+    box.append(bottomRow);
+    if (bottom != null) {
+      const plate = document.createElement('button');
+      plate.type = 'button';
+      plate.className = 'sel-chip';
+      plate.dataset.gableWallAtPlate = '';
+      plate.textContent = 'BOTTOM AT THE PLATE';
+      plate.addEventListener('click', () => {
+        editRoofs([lone], roof => { setRoofGableWall(roof, index, { bottom: null }); return null; });
+        sayOnStrip(`${EAVE_WALL_LABEL} starts at the plate again.`);
+        again();
+      });
+      box.append(plate);
+    }
+    box.append(numberField('THICKNESS, IN', G2.roofGableThickFt(lone, index) * 12, 1, 48, 0.25, v => {
+      if (v === null || !(v >= 1 && v <= 48)) {
+        sayOnStrip('A wall is 1" to 48" thick.');
+        return G2.roofGableThickFt(lone, index) * 12;
+      }
+      if (Math.abs(v - G2.roofGableThickFt(lone, index) * 12) < 1e-9) return v;
+      editRoofs([lone], roof => { setRoofGableWall(roof, index, { thick: Math.abs(v - 5.5) < 1e-9 ? null : v }); return null; });
+      sayOnStrip(`${EAVE_WALL_LABEL} ${inchText(v)} thick -- from its outside face in.`);
+      again();
+      return v;
+    }, { fractions: true }));
+  };
+  // BOTTOM / THICKNESS for a piece and its returns, one edit.
+  const setGablePiece = (roof, index, patch) => {
+    [index, ...gablePieceReturns(roof, index)].forEach(k => setRoofGableWall(roof, k, patch));
+    roof.follows = 'none';
+    return null;
+  };
+  // ── A ROOF EDGE OR GABLE WALL SLID SQUARE CATCHES (jb, 4 Dec 2026) ─────
+  //
+  // "i'd like the nodes to snap when i try to move the gable". The slide
+  // feels what a shape's edge feels (loopEdgeSeek: a node or corner within
+  // its length, a parallel face), and ALSO the roof's own other edges in line
+  // with it -- the other pieces of a bust gable, which the magnet leaves out
+  // as the roof's own -- so a piece pulled back lands in line with them,
+  // from as near as the roof's edge stop catches.
+  // `seek` = { before: { points }, index, magnet }; `dist` across along the
+  // edge's left normal; `{ dist, lit }` or null.
+  const roofEdgeSeek = (seek, dist, hand) => {
+    let got = loopEdgeSeek(seek, dist, hand);
+    const pts = seek.before?.points || [], i = seek.index, n = pts.length;
+    const a = pts[i], b = pts[(i + 1) % n];
+    if (!a || !b) return got;
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    if (!(len > 1e-6)) return got;
+    const u = { x: (b.x - a.x) / len, z: (b.z - a.z) / len }, nn = { x: -u.z, z: u.x };
+    const ownAt = d => ({ a: { x: a.x + nn.x * d, z: a.z + nn.z * d }, b: { x: b.x + nn.x * d, z: b.z + nn.z * d } });
+    let gotGap = got ? Math.abs(got.dist - dist) : Infinity;
+    pts.forEach((p, k) => {
+      if (k === i) return;
+      const q = pts[(k + 1) % n];
+      const ex = q.x - p.x, ez = q.z - p.z, el = Math.hypot(ex, ez);
+      if (!(el > 1e-6) || Math.abs(u.x * ez - u.z * ex) / el > 1e-3) return;
+      const at = (p.x - a.x) * nn.x + (p.z - a.z) * nn.z;
+      const gap = at - dist;
+      if (Math.abs(at) < 1e-6) return;   // where it stood: no catch
+      // The roof's own lines catch as its edge stop does (the one snap
+      // rule's 3" on the plan, by SNAP STRENGTH), not from a face's reach.
+      if (Math.abs(gap) > ROOF_EDGE_STOP_IN / 12 * snapStrength() || Math.abs(gap) >= gotGap) return;
+      gotGap = Math.abs(gap);
+      const own = ownAt(at);
+      got = { dist: at, lit: { seg: { a: { x: p.x, z: p.z }, b: { x: q.x, z: q.z } }, own,
+        pt: { x: (own.a.x + own.b.x) / 2, y: 0, z: (own.a.z + own.b.z) / 2 } } };
+    });
+    return got;
+  };
   const gableWallBands = (list = roofs()) => list.flatMap(roof => {
     const pts = roof?.points || [];
     if (pts.length < 3) return [];
     const sign = ringArea(pts) > 0 ? 1 : -1;
     return pts.map((_, index) => {
-      if (roofEdgeKind(roof.edges?.[index]) !== 'gable') return null;
+      const eave = !!window.DraftGeometry2D.roofEaveWallOn(roof, index);
+      if (roofEdgeKind(roof.edges?.[index]) !== 'gable' && !eave) return null;
       const line = roofWallLine(roof, index);
       if (!line) return null;
       const { a, b } = line;
       const len = Math.hypot(b.x - a.x, b.z - a.z);
       if (!(len > 1e-6)) return null;
-      const t = GABLE_WALL_THICK_FT;
+      const t = window.DraftGeometry2D.roofGableThickFt(roof, index);
       const ix = -(b.z - a.z) / len * sign * t, iz = (b.x - a.x) / len * sign * t;
       // GABLE WALL OFF: still a band to pick (and switch back on), drawn
       // as an empty dashed outline -- no wall stands there.
       const open = !!window.DraftGeometry2D.roofGableOpen(roof, index);
-      return { roof, index, a, b, open, quad: [a, b, { x: b.x + ix, z: b.z + iz }, { x: a.x + ix, z: a.z + iz }] };
+      return { roof, index, a, b, open, eave, quad: [a, b, { x: b.x + ix, z: b.z + iz }, { x: a.x + ix, z: a.z + iz }] };
     }).filter(Boolean);
   });
   // A press on a gable wall band (or within grab of its line), nearest first.
@@ -4006,7 +4303,7 @@
     const G = window.DraftGeometry2D;
     let lone = selection.length === 1 && selection[0].type === 'roof' ? selection[0].item : null;
     let index = roofEdgeIdx;
-    let line = lone && index != null && roofEdgeKind(lone.edges?.[index]) === 'gable' ? roofWallLine(lone, index) : null;
+    let line = lone && index != null && (roofEdgeKind(lone.edges?.[index]) === 'gable' || G.roofEaveWallOn(lone, index)) ? roofWallLine(lone, index) : null;
     const near = line ? G.pointToSegment(worldPt, { start: line.a, end: line.b }).d <= SELECT_GRAB_PX / view.scale : false;
     if (!near) {
       // ONE PRESS PICKS IT: no roof to pick first, no edge after.
@@ -4019,15 +4316,19 @@
       roofEdgeClick = null;
       roofWallPicked = true;
       setSelection([{ type: 'roof', item: lone }]);
-      sayOnStrip('GABLE WALL picked -- drag it in or out; it catches the outside face of the wall below. OBJ / PROP has SET BACK and ON THE WALL BELOW.');
+      sayOnStrip(G.roofEaveWallOn(lone, index)
+        ? `${EAVE_WALL_LABEL} picked -- drag it in or out from the roof edge; the roof stays. OBJ / PROP has SET BACK, BOTTOM HEIGHT and THICKNESS.`
+        : 'GABLE WALL picked -- drag it in or out; it catches the outside face of the wall below. OBJ / PROP has SET BACK and ON THE WALL BELOW.');
     }
     if (!line) return null;
     const pts = lone.points.map(pt => ({ x: pt.x, z: pt.z }));
-    const overs = roofOverhangs(lone);
+    const eave = !!G.roofEaveWallOn(lone, index);
+    const overs = G.roofWallOvers ? G.roofWallOvers(lone, roofOverhangs(lone)) : roofOverhangs(lone);
     // (an edge just picked here: a ring, fresh)
     const ring = overs.some(v => v > 0) ? G.offsetOutlineVariable(pts, overs.map(v => -v)) : pts;
     return {
-      roof: lone, index, before: { ...lone }, from: overs[index] || 0,
+      roof: lone, index, before: { ...lone }, from: overs[index] || 0, eave,
+      piece: eave ? false : gablePieceBusted(lone, index),
       line, sign: ringArea(pts) > 0 ? 1 : -1,
       seek: { before: { points: ring }, index, magnet: null },
     };
@@ -4162,10 +4463,39 @@
     const roof = md.roof;
     Object.keys(roof).forEach(key => { if (!(key in md.before)) delete roof[key]; });
     Object.assign(roof, md.before);
-    return setback == null ? null : setGableWallAt(roof, md.index, setback);
+    md.indexNow = md.index;
+    if (setback == null) return null;
+    // AN EAVE WALL/BEAM slides under its eave; the roof edge stays.
+    if (md.eave) {
+      if (setback < -1e-6) return `An ${EAVE_WALL_LABEL} stands at the roof edge or in under it.`;
+      if (setback > 20) return `An ${EAVE_WALL_LABEL} sets back up to 20' from the roof edge.`;
+      roof.edgeGableWall = Array.isArray(roof.edgeGableWall) ? roof.edgeGableWall.map(e => (e ? { ...e } : null)) : roof.edgeGableWall;
+      setRoofGableWall(roof, md.index, { back: setback > 1e-9 ? setback : null });
+      return null;
+    }
+    // A BUST PIECE takes its own part of the roof edge with it, in or out.
+    if (md.piece) {
+      const got = slideGablePiece(roof, md.index, setback - md.from);
+      if (typeof got === 'string') {
+        Object.keys(roof).forEach(key => { if (!(key in md.before)) delete roof[key]; });
+        Object.assign(roof, md.before);
+        return got;
+      }
+      md.indexNow = got.index;
+      return null;
+    }
+    return setGableWallAt(roof, md.index, setback);
   };
-  const gableWallSays = ft => {
+  const gableWallSays = (ft, md = null) => {
     const F = window.DraftFormatters;
+    if (md?.eave) return ft > 1e-6 ? `${EAVE_WALL_LABEL} set back ${F.formatArchitecturalInches(ft * 12)} from the roof edge -- the eave overhangs it.`
+      : `${EAVE_WALL_LABEL} out at the roof edge.`;
+    if (md?.piece) {
+      const by = ft - md.from;
+      return by < -1e-6 ? `GABLE WALL PIECE ${F.formatArchitecturalInches(-by * 12)} OUT -- its part of the roof edge comes with it.`
+        : by > 1e-6 ? `GABLE WALL PIECE ${F.formatArchitecturalInches(by * 12)} IN -- its part of the roof edge goes with it.`
+          : 'GABLE WALL PIECE back in line.';
+    }
     return ft < -1e-6 ? `GABLE WALL ${F.formatArchitecturalInches(-ft * 12)} OUT past where the roof edge was -- the edge comes with it.`
       : ft > 1e-6 ? `GABLE WALL set back ${F.formatArchitecturalInches(ft * 12)} from the roof edge -- the rake overhangs it.`
         : 'GABLE WALL out at the roof edge.';
@@ -4179,7 +4509,7 @@
     // below (the outside face is the one jb lines up on), the roof's own
     // edge, a node; nothing in reach, the SET BACK goes by the foot with the
     // 1 FT light lit, else by the quarter inch.
-    const caught = snapLive() ? loopEdgeSeek(md.seek, dist, raw) : null;
+    const caught = snapLive() ? roofEdgeSeek(md.seek, dist, raw) : null;
     md.magnet = md.seek.magnet;
     let setback;
     if (caught) setback = md.from + caught.dist * md.sign;
@@ -4197,20 +4527,61 @@
       return;
     }
     md.setback = setback;
-    sayOnStrip(gableWallSays(setback) + (caught?.lit?.seg ? ' Caught a wall face below.' : ''));
+    if (md.piece) roofEdgeIdx = md.indexNow ?? md.index;
+    sayOnStrip(gableWallSays(setback, md) + (caught?.lit?.seg ? ' Caught a wall face below.' : ''));
   };
   const gableWallDragEnd = md => {
     if (!md.active || md.setback == null || Math.abs(md.setback - md.from) < 1e-6) {
       gableWallPut(md, null);
       return;
     }
-    undoStack.push({ kind: 'props', edits: [{ item: md.roof, before: md.before }] });
+    if (md.piece) {
+      const n = md.roof.points.length;
+      const at = md.roof.points[md.indexNow ?? md.index];
+      dropEmptyGableReturns(md.roof);
+      // Its index again, by its first corner, after any return went.
+      const k = md.roof.points.indexOf(at);
+      md.indexNow = k >= 0 ? k : Math.min(md.indexNow ?? md.index, md.roof.points.length - 1);
+      void n;
+    }
+    const step = { kind: 'props', edits: [{ item: md.roof, before: md.before }] };
+    undoStack.push(step);
     markDirty();
-    roofEdgeIdx = md.index;
-    roofWallPicked = md.setback > 1e-6;
-    sayOnStrip(`${gableWallSays(md.setback)} UNDO puts it back.`);
+    roofEdgeIdx = md.indexNow ?? md.index;
+    roofWallPicked = md.piece ? true : md.setback > 1e-6;
+    // A TYPED LENGTH MAKES IT EXACT (jb, 4 Dec 2026: "engage the length
+    // box by pressing 'R'"), as a dragged GABLE END's does: the distance from
+    // where the wall was, the way the drag went (moveByTyped, model/14).
+    moveTyped = { drag: true, before: md.before, step, gableWall: md, dir: md.setback >= md.from ? 1 : -1,
+      dx: Math.abs(md.setback - md.from), dz: 0 };
+    stripRefresh();
+    sayOnStrip(`${gableWallSays(md.setback, md)} Type a length for an exact distance; UNDO puts it back.`);
+    finishTypedMidDrag();
     showSelectionProps();
     renderObjProp();
+  };
+  // THE TYPED LENGTH for a dragged gable wall: `feet` from where it began,
+  // in or out as the drag went; a minus sign turns it round. The drag's own
+  // undo entry stands.
+  const gableWallByTyped = (m, feet) => {
+    const md = m.gableWall;
+    const want = Math.round((md.from + m.dir * feet) * 1e6) / 1e6;
+    const refusal = gableWallPut(md, want);
+    if (refusal) {
+      gableWallPut(md, md.setback);
+      sayOnStrip(refusal);
+      return;
+    }
+    if (md.piece) dropEmptyGableReturns(md.roof);
+    md.setback = want;
+    m.dx = Math.abs(want - md.from);
+    roofEdgeIdx = md.indexNow ?? md.index;
+    lengthBox.blur();
+    markDirty();
+    sayOnStrip(`${gableWallSays(want, md)} (${m.dir * feet >= 0 ? 'in' : 'out'} ${feetLabel(Math.abs(feet))}) -- UNDO puts it back.`);
+    showSelectionProps();
+    renderObjProp();
+    paint();
   };
   // The plan walls a roof wall line stands on: parallel, within 7" of the
   // line, and overlapping it, on the highest storey that has any.
@@ -5348,9 +5719,10 @@
           const head2 = document.createElement('div');
           head2.className = 'props-title';
           head2.dataset.roofWall = kind;
-          head2.textContent = kind === 'gable' ? 'GABLE WALL' : 'SIDE WALL';
+          head2.textContent = kind === 'gable' ? 'GABLE WALL' : EAVE_WALL_LABEL;
           box.append(head2);
         }
+        if (kind === 'eave') eaveWallRows(box, lone, index, again);
         if (kind === 'gable') {
           // ON / OFF (jb, 30 Nov 2026: "yes on and off for those"): OFF
           // leaves the side open, the rake board with no wall under it.
@@ -5387,6 +5759,56 @@
             });
             box.append(btn);
           }
+          // BUST GABLE WALL (jb, 4 Dec 2026): BREAK held on this roof, a
+          // click on the gable wall band puts a node there.
+          const bust = document.createElement('button');
+          bust.type = 'button';
+          bust.className = 'sel-chip';
+          bust.dataset.gableWallBust = '';
+          bust.textContent = 'BUST GABLE WALL';
+          bust.title = 'Click on the gable wall to break it into pieces there -- as many as you like; ENTER ends it. Then drag each piece in or out on its own.';
+          bust.addEventListener('click', () => { if (typeof pressBreak === 'function') pressBreak(); });
+          box.append(bust);
+          // BOTTOM HEIGHT: where the wall starts, from MAIN FL 0'-0" (the
+          // E1 level marks). Blank = at the plate, as every gable starts.
+          const G2 = window.DraftGeometry2D;
+          const bottom = G2.roofGableBottomFt(lone, index);
+          const bottomRow = propField('BOTTOM HEIGHT (FROM MAIN FL 0\'-0")', bottom, ft => {
+            if (!(ft > -40 && ft < 80)) return 'A gable wall bottom goes from -40\' to 80\' off MAIN FL 0\'-0".';
+            editRoofs([lone], roof => setGablePiece(roof, index, { bottom: Math.round(ft * 1e6) / 1e6 }));
+            sayOnStrip(`GABLE WALL starts at ${ft < 0 ? '-' : '+'}${window.DraftFormatters.formatArchitecturalInches(Math.abs(ft) * 12)} -- it runs down the face to there.`);
+            return null;
+          }, again);
+          if (bottom == null) {
+            const box2 = bottomRow.querySelector('input');
+            if (box2) box2.placeholder = 'AT THE PLATE';
+          }
+          box.append(bottomRow);
+          if (bottom != null) {
+            const plate = document.createElement('button');
+            plate.type = 'button';
+            plate.className = 'sel-chip';
+            plate.dataset.gableWallAtPlate = '';
+            plate.textContent = 'BOTTOM AT THE PLATE';
+            plate.title = 'Start this gable wall at the plate again, as gables start';
+            plate.addEventListener('click', () => {
+              editRoofs([lone], roof => setGablePiece(roof, index, { bottom: null }));
+              sayOnStrip('GABLE WALL starts at the plate again.');
+              again();
+            });
+            box.append(plate);
+          }
+          box.append(numberField('THICKNESS, IN', G2.roofGableThickFt(lone, index) * 12, 1, 48, 0.25, v => {
+            if (v === null || !(v >= 1 && v <= 48)) {
+              sayOnStrip('A gable wall is 1" to 48" thick.');
+              return G2.roofGableThickFt(lone, index) * 12;
+            }
+            if (Math.abs(v - G2.roofGableThickFt(lone, index) * 12) < 1e-9) return v;
+            editRoofs([lone], roof => setGablePiece(roof, index, { thick: Math.abs(v - 5.5) < 1e-9 ? null : v }));
+            sayOnStrip(`GABLE WALL ${inchText(v)} thick -- from its outside face in.`);
+            again();
+            return v;
+          }, { fractions: true }));
           box.append(roofWallFinishRow(lone, index, 'gableFinish'));
         }
         if (kind === 'eave') {
@@ -6091,9 +6513,16 @@
         const env = fixturePaintEnv();
         const geo = env.fixtureGeometry(fx);
         if (!geo || !geo.frame) return;
-        const { toS } = V.topFrame(geo, box, 0.25, fx.kind === 'island' && FG.islandReach ? FG.islandReach(fx, geo) : null);
+        // A CORNER'S OTHER LEG reaches past its front to the leg's end
+        // (jb, 4 Dec 2026): fitted whole, and drawn as the plan draws it --
+        // the L under its counter.
+        const corner = fx.kind === 'cornerbase' && geo.cornerAlong != null;
+        const reach = fx.kind === 'island' && FG.islandReach ? FG.islandReach(fx, geo)
+          : corner ? { lo: 0, hi: 0, back: 0, front: Math.max(0, Math.abs(geo.legOff - geo.frontOff)) } : null;
+        const { toS } = V.topFrame(geo, box, 0.25, reach);
         const wall = (drawing?.walls || []).find(wl => wl.id === fx.wallId);
-        R.drawFixture2D(c, toS, fx, {}, wall, { ...env, meldCounters: false });
+        R.drawFixture2D(c, toS, fx, {}, wall, { ...env, meldCounters: corner });
+        if (corner && R.drawCounters2D) R.drawCounters2D(c, toS, [fx], { ...env, meldCounters: true });
         if (env.hasUppers(fx) && R.drawUpperCabinets2D) R.drawUpperCabinets2D(c, toS, fx, wall, { ...env, meldCounters: false });
         return;
       }

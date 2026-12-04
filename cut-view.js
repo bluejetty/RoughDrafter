@@ -5521,12 +5521,23 @@ if (!window.DraftCutView) {
     // AN ISLAND (jb, 1 Dec 2026) builds its own too: its counter at its own
     // overhangs, the cabinet, and the 2x4 PONY WALL to the counter's
     // underside (fixture-geometry.js islandFace).
-    const faceFor = (fx, view, geo) => (fx.kind === 'island' && FG.islandFace ? FG.islandFace(fx, view, geo)
-      : (FG.builtInFace && FG.builtInFace(fx, view)) || (FP.profileOf ? FP.profileOf(fx, view) : FP.profileFor(fx.kind, view)));
-    const fixtures = (env.fixtures() || []).filter(fx => fx && (fx.kind === 'island' || faceFor(fx, 'front')));
-    if (!fixtures.length) return;
     const walls = typeof env.walls === 'function' ? env.walls() || [] : [];
     const dir = cut.dirVec || { x: -axis.z, z: axis.x };
+    // A CORNER (jb, 4 Dec 2026) is an L: from the end away from its corner
+    // the other leg's face and this leg's end panel, from the corner end the
+    // plain side of its leg -- looking toward the corner end is the first.
+    const cornerFaceFor = (fx, view, geo) => {
+      if (view === 'front' || !geo || geo.cornerAlong == null) return FP.cornerFace(fx, 'front');
+      const c = geo.cornerAlong > geo.legAlong ? 1 : -1;
+      // The section looks along -dir (what it sees lies behind its line).
+      const toward = (geo.frame.ux * dir.x + geo.frame.uz * dir.z) * c < 0;
+      return FP.cornerFace(fx, toward ? 'open' : 'closed');
+    };
+    const faceFor = (fx, view, geo) => (fx.kind === 'island' && FG.islandFace ? FG.islandFace(fx, view, geo)
+      : fx.kind === 'cornerbase' && FP.cornerFace ? cornerFaceFor(fx, view, geo)
+        : (FG.builtInFace && FG.builtInFace(fx, view)) || (FP.profileOf ? FP.profileOf(fx, view) : FP.profileFor(fx.kind, view)));
+    const fixtures = (env.fixtures() || []).filter(fx => fx && (fx.kind === 'island' || faceFor(fx, 'front')));
+    if (!fixtures.length) return;
     const depthOf = pt => -((pt.x - cut.startPt.x) * dir.x + (pt.z - cut.startPt.z) * dir.z);
     const projU = pt => pt.x * axis.x + pt.z * axis.z;
     // FARTHEST FIRST, each one's silhouette filled with the ground before its
@@ -5563,10 +5574,14 @@ if (!window.DraftCutView) {
       // half of it hides that half.
       // An island's counter reaches past its cabinet: its ring, overhangs and all.
       const corners = (fx.kind === 'island' && FG.islandCounterRing && FG.islandCounterRing(fx, geo))
-        || [geo.alongStart, geo.alongEnd].flatMap(a => [geo.backOff, geo.frontOff].map(o => f.at(a, o)));
+        || [geo.alongStart, geo.alongEnd].flatMap(a => [geo.backOff, geo.frontOff].map(o => f.at(a, o)))
+          .concat(...(geo.decks || []));
       const us = corners.map(projU), ds = corners.map(depthOf);
       const near = Math.max(0.05, Math.min(...ds));
-      const spans = seenSpans(cut, axis, dir, Math.min(...us), Math.max(...us), near, (pt, d) => sightBlocked(pt, d, dir, levelWalls));
+      // A CORNER's leg end is an edge of its face, its side face drawn from
+      // the half inch off the wall: 3/4" past it, so the clip keeps the edge.
+      const pad = fx.kind === 'cornerbase' ? 1 / 16 : 0;
+      const spans = seenSpans(cut, axis, dir, Math.min(...us) - pad, Math.max(...us) + pad, near, (pt, d) => sightBlocked(pt, d, dir, levelWalls));
       if (!spans.length) return;
       const dirC = (geo.frontOff >= geo.backOff ? 1 : -1) * (held ? -1 : 1);
       const out = { x: f.nx * dirC, z: f.nz * dirC };
@@ -9962,6 +9977,73 @@ if (!window.DraftCutView) {
       return tops[tops.length - 1].top;
     };
     const GABLE_INFILL_EPS = 0.1;
+    // The face of one gable wall piece standing from `bottom` (ft off MAIN
+    // FL 0'-0") up under its rake: on the edge's wall line (the edge in by
+    // its own overhang, the ring the ROOF plan band is drawn on), its finish
+    // the nearest wall's, a hair in front of the wall behind it so a piece
+    // flush with the wall below still paints over it.
+    const gablePieceFace = (roof, roofFaces, i, out, base, storey, bottom) => {
+      const pts = roof.points || [];
+      const n = pts.length;
+      const overRaw = pts.map((_, k) => {
+        const v = Array.isArray(roof.edgeOverhang) ? Number(roof.edgeOverhang[k]) : NaN;
+        return Math.max(0, Number.isFinite(v) ? v : (Number(roof.overhang) || 0));
+      });
+      // An EAVE WALL/BEAM's line is its own set back (geometry-2d roofWallOvers).
+      const overList = geo().roofWallOvers ? geo().roofWallOvers(roof, overRaw) : overRaw;
+      const overOf = k => overList[((k % n) + n) % n];
+      const ring = pts.some((_, k) => overOf(k) > 0)
+        ? geo().offsetOutlineVariable(pts.map(p => ({ x: p.x, z: p.z })), pts.map((_, k) => -overOf(k)))
+        : pts.map(p => ({ x: p.x, z: p.z }));
+      let wa = ring[i], wb = ring[(i + 1) % n];
+      // Beside an in-line piece set back to another depth: stand square on
+      // its own line (geometry-2d roofEdgeWallLine), no slant to meet it.
+      const own = geo().roofEdgeWallLine && geo().roofEdgeWallLine(pts.map(p => ({ x: p.x, z: p.z })), pts.map((_, k) => overOf(k)), i);
+      const inLine = k => {
+        const d = j => { const a = pts[((j % n) + n) % n], b = pts[(((j + 1) % n) + n) % n]; const l = Math.hypot(b.x - a.x, b.z - a.z); return l > 1e-9 ? { x: (b.x - a.x) / l, z: (b.z - a.z) / l } : null; };
+        const me = d(i), o = d(k);
+        return me && o && Math.abs(me.x * o.z - me.z * o.x) < 1e-6 && me.x * o.x + me.z * o.z > 0;
+      };
+      if (own && (inLine(i - 1) || inLine(i + 1))) { wa = own.a; wb = own.b; }
+      if (!wa || !wb || ![wa.x, wa.z, wb.x, wb.z].every(Number.isFinite)) return null;
+      const ex = wb.x - wa.x, ez = wb.z - wa.z;
+      const len = Math.hypot(ex, ez);
+      if (len < 0.25) return null;
+      const uOf = p => p.x * axis.x + p.z * axis.z;
+      const ua = uOf(wa), ub = uOf(wb);
+      if (Math.abs(ub - ua) < 0.1) return null;
+      const u0 = Math.max(Math.min(ua, ub), uMin), u1 = Math.min(Math.max(ua, ub), uMax);
+      if (u1 - u0 < 0.1) return null;
+      const at = u => {
+        const t = (u - ua) / (ub - ua);
+        return { x: wa.x + ex * t - out.x * 0.01, z: wa.z + ez * t - out.z * 0.01 };
+      };
+      const mid = { x: (wa.x + wb.x) / 2, z: (wa.z + wb.z) / 2 };
+      const depth = mid.x * dir.x + mid.z * dir.z + 0.02;
+      const rakeAt = u => {
+        const rise = sectionRoofHeightAt(at(u), roof, roofFaces);
+        return rise == null ? base : base + roofHeelShiftFt(roof) + rise;
+      };
+      const steps = Math.max(2, Math.ceil((u1 - u0) / 0.5));
+      const tops = steppedTops(u0, u1, steps, u => {
+        const raw = rakeAt(u);
+        const who = { roof: null };
+        const top = Math.max(bottom, roofClippedTop(at(u), depth, raw, who));
+        const clipped = top < raw - SAME_POINT_FT;
+        return { top, clipped, by: clipped ? who.roof : null };
+      }, { liftAll: true });
+      if (!tops.some(t => t.top > bottom + 0.05)) return null;
+      const donor = (faceGeoms.filter(g => !g.face.garage && !g.face.gableInfill)
+        .sort((p, q) => Math.max(0, Math.max(p.loU, u0) - Math.min(p.hiU, u1)) - Math.max(0, Math.max(q.loU, u0) - Math.min(q.hiU, u1))
+          || Math.abs(p.face.depth - depth) - Math.abs(q.face.depth - depth))[0] || {}).face;
+      if (!donor) return null;
+      const start = at(u0), end = at(u1);
+      const wall = { ...donor.wall, id: `${donor.wall.id}:gable:${roof.id}:${i}`, gableOf: donor.wall.id,
+        start: { x: start.x, y: 0, z: start.z }, end: { x: end.x, y: 0, z: end.z },
+        hoodOf: null, gableInfill: true, gablePiece: true, finishSpecials: undefined };
+      const face = { wall, u1: u0, u2: u1, depth, level: donor.level || storey.level, garage: null, gableInfill: true, gablePiece: true };
+      return { face, loU: u0, hiU: u1, floor: bottom, worldAt: at, wallDir: { x: ex / len, z: ez / len }, tops };
+    };
     const gableInfills = () => {
       const out = [];
       if (!facesByRoof) return out;
@@ -9977,7 +10059,8 @@ if (!window.DraftCutView) {
           .find(f => !f.garage && Math.abs(f.level.wallTop - base) <= 0.6);
         if (!storey) return;
         pts.forEach((a, i) => {
-          if (!gableWallOf(roof, i)) return;
+          const eaveWall = !!(geo().roofEaveWallOn && geo().roofEaveWallOn(roof, i));
+          if (!eaveWall && !gableWallOf(roof, i)) return;
           const b = pts[(i + 1) % pts.length];
           const ex = b.x - a.x, ez = b.z - a.z;
           const len = Math.hypot(ex, ez);
@@ -9987,6 +10070,18 @@ if (!window.DraftCutView) {
           const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
           if (pointInPolygon({ x: mid.x + nx * 0.05, z: mid.z + nz * 0.05 }, pts)) { nx = -nx; nz = -nz; }
           if (nx * dir.x + nz * dir.z < 0.3) return;
+          // A GABLE WALL PIECE WITH ITS OWN BOTTOM (jb, 4 Dec 2026: "change
+          // the 'bottom height' of the gable wall"): a face of its own, on
+          // its wall line, from that height up under its rake, in front of
+          // whatever wall stands behind it.
+          const ownBottom = geo().roofGableBottomFt ? geo().roofGableBottomFt(roof, i) : null;
+          // AN EAVE WALL/BEAM (jb, 4 Dec 2026): the same face, from its
+          // bottom (else the plate) up under the eave.
+          if (ownBottom != null || eaveWall) {
+            const piece = gablePieceFace(roof, roofFaces, i, { x: nx, z: nz }, base, storey, ownBottom != null ? ownBottom : base);
+            if (piece) out.push(piece);
+            return;
+          }
           const ua = uOf(a), ub = uOf(b);
           const lo = Math.max(Math.min(ua, ub), uMin), hi = Math.min(Math.max(ua, ub), uMax);
           if (hi - lo < 0.5) return;
@@ -10807,6 +10902,23 @@ if (!window.DraftCutView) {
       });
     };
 
+    // A GABLE WALL PIECE IS ITS OWN BOX (jb, 4 Dec 2026): standing proud of
+    // the wall behind it from its own bottom, it is inked all round -- both
+    // sides from its foot to the rake and the foot itself -- whatever the
+    // wall behind it wears.
+    const outlineGablePiece = geom => {
+      const { loU, hiU, floor, tops } = geom;
+      if (!tops.length) return;
+      ctx.save();
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(X(loU), Y(tops[0].top));
+      ctx.lineTo(X(loU), Y(floor));
+      ctx.lineTo(X(hiU), Y(floor));
+      ctx.lineTo(X(hiU), Y(tops[tops.length - 1].top));
+      ctx.stroke();
+      ctx.restore();
+    };
     const paintFace = geom => {
       const { face, loU, hiU, floor, tops, worldAt } = geom;
       const { wall, u1, u2, level } = face;
@@ -12231,11 +12343,11 @@ if (!window.DraftCutView) {
       faceGeoms.filter(geom => !faceHidden(geom) && geom.face.level.id === level.id)
         .forEach(geom => {
           onLevel.add(geom);
-          wallItems.push({ depth: geom.face.depth, go: () => paintFace(geom) });
+          wallItems.push({ depth: geom.face.depth, go: () => { paintFace(geom); if (geom.face.gablePiece) outlineGablePiece(geom); } });
         });
     });
     faceGeoms.filter(geom => !faceHidden(geom) && !onLevel.has(geom))
-      .forEach(geom => wallItems.push({ depth: geom.face.depth, go: () => paintFace(geom) }));
+      .forEach(geom => wallItems.push({ depth: geom.face.depth, go: () => { paintFace(geom); if (geom.face.gablePiece) outlineGablePiece(geom); } }));
     // The thin finish seams (paintFace's finishSeamsAt), a hair in front of
     // the face that holds them: after both walls at the joint are painted.
     faceGeoms.filter(geom => !faceHidden(geom)).forEach(geom => wallItems.push({

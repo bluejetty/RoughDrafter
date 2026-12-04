@@ -1720,7 +1720,7 @@
       && String(o.wallId) === String(fixture.wallId) && String(o.levelId) === String(fixture.levelId)
       && Math.abs(span(o)[end === 'lo' ? 0 : 1] - at) <= BUILT_IN_END_MATE_FT)
       .map(item => ({ item, fixed: span(item)[end === 'lo' ? 1 : 0] }));
-    return { end, at, fixed, mates, walls: FG.crossFaces(walls(), host, fixture.side === -1 ? -1 : 1), len: frame.len };
+    return { end, at, fixed, mates, walls: FG.crossFaces(fixtureWallsHere(), host, fixture.side === -1 ? -1 : 1), len: frame.len };
   };
   // ITS CORNERS CATCH (jb, 30 Nov 2026: "i think i need snapnodes to work on
   // the closer corners and the wall corners once i try to move it to line
@@ -1739,7 +1739,7 @@
       if (Math.abs(shift) <= reach && (!best || Math.abs(shift) < Math.abs(best.shift))) best = { shift, pt };
     };
     [offset - half, offset + half].forEach(along => {
-      md.endWalls = md.endWalls || FG.crossFaces(walls(), md.host, md.fixture.side === -1 ? -1 : 1);
+      md.endWalls = md.endWalls || FG.crossFaces(fixtureWallsHere(), md.host, md.fixture.side === -1 ? -1 : 1);
       md.endWalls.forEach(([f0, f1]) => [f0, f1].forEach(face => take(face - along, md.frame.at(face, geo.backOff))));
       [geo.backOff, geo.frontOff].forEach(off => {
         const pt = md.frame.at(along, off);
@@ -1906,8 +1906,8 @@
     const FG = window.DraftFixtureGeometry;
     if (!snapLive() || !FG?.cornerEndCatch) return null;
     const hit = fixture.kind === 'cornerbase'
-      ? FG.cornerEndCatch(walls(), fixture, offset)
-      : FG.cornerLegCatch(walls(), fixtures(), fixture, offset);
+      ? FG.cornerEndCatch(fixtureWallsHere(), fixture, offset)
+      : FG.cornerLegCatch(fixtureWallsHere(), fixtures(), fixture, offset);
     return hit ? { offset: hit.offset, lit: { pt: hit.pt, node: true } } : null;
   };
   // A PIECE ON ITS WALL at `offset`: the offset its corner catch takes it to.
@@ -2076,12 +2076,16 @@
   const midOf = (a, b) => ({ x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 });
   // THE CROSSING WALL NEAREST `along` on a tub's back wall, within reach --
   // the wall its tap end goes to. Shared with TUB pressed by a corner.
+  // THE WALLS A FIXTURE HERE MEETS: this plan's own, and on the BASEMENT the
+  // foundation walls it draws under them (jb, 4 Dec 2026: the CORNER flipped
+  // in the basement, where the room's corner was a concrete wall).
+  const fixtureWallsHere = () => walls().concat(basementGhostWalls());
   const tubEndWallNear = (wall, frame, along) => {
     const FG = window.DraftFixtureGeometry;
     let best = null;
-    walls().forEach(other => {
+    fixtureWallsHere().forEach(other => {
       if (other === wall || !other.start || !other.end) return;
-      if (String(other.levelId) !== String(wall.levelId) || (other.view || 'plan') !== (wall.view || 'plan')) return;
+      if (!FG.onSameFloor(wall, other)) return;
       const hit = FG.wallCross(wall, frame, other);
       if (!hit || hit.s < -0.05 || hit.s > 1.05) return;
       const d = Math.abs(hit.along - along);
@@ -2277,6 +2281,9 @@
     });
     if (!best || bestD > FREE_LAND_FT) return null;
     const { wall, frame } = best;
+    // WHERE A CORNER'S LEG WAS, to keep it there (seatCornerOnWall).
+    const legWas = md.fixture.kind === 'cornerbase' && geo.cornerAlong != null
+      ? geo.frame.at(geo.cornerAlong, (geo.backOff + geo.frontOff) / 2) : null;
     [md.fixture, ...md.riders.map(r => r.item)].forEach(item => {
       const g = FG.fixtureGeometry(drawing.walls, item);
       if (!g?.center) return;
@@ -2290,6 +2297,7 @@
       // AGAINST THE FACE: an island keeps the aisle it stood off at.
       if (item.kind !== 'island' && !md.riders.some(r => r.item === item)) delete item.standoff;
     });
+    if (md.fixture.kind === 'cornerbase' && !md.riders.length) seatCornerOnWall(md.fixture, legWas);
     return wall;
   };
   // ── PICKED FIXTURES MOVE AS ONE BLOCK (jb, 1 Dec 2026) ────────────────
@@ -2586,7 +2594,9 @@
       const tubWords = { corner: 'TUB is in that corner now, its tap end against the wall. UNDO puts it back.',
         end: 'TUB has its tap end against that wall, standing free. UNDO puts it back.' };
       if (md.tubLanded) sayOnStrip(tubWords[md.tubLanded.how]);
-      else sayOnStrip(onto ? `${fixtureLabel(md.fixture)} is on that wall now -- ATTACH TO: B, L or R. UNDO puts it back.`
+      else if (onto && md.fixture.kind === 'cornerbase') {
+        sayOnStrip(`${fixtureLabel(md.fixture)} is on that wall now, its corner end toward the nearest wall it meets. UNDO puts it back.`);
+      } else sayOnStrip(onto ? `${fixtureLabel(md.fixture)} is on that wall now -- ATTACH TO: B, L or R. UNDO puts it back.`
         : `${fixtureLabel(md.fixture)} moved, on no wall -- let it go against one to put it on it. UNDO puts it back.`);
       if (onto && !md.riders.length) offerAttach(md.fixture);
     } else if (md.moved) {
@@ -2997,13 +3007,14 @@
     if (!FG.tubGeometry(walls(), { ...record, kind: 'tub', depth: kind.depthFt }, wall, frame)) return null;
     return addFixture(kind, wall, record);
   };
-  const cornerPress = (kind, placement) => {
+  // THE CROSSING WALL'S FACE NEAREST `along` on this wall, feet along it,
+  // or null with none within CORNER_REACH_FT.
+  const cornerFaceNear = (wall, frame, along) => {
     const FG = window.DraftFixtureGeometry;
-    const { wall, frame, along } = placement;
     let face = null;
-    walls().forEach(other => {
+    fixtureWallsHere().forEach(other => {
       if (other === wall || !other.start || !other.end) return;
-      if (String(other.levelId) !== String(wall.levelId) || (other.view || 'plan') !== (wall.view || 'plan')) return;
+      if (!FG.onSameFloor(wall, other)) return;
       const hit = FG.wallCross(wall, frame, other);
       if (!hit || hit.s < -0.05 || hit.s > 1.05) return;
       // ITS FACE NEAREST THE PRESS: the one looking into the room pressed in.
@@ -3012,6 +3023,40 @@
         if (face == null || Math.abs(along - f) < Math.abs(along - face)) face = f;
       });
     });
+    return face;
+  };
+  // A CORNER LET GO AGAINST A WALL (jb, 4 Dec 2026: "the corner isn't
+  // fitting into the corner its flipping itself"): a free piece's corner end
+  // was said along its own free line, so on a wall running the other way
+  // the leg landed at the wrong end, out of the room corner. It turns its
+  // corner end to the nearest crossing wall's face and sits tight against
+  // it, as a press into the corner puts it; with no crossing wall near, its
+  // leg stays on the end of it where it was.
+  const seatCornerOnWall = (fixture, legWas) => {
+    const FG = window.DraftFixtureGeometry;
+    const wall = walls().find(w => w.id === fixture.wallId);
+    const frame = wall && FG.wallFrame(wall);
+    if (!frame) return;
+    const half = (Number(fixture.width) || 0) / 2;
+    const along = Number(fixture.offset) || 0;
+    const face = cornerFaceNear(wall, frame, along);
+    if (face != null) {
+      const turn = face > along ? 1 : -1;
+      const offset = face - turn * half;
+      if (offset - half >= -0.01 && offset + half <= frame.len + 0.01) {
+        fixture.corner = turn;
+        fixture.offset = offset;
+        return;
+      }
+    }
+    if (legWas) {
+      const t = (legWas.x - wall.start.x) * frame.ux + (legWas.z - wall.start.z) * frame.uz;
+      fixture.corner = t >= along ? 1 : -1;
+    }
+  };
+  const cornerPress = (kind, placement) => {
+    const { wall, frame, along } = placement;
+    const face = cornerFaceNear(wall, frame, along);
     if (face == null) {
       sayOnStrip('Press the CORNER near where two walls meet -- it sits tight in the corner.');
       return null;
