@@ -165,7 +165,9 @@ if (!window.DraftLayoutPlan) {
   // `dims: false` leaves the dimensions out, for a sheet that draws none: the
   // REAL ESTATE listing (jb, 3 Dec 2026). A stray hand dimension a hundred
   // feet off the house shrank the listing's MAIN FL to a smudge.
-  function planBounds(saved, levelId, { floorBelow: withBelow = true, dims = true } = {}) {
+  // `stamps: false` leaves the BUILDING AREA TAGs out, for the listing that
+  // does not draw them in its plans (jb, 5 Dec 2026).
+  function planBounds(saved, levelId, { floorBelow: withBelow = true, dims = true, stamps = true } = {}) {
     // A FULL FLOOR'S FRAME TAKES IN ITS HALF-FLOOR, drawn on the same sheet.
     const half = halfLevelUnder(levelId);
     const box = wallBounds(planWalls(saved, levelId)
@@ -218,6 +220,7 @@ if (!window.DraftLayoutPlan) {
     // JUSTIFY point may be a corner: room enough round it for the rows.
     const STAMP_ROOM_FT = 9;
     onLevel('roomTags').forEach(tag => {
+      if (tag.stamp && !stamps) return;
       const room = tag.stamp ? STAMP_ROOM_FT : TAG_ROOM_FT;
       if (tag.at) [-1, 1].forEach(sx => [-1, 1].forEach(sz =>
         eat({ x: num(tag.at.x) + sx * room, z: num(tag.at.z) + sz * room })));
@@ -1291,6 +1294,13 @@ if (!window.DraftLayoutPlan) {
       && WTp.hasSlicesFor(WTp.wallTypeOf(wall), 'bsmt'));
     const walls = planWalls(saved, levelId, view)
       .filter(wall => env.foundationGhost !== true || (basementGhostKeeps(saved, wall.id) && !fullOnBasement(wall)));
+    // THE WALLS A FIXTURE ON THIS SHEET MAY STAND ON: its own, and on the
+    // BASEMENT plan the house's foundation walls too, as MODEL's BASEMENT
+    // plan hosts them (model/11 fixtureWallsHere = walls + basementGhostWalls).
+    const fixtureHosts = levelId === BASEMENT_LEVEL_ID && view === 'plan' && env.foundationGhost !== true
+      ? walls.concat(planWalls(saved, levelId, 'foundation').filter(wall => basementGhostKeeps(saved, wall.id)
+        && !walls.some(own => own.id === wall.id)))
+      : walls;
     const foundationUnder = levelId === BASEMENT_LEVEL_ID && view === 'plan' && env.foundationGhost !== true
       ? planWalls(saved, levelId, 'foundation').filter(fullOnBasement) : [];
     // A FLOOR LAYOUT HAS FLOORS, NOT WALLS of its own: the deck, its holes,
@@ -1655,7 +1665,10 @@ if (!window.DraftLayoutPlan) {
       // colour. That one value is the whole of what this page has ever needed
       // to say about the look of an opening, and it is why render-2d's painter
       // takes colours at all.
-      openingEnv: { openingGapColor: paperColor },
+      // isPrinting: a door's or window's centre grab dot is MODEL's
+      // editing mark (jb, 4 Dec 2026: "take them off in the cont. layout
+      // (keep them in model"), as the walls' end dots are below.
+      openingEnv: { openingGapColor: paperColor, isPrinting: true },
       // THE DOOR BUCKS ON A FOUNDATION SHEET (Movie, 16 Oct; door-bucks.js):
       // the garage's doors on the walls plan, projected onto the concrete
       // under them. The slab's own wash pours through.
@@ -1748,11 +1761,15 @@ if (!window.DraftLayoutPlan) {
       // storey is not one. This also keeps the wall objects identical to the
       // ones the composition looks the host up in, so a tub and its host agree
       // about which wall they mean.
+      // AND ON THE BASEMENT PLAN, THE FOUNDATION WALLS they stand against
+      // (fixtureHosts): MODEL hosts a basement kitchen run on the concrete
+      // (model/11 fixtureWallsHere, jb 4 Dec 2026).
+      fixtureHosts,
       fixtureEnv: !shell && fixtures && closets ? {
-        fixtureGeometry: (fixture, wall) => fixtures.fixtureGeometry(walls, fixture, wall),
+        fixtureGeometry: (fixture, wall) => fixtures.fixtureGeometry(fixtureHosts, fixture, wall),
         wallCross: (a, frame, b) => fixtures.wallCross(a, frame, b),
         wallFrame: wall => fixtures.wallFrame(wall),
-        walls,
+        walls: fixtureHosts,
         closetDoorFor: outsideWidthFt => closets.doorFor(outsideWidthFt),
         CLOSET_CLOTHES_FT: closets.CLOTHES_FT,
         CLOSET_ROD_FT: closets.RAIL_FT,
@@ -1865,7 +1882,8 @@ if (!window.DraftLayoutPlan) {
         : column.footing === 'efoot' && window.DraftBuildHouse
           ? window.DraftBuildHouse.footingFor('efoot') : null),
       roofEnv: {
-        isPrinting: false,
+        // The roof's round corner handles are MODEL's too (drawRoof2D).
+        isPrinting: true,
         offsetOutline: (pts, dist) => geo.offsetOutline(pts, dist),
         offsetOutlineVariable: (pts, dists) => geo.offsetOutlineVariable(pts, dists),
         roofSkeleton: geo.roofSkeleton,
@@ -1905,7 +1923,11 @@ if (!window.DraftLayoutPlan) {
       // 1 Oct: "the 2nd line will be only for REAL ESTATE LAYOUTS").
       // Printing, so no UNDER MIN nag reaches paper.
       roomTagEnv: unless(roomTagEnv(saved, env.inkScale)),
-      roomTags: only(of('roomTags')),
+      // NO BUILDING AREA TAG IN A LISTING'S PLANS (jb, 5 Dec 2026: "don't
+      // show the Building areas on the real estate plans in the viewports,
+      // we'll just use the 'special' Building area tag"): the sheet prints
+      // its own copy of the rows as an item of its own.
+      roomTags: only(of('roomTags')).filter(tag => !(listing && tag?.stamp)),
       noteEnv: hologram ? null : unless({ color: '#1d1f20', fillColor: paperColor, inkScale: env.inkScale }),
     });
     return true;

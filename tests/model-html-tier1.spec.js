@@ -317,7 +317,11 @@ test.describe('MODEL.html tier 1', () => {
       // backup-email.js: SAVE BACKUP FILE TO EMAIL after SAVE AS (Movie, 30 Oct).
       './shared-file-store.js', './backup-email.js',
       // SAVE AS ZIP's writer and reader (jb, 19 Nov 2026), plain script, no library.
-      './zip-bundle.js', './wall-types.js',
+      './zip-bundle.js',
+      // THE BUILD RECORDING (jb, 5 Dec 2026): always on, every press kept for
+      // MAKE VIDEO, saved in SAVE AS ZIP. Listens; paints nothing.
+      './build-recorder.js',
+      './wall-types.js',
       // NO PATTERN MODULES HERE, AND THE REASON IS WORTH KEEPING. They were
       // added with the EXT. FINISH pane on 27 Sep under the claim that they
       // "delete a silence" -- that cut-view's paintFaceFinish and paintRoof
@@ -681,6 +685,8 @@ test.describe('MODEL.html tier 1', () => {
       // and a distance walked into points, proved in node and loaded here
       // so the page has no second copy of the compass.
       './turtle-path.js',
+      // HOUSE TEXT (jb, 4 Dec 2026): a house as plain text and back.
+      './house-text.js',
       // THE PAGE'S OWN SCRIPT, in seventeen parts (Stage 2). It was one inline
       // block of 38,000 lines; it is cut at its own section headings and loads
       // in order as classic scripts sharing one scope, so nothing here is a
@@ -732,6 +738,8 @@ test.describe('MODEL.html tier 1', () => {
       './model/28-window-wells.js',
       // DECK SKIRT: OBJ / PROP row and the ground under it (jb, 2 Dec 2026).
       './model/29-deck-skirt.js',
+      // HOUSE TEXT on the NOTES pad (jb, 4 Dec 2026).
+      './model/30-house-text.js',
       // traffic-counter.js is the app's one deliberate off-site voice, and it
       // has been on every other page since it was written -- index, PROJECT,
       // SETTINGS, STANDARDS, SPECS, both DC pages. This page carried the SLOT

@@ -242,6 +242,10 @@
   .rail-pair { display: flex; gap: 6px; }
   .rail-pair .rail-btn { flex: 1; text-align: center; }
   .rail-btn:disabled { opacity: .45; cursor: default; border-color: var(--edge-panel); }
+  /* THE PAGES (jb, 4 Dec 2026: "maybe allow 3 or 4 pages"): a tab a page. */
+  .page-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+  .page-tabs .rail-btn { flex: 1 1 0; min-width: 0; text-align: center; padding: 5px 2px; }
+  .page-tabs .rail-btn[aria-pressed="true"] { border-color: var(--accent-mark); color: var(--accent-mark); font-weight: 600; }
   #rp-menu, #rp-card {
     position: fixed; z-index: 40; color: var(--ink-primary);
     /* SOLID in every skin: a panel colour with see-through in it would put
@@ -307,6 +311,16 @@
   <main>
     <div class="stage">
       <div class="rail left">
+        <!-- THE PAGES (jb, 4 Dec 2026: "maybe allow 3 or 4 pages"): up to
+             four, each with its own paper and viewports. PRINT and SAVE PDF
+             put out every page; the customer's REAL ESTATE PLAN on the 3D
+             page shows the same pages. -->
+        <p class="rail-title">Pages</p>
+        <div class="page-tabs" id="page-tabs" role="group" aria-label="Pages"></div>
+        <div class="rail-pair">
+          <button type="button" id="rp-page-add" class="rail-btn" disabled title="Add a page (up to 4)">+ PAGE</button>
+          <button type="button" id="rp-page-del" class="rail-btn" disabled title="Delete this page (UNDO brings it back)">DELETE PAGE</button>
+        </div>
         <p class="rail-title">On the sheet</p>
         <!-- THE SEATS HE NAMED, 27 Sep: "it will need the floor plans but i
              will need to adjust what is shown and how it is shown in this
@@ -407,6 +421,8 @@
       //           3 Dec 2026: "move it side to side up/down to make it easy
       //           to position on the plan"), by dragging inside the window
       //   areas   the FLOOR AREAS box
+      //   areatag the BUILDING AREAS stamp, a live copy of the plan's
+      //           BUILDING AREA TAG (tagId; none = the MAIN FL one)
       //   logo    markId (titleblock.js marks: shipped + COMPANY STANDARDS)
       //   text    lines [{ role, text, on }]  -- the company box
       //   plan    look {x, z}: the model point at the window's middle (none =
@@ -419,12 +435,27 @@
       // the hug size taken once as the window, kept on the paper.)
       const RECORD_KEY = 'realEstatePlan';
       const RECORD_V = 2;
-      const KINDS = ['plan', 'view3d', 'areas', 'logo', 'text'];
+      const KINDS = ['plan', 'view3d', 'areas', 'areatag', 'logo', 'text'];
       const HUG_PAD_IN = 0.12;
       const LABEL_IN = 0.22;
       const MIN_IN = 0.4;
+      // AN OUTLINE ROUND ANY ITEM (jb, 5 Dec 2026: "option to turn on a
+      // outline make a square and a rounded options"): none, square or
+      // rounded corners, on screen, printed and in the PDF alike.
+      const OUTLINES = ['square', 'round'];
+      const OUTLINE_IN = 1 / 72;      // one point
+      const OUTLINE_ROUND_IN = 0.15;  // corner radius, cut down on small items
 
       let sheet = null;          // the drafter's arrangement, or null = auto
+      // THE PAGES (jb, 4 Dec 2026: "maybe allow 3 or 4 pages"). `book` holds
+      // every page's record in order and `sheet` is always book[pageIx], the
+      // page on the screen. Page 1 alone may be null (the old auto page);
+      // adding a page arranges it first. Saved as page 1's record, as
+      // before, with the pages after it under `more` -- a page that only
+      // knows one sheet still opens page 1.
+      const MAX_PAGES = 4;
+      let book = [null];
+      let pageIx = 0;
       let autoTicks = new Map(); // auto mode: the ticks changed this visit
       let selectedId = null;
 
@@ -448,6 +479,7 @@
             x: finite(it.x), y: finite(it.y),
             w: Math.max(MIN_IN, finite(it.w, 2)), h: Math.max(MIN_IN, finite(it.h, 2)),
           };
+          if (OUTLINES.includes(it.outline)) item.outline = it.outline;
           if (it.kind === 'plan') {
             item.levelId = it.levelId;
             item.pif = Number(it.pif) > 0 ? Number(it.pif) : null;
@@ -465,6 +497,7 @@
             }
           }
           if (it.kind === 'logo') item.markId = String(it.markId || 'roughdrafter');
+          if (it.kind === 'areatag' && it.tagId != null && it.tagId !== '') item.tagId = String(it.tagId).slice(0, 40);
           if (it.kind === 'text') {
             item.lines = (Array.isArray(it.lines) ? it.lines : []).slice(0, 8).map(l => ({
               role: String(l?.role || 'other').slice(0, 20),
@@ -480,7 +513,32 @@
           nextId: Math.max(1, Math.floor(finite(rec.nextId, 1))) };
       };
 
+      // BAKED FOR THE 3D PAGE (?bake=1): the customer's REAL ESTATE PLAN
+      // (jb, 4 Dec 2026). ROUGH 3D opens this page in a hidden frame of its
+      // own, hands it the drawing by message, and gets every page back as a
+      // picture to keep in the customer copy -- the copy has no drawing a
+      // sheet could be drawn from. Nothing is read from or written to the
+      // browser's drawing store here.
+      //   in   draft-rp-bake   { drawing, dpi }
+      //   out  draft-rp-ready, draft-rp-baked { pages: [{ w, h, src, thumb }] } | { error }
+      const BAKE = new URLSearchParams(location.search).get('bake') === '1' && window.parent !== window;
+      let bakeAsk = null;
+      const bakeDrawing = () => new Promise(resolve => {
+        window.addEventListener('message', e => {
+          if (e.origin !== location.origin || e.source !== window.parent || !e.data || e.data.type !== 'draft-rp-bake') return;
+          bakeAsk = e.data;
+          resolve(e.data.drawing && typeof e.data.drawing === 'object' ? e.data.drawing : null);
+        });
+        window.parent.postMessage({ type: 'draft-rp-ready' }, location.origin);
+      });
       const load = async () => {
+        if (BAKE) {
+          const parsed = JSON.parse(JSON.stringify(await bakeDrawing()));
+          const envelope = parsed ? FORMAT.checkEnvelope(parsed) : { ok: false };
+          if (envelope.ok) window.DraftWallTypes?.adoptDrawing?.(parsed);
+          if (envelope.ok) window.DraftWallTypes?.adoptFinishSettings?.(parsed);
+          return envelope.ok ? parsed : null;
+        }
         const store = window.SharedFileStore;
         if (!store) return null;
         let file = null;
@@ -594,10 +652,100 @@
       const items = () => (sheet ? sheet.items : autoItems());
       const itemById = id => items().find(it => it.id === id) || null;
 
+      // ── THE PAGES ─────────────────────────────────────────────────────
+      const pageItems = i => (book[i] ? book[i].items : (i === pageIx ? autoItems() : []));
+      const pagePaper = i => (book[i] ? (PAPERS.find(p => p.id === book[i].paper) || PAPERS[0]) : paper);
+      // A NEW ITEM'S ID, unique across every page (a 3D view's picture is
+      // kept by its id).
+      const newId = () => {
+        let n = 0;
+        book.forEach(pg => {
+          if (!pg) return;
+          n = Math.max(n, pg.nextId || 1);
+          pg.items.forEach(it => { const m = /^v(\d+)$/.exec(it.id); if (m) n = Math.max(n, Number(m[1]) + 1); });
+        });
+        n = Math.max(1, n);
+        if (sheet) sheet.nextId = n + 1;
+        return `v${n}`;
+      };
+      // What goes into the drawing: page 1's record as it always was, the
+      // pages after it under `more`.
+      const bookRecord = () => {
+        if (!book[0]) return null;
+        const rec = JSON.parse(JSON.stringify(book[0]));
+        delete rec.more;
+        const more = book.slice(1).filter(Boolean)
+          .map(pg => ({ v: RECORD_V, paper: pg.paper, items: JSON.parse(JSON.stringify(pg.items)), nextId: pg.nextId }));
+        if (more.length) rec.more = more;
+        return rec;
+      };
+      const readBook = rec => {
+        const first = normaliseRecord(rec);
+        if (!first) return null;
+        const more = (Array.isArray(rec.more) ? rec.more : []).slice(0, MAX_PAGES - 1)
+          .map(pg => normaliseRecord({ ...pg, v: pg?.v ?? first.v })).filter(Boolean);
+        return [first, ...more];
+      };
+      const showPage = i => {
+        pageIx = Math.min(Math.max(0, i), book.length - 1);
+        sheet = book[pageIx];
+        paper = pagePaper(pageIx);
+        paperSel.value = paper.id;
+      };
+      const goPage = i => {
+        if (i === pageIx || i < 0 || i >= book.length) return;
+        window.DraftView3dHost?.stopEditing();
+        closeMenu();
+        closeCard();
+        selectedId = null;
+        resetSheetView();
+        showPage(i);
+        refresh();
+        say(`PAGE ${pageIx + 1} of ${book.length}.`);
+      };
+      // A NEW PAGE starts empty, on the paper this one is on, and is shown.
+      const addPage = () => {
+        if (!drawing || book.length >= MAX_PAGES) return;
+        selectedId = null;
+        resetSheetView();
+        change(`PAGE ${book.length + 1} added — + ADD puts plans and views on it.`, () => {
+          book.push({ v: RECORD_V, paper: paper.id, items: [], nextId: 1 });
+          showPage(book.length - 1);
+        });
+      };
+      const deletePage = () => {
+        if (!drawing || book.length < 2) return;
+        const gone = pageIx + 1;
+        selectedId = null;
+        resetSheetView();
+        change(`PAGE ${gone} deleted — UNDO brings it back.`, () => {
+          book.splice(pageIx, 1);
+          showPage(Math.min(pageIx, book.length - 1));
+        });
+      };
+      const paintPages = () => {
+        const host = document.getElementById('page-tabs');
+        host.textContent = '';
+        book.forEach((pg, i) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'rail-btn';
+          b.dataset.page = String(i + 1);
+          b.textContent = String(i + 1);
+          b.title = `PAGE ${i + 1}`;
+          b.setAttribute('aria-label', `PAGE ${i + 1}`);
+          b.setAttribute('aria-pressed', String(i === pageIx));
+          b.addEventListener('click', () => goPage(i));
+          host.appendChild(b);
+        });
+        document.getElementById('rp-page-add').disabled = !drawing || book.length >= MAX_PAGES;
+        document.getElementById('rp-page-del').disabled = !drawing || book.length < 2;
+      };
+
       // WHAT A LISTING PLAN TAKES IN: what it draws, and it draws no
       // dimensions, so none are measured (a stray hand dimension far off the
       // house made the whole plan a smudge -- jb's TIMBER, 3 Dec 2026).
-      const boundsOf = levelId => (drawing ? LP.planBounds(drawing, levelId, { dims: false }) : null);
+      const boundsOf = levelId => (drawing ? LP.planBounds(drawing, levelId, { dims: false, stamps: false }) : null);
       // A PLAN AT A NAMED SCALE, ITS OWN SIZE: the drawing's extent at that
       // scale, a little paper round it and its title line under it. What
       // FIT WINDOW sizes the window to, never bigger than the paper.
@@ -639,7 +787,9 @@
           .sort((a, b) => (b.elev || 0) - (a.elev || 0));
         const report = A.computeAreas({
           levels: onSheet.map(level => ({ id: level.id, name: level.name || `LEVEL ${level.id}` })),
-          floors: pts(drawing.floors).filter(f => f && Array.isArray(f.points))
+          // NO DECKS (jb, 4 Dec 2026), the BUILDING AREA TAG's rule.
+          floors: pts(drawing.floors).filter(f => f && Array.isArray(f.points)
+            && f.deck !== true && !window.DraftGeometry2D?.isDeckFloor?.(f, pts(drawing.walls)))
             .map(f => ({ id: f.id, levelId: f.levelId, points: f.points, garage: f.garage === true })),
           openings: pts(drawing.surfaceOpenings)
             .filter(o => o && o.hostType === 'floor' && Array.isArray(o.points))
@@ -670,7 +820,9 @@
       const sqft = n => (n === null || n === undefined
         ? 'NO FLOOR DRAWN' : `${Math.round(n).toLocaleString('en-US')} SQ FT`);
 
-      const drawAreas = (ctx, box) => {
+      // `ink` is the paper's scale (k / 96): 1 on paper, and on screen the
+      // box's lettering zooms with the sheet (jb, 5 Dec 2026).
+      const drawAreas = (ctx, box, ink = 1) => {
         const report = areaReport();
         const rows = [];
         if (report) {
@@ -684,28 +836,28 @@
           rows.push(['TOTAL HOUSE', sqft(report.houseSqFt), true]);
           report.below.forEach(level);
         }
-        const lineH = 18;
-        const left = box.x + 14, right = box.x + box.w - 14;
-        let y = box.y + 22;
+        const lineH = 18 * ink;
+        const left = box.x + 14 * ink, right = box.x + box.w - 14 * ink;
+        let y = box.y + 22 * ink;
         ctx.fillStyle = '#1d1f20';
         ctx.textBaseline = 'alphabetic';
         rows.forEach(([name, value, total]) => {
           // 600 for both, larger for the total: the page loads Barlow
           // Condensed at 600, and a 700 fell back to another face entirely.
-          ctx.font = `600 ${total ? 15 : 13}px "Barlow Condensed", system-ui, sans-serif`;
+          ctx.font = `600 ${(total ? 15 : 13) * ink}px "Barlow Condensed", system-ui, sans-serif`;
           if (total) {
             ctx.strokeStyle = '#1d1f20';
-            ctx.lineWidth = 1;
+            ctx.lineWidth = ink;
             ctx.beginPath();
-            ctx.moveTo(left, y - 13);
-            ctx.lineTo(right, y - 13);
+            ctx.moveTo(left, y - 13 * ink);
+            ctx.lineTo(right, y - 13 * ink);
             ctx.stroke();
           }
           ctx.textAlign = 'left';
           ctx.fillText(name, left, y);
           ctx.textAlign = 'right';
           ctx.fillText(value, right, y);
-          y += lineH + (total ? 6 : 0);
+          y += lineH + (total ? 6 * ink : 0);
         });
         // What the page drew, for the spec: the rows as text, nothing parsed back.
         window.__rpAreas = rows.map(([name, value]) => `${name} ${value}`);
@@ -713,15 +865,19 @@
 
 
       // ── ONE ITEM INTO ITS BOX ─────────────────────────────────────────
+      // A PAPER INCH IN THE PRINT'S OWN PX: k is this on paper, so k / this is
+      // the screen's zoom against print (1 when printing).
+      const LOGICAL_PX_PER_IN = 96;
       const drawItem = (ctx, item, box, k) => {
         const skin = window.__rpSkin;
         ctx.save();
         // THE LOGO AND THE COMPANY BOX WEAR NO FRAME: they are ink on the
         // sheet, not windows onto the drawing. Picked, every item is outlined.
-        if (item.kind !== 'logo' && item.kind !== 'text') {
+        if (item.kind !== 'logo' && item.kind !== 'text' && item.kind !== 'areatag') {
           // THE DASHED FRAME IS THE SCREEN'S: on paper a listing shows the
-          // drawings and their titles, not the boxes round them.
-          if (!printPics) {
+          // drawings and their titles, not the boxes round them. An item
+          // with an OUTLINE has its real frame instead.
+          if (!printPics && !item.outline) {
             ctx.strokeStyle = skin['edge-panel'];
             ctx.lineWidth = 1;
             ctx.setLineDash([3, 3]);
@@ -729,19 +885,57 @@
             ctx.setLineDash([]);
           }
           ctx.fillStyle = printPics ? '#55595c' : skin['ink-quiet'];
-          ctx.font = '600 11px "Barlow Condensed", system-ui, sans-serif';
+          // THE CAPTION AT PRINT SIZE too (jb, 5 Dec 2026).
+          const ink = k / LOGICAL_PX_PER_IN;
+          ctx.font = `600 ${11 * ink}px "Barlow Condensed", system-ui, sans-serif`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
           const scaleWord = item.kind === 'plan' && item.pif > 0
             ? `  ·  ${window.DraftViewportKit.scaleLabelOf(item.pif)}` : '';
-          ctx.fillText(`${item.label.toUpperCase()}${scaleWord}`, box.x + 4, box.y + box.h - 5);
+          ctx.fillText(`${item.label.toUpperCase()}${scaleWord}`, box.x + 4 * ink, box.y + box.h - 5 * ink);
         }
-        if (item.kind === 'areas') drawAreas(ctx, box);
+        if (item.kind === 'areas') drawAreas(ctx, box, k / LOGICAL_PX_PER_IN);
         else if (item.kind === 'view3d') drawView3d(ctx, box, item);
         else if (item.kind === 'plan') drawPlanIn(ctx, item, box, k);
+        else if (item.kind === 'areatag') drawAreaTag(ctx, item, box);
         else if (item.kind === 'logo') drawLogo(ctx, item, box);
         else if (item.kind === 'text') drawCompany(ctx, item, box);
         ctx.restore();
+        if (item.outline) drawOutline(ctx, item, box, k);
+      };
+      // THE OUTLINE: ink on the paper at a point wide, inside the item's box
+      // so nothing pokes past where it sits. `k` is pixels per paper inch.
+      const drawOutline = (ctx, item, box, k) => {
+        const lw = Math.max(1, OUTLINE_IN * k);
+        const x = box.x + lw / 2, y = box.y + lw / 2, w = box.w - lw, h = box.h - lw;
+        if (w <= 0 || h <= 0) return;
+        ctx.save();
+        ctx.strokeStyle = '#1f2326';
+        ctx.lineWidth = lw;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        if (item.outline === 'round') {
+          const r = Math.min(OUTLINE_ROUND_IN * k, w / 4, h / 4);
+          ctx.moveTo(x + r, y);
+          ctx.arcTo(x + w, y, x + w, y + h, r);
+          ctx.arcTo(x + w, y + h, x, y + h, r);
+          ctx.arcTo(x, y + h, x, y, r);
+          ctx.arcTo(x, y, x + w, y, r);
+          ctx.closePath();
+        } else {
+          ctx.rect(x, y, w, h);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+      const OUTLINE_WORDS = { '': 'NO OUTLINE', square: 'SQUARE OUTLINE', round: 'ROUNDED OUTLINE' };
+      const setOutline = (id, kind) => {
+        const item = itemById(id);
+        if (!item) return;
+        change(`${item.label}: ${OUTLINE_WORDS[kind || '']}.`, () => {
+          const it = itemById(id);
+          if (kind) it.outline = kind; else delete it.outline;
+        });
       };
 
       // ONE PLAN INTO ONE BOX: at whatever scale makes it fit (FIT, the old
@@ -765,7 +959,7 @@
         // (Movie, 1 Oct: "on REAL ESTATE LAYOUTS we should NOT show the
         // dimensions at all").
         const pad = 14;
-        const labelPx = item.pif > 0 ? LABEL_IN * k : 14;
+        const labelPx = item.pif > 0 ? LABEL_IN * k : 14 * k / LOGICAL_PX_PER_IN;
         const scale = item.pif > 0 ? item.pif * k
           : Math.max(1e-3, Math.min((box.w - pad * 2) / spanX, (box.h - pad * 2 - 14) / spanZ));
         const cx = item.look ? item.look.x : (bounds.minX + bounds.maxX) / 2;
@@ -791,6 +985,12 @@
           paperColor: '#ffffff',
           listing: true,
           pif: item.pif || undefined,
+          // AT PRINT SIZE (jb, 5 Dec 2026: "when i zoom in and out on real
+          // estate the tags are rescaling, can you lock them at print size"):
+          // room tags, fixture words, stair UP / DN and every other screen-
+          // sized letter drawn as large as it prints, so it zooms with the
+          // paper. 1 on paper (k = 96 there).
+          inkScale: k / LOGICAL_PX_PER_IN,
           layersOff: item.layersOff?.length ? new Set(item.layersOff) : null,
         });
         ctx.restore();
@@ -905,7 +1105,12 @@
         const next = startSheet();
         if (!next) return;
         change('Sheet put back to the starting layout — UNDO brings yours back.', () => {
+          // Another page's ids are left alone: a start item that would
+          // share one gets a new one.
+          const taken = new Set(book.filter((pg, i) => pg && i !== pageIx).flatMap(pg => pg.items.map(it => it.id)));
           sheet = next;
+          book[pageIx] = sheet;
+          sheet.items.forEach(it => { if (taken.has(it.id)) it.id = newId(); });
           paper = PAPERS.find(p => p.id === sheet.paper) || PAPERS[0];
           paperSel.value = paper.id;
           sheet.items.forEach(clampIn);
@@ -950,6 +1155,77 @@
           ctx.fillText(l.text, box.x + box.w / 2, y + lh / 2);
           y += lh;
         });
+      };
+
+      // ── THE BUILDING AREAS STAMP ──────────────────────────────────────
+      //
+      // jb, 5 Dec 2026: "on the real estate plan can it place a BUILDING AREA
+      // stamp that is a copy from the MAIN FLOOR stamp (takes all the info
+      // from the one i use within the plan ... and don't show the Building
+      // areas on the real estate plans in the viewports". So the plans leave
+      // the BUILDING AREA TAG out (layout-plan: a listing skips stamps) and
+      // this item prints the same tag, rows, figures, ARRANGE, font, border
+      // and all, read live off the drawing every paint: change a row in the
+      // MODEL and the sheet follows. It never writes back.
+      //
+      // WHICH TAG: the one the item names, else the one on the MAIN floor
+      // ("i guess floor its used doesn't matter"), else the first there is.
+      const stampTags = () => (Array.isArray(drawing?.roomTags) ? drawing.roomTags : [])
+        .filter(tag => tag && tag.stamp && tag.at);
+      const stampTagFor = item => {
+        const tags = stampTags();
+        if (!tags.length) return null;
+        const named = item?.tagId != null ? tags.find(tag => String(tag.id) === String(item.tagId)) : null;
+        if (named) return named;
+        const main = levels.find(level => /MAIN/.test(String(level.name || '').toUpperCase()));
+        return (main && tags.find(tag => String(tag.levelId) === String(main.id))) || tags[0];
+      };
+      const stampAreaLabel = sqFt => (drawing?.units === 'metric'
+        ? `${(Math.round(sqFt * 0.09290304 * 10) / 10).toLocaleString('en-US')} m\u00b2`
+        : `${Math.round(sqFt).toLocaleString('en-US')} SQ FT`);
+      // The tag as the sheet prints it: at its own point, unturned, centred
+      // (the box is where it sits now), at the screen size it prints, never
+      // the plan's model-size letter.
+      const sheetStampOf = tag => ({ ...tag, at: { x: 0, z: 0 }, rot: 0, heightFt: null, anchor: 'c', end: 'none' });
+      const stampEnv = (tag, ink) => ({
+        color: '#1d1f20', fillColor: '#ffffff', inkScale: ink, isPrinting: true,
+        stampCells: () => (window.DraftAreaStamp
+          ? window.DraftAreaStamp.cells(tag, drawing, { metric: drawing?.units === 'metric', areaLabel: stampAreaLabel })
+          : []),
+      });
+      // ITS PRINTED SIZE, in paper inches: what + ADD makes the box, so a new
+      // one prints at the size the plan's tag prints.
+      const stampSizeIn = tag => {
+        const R = window.DraftRender2D;
+        if (!tag || !R?.roomTagBox2D) return null;
+        const ctx = document.createElement('canvas').getContext('2d');
+        const b = R.roomTagBox2D(ctx, () => ({ x: 0, y: 0 }), sheetStampOf(tag), stampEnv(tag, 1), 0);
+        return { w: (b.right - b.left) / LOGICAL_PX_PER_IN, h: (b.bottom - b.top) / LOGICAL_PX_PER_IN };
+      };
+      // DRAWN TO FIT ITS BOX, the way the COMPANY box is: the box's grips are
+      // how it is made bigger or smaller, and a box at the size + ADD gave it
+      // prints the tag at the plan's own lettering.
+      const drawAreaTag = (ctx, item, box) => {
+        const R = window.DraftRender2D;
+        const tag = stampTagFor(item);
+        if (!tag || !R?.drawRoomTag2D) {
+          window.__rpStamp = null;
+          if (printPics) return;
+          ctx.fillStyle = window.__rpSkin['ink-quiet'];
+          ctx.font = '600 11px "Barlow Condensed", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('NO BUILDING AREA TAG IN THE PLAN', box.x + box.w / 2, box.y + box.h / 2);
+          return;
+        }
+        const sheetTag = sheetStampOf(tag);
+        const one = R.roomTagBox2D(ctx, () => ({ x: 0, y: 0 }), sheetTag, stampEnv(tag, 1), 0);
+        const natW = Math.max(1, one.right - one.left), natH = Math.max(1, one.bottom - one.top);
+        const ink = Math.max(0.05, Math.min(box.w / natW, box.h / natH));
+        const env = stampEnv(tag, ink);
+        R.drawRoomTag2D(ctx, () => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 }), sheetTag, {}, env);
+        // What the page drew, for the spec.
+        window.__rpStamp = { tagId: tag.id, ink, cells: env.stampCells().map(c => `${c.label} ${c.value}`) };
       };
 
       // ── THE 3D VIEW ───────────────────────────────────────────────────
@@ -1179,11 +1455,13 @@
       // the arrangement is written into the drawing, and the sheet repaints.
       // An unarranged sheet becomes the drafter's here, with the boxes it was
       // showing, so the first drag starts from what was on the screen.
-      const snapshot = () => JSON.stringify({ sheet, paper: paper.id, ticks: [...autoTicks] });
+      const snapshot = () => JSON.stringify({ book, pageIx, paper: paper.id, ticks: [...autoTicks] });
       const undoList = [], redoList = [];
       const restore = text => {
         const s = JSON.parse(text);
-        sheet = s.sheet;
+        book = Array.isArray(s.book) && s.book.length ? s.book : [null];
+        pageIx = Math.min(Math.max(0, s.pageIx || 0), book.length - 1);
+        sheet = book[pageIx];
         autoTicks = new Map(s.ticks || []);
         paper = PAPERS.find(p => p.id === (sheet ? sheet.paper : s.paper)) || PAPERS[0];
         paperSel.value = paper.id;
@@ -1197,9 +1475,11 @@
         if (sheet) return;
         const kept = autoItems().map(it => normaliseRecord({ items: [it] }).items[0]);
         sheet = { v: RECORD_V, paper: paper.id, items: kept, nextId: 1 };
+        book[pageIx] = sheet;
         autoTicks = new Map();
       };
       const refresh = () => {
+        paintPages();
         paintSeats();
         paintSheet();
         syncResetButton();
@@ -1252,7 +1532,8 @@
         if (!base || typeof base !== 'object') base = raw;
         if (!base) return;
         const merged = { ...base };
-        if (sheet) merged[RECORD_KEY] = JSON.parse(JSON.stringify(sheet));
+        const rec = bookRecord();
+        if (rec) merged[RECORD_KEY] = rec;
         else delete merged[RECORD_KEY];
         const file = new File([JSON.stringify(merged)], 'model-drawing.json', { type: 'application/json' });
         try {
@@ -1262,10 +1543,11 @@
           return writeRecord(triesLeft - 1);
         }
         if (raw) {
-          if (sheet) raw[RECORD_KEY] = merged[RECORD_KEY]; else delete raw[RECORD_KEY];
+          if (merged[RECORD_KEY]) raw[RECORD_KEY] = merged[RECORD_KEY]; else delete raw[RECORD_KEY];
         }
       };
       const persist = () => {
+        if (BAKE) return;
         document.body.dataset.rpSaveDirty = '1';
         saveQueue = saveQueue.catch(() => {}).then(() => writeRecord()).then(() => {
           document.body.dataset.rpSaveDirty = '0';
@@ -1346,6 +1628,8 @@
         ...planLevels().map(level => ({ kind: 'plan', label: level.name || `LEVEL ${level.id}`, levelId: level.id })),
         ...VIEW_PRESETS.map(v => ({ kind: 'view3d', label: v.label, preset: v.preset })),
         { kind: 'areas', label: 'FLOOR AREAS' },
+        // THE PLAN'S BUILDING AREA TAG, copied (jb, 5 Dec 2026), when it has one.
+        ...(stampTags().length ? [{ kind: 'areatag', label: 'BUILDING AREAS' }] : []),
         { kind: 'logo', label: 'LOGO' },
         { kind: 'text', label: 'COMPANY TEXT' },
       ];
@@ -1356,6 +1640,10 @@
         let w = inner.w / 2, h = inner.h / 2;
         if (choice.kind === 'areas') { w = 3; h = 2; }
         if (choice.kind === 'text') { w = 3; h = 0.9; }
+        if (choice.kind === 'areatag') {
+          const size = stampSizeIn(stampTagFor(null));
+          w = size ? size.w : 2; h = size ? size.h : 1.4;
+        }
         let markId = null;
         if (choice.kind === 'logo') {
           markId = defaultMarkId();
@@ -1363,11 +1651,17 @@
           w = 1.6;
           h = img ? w * img.naturalHeight / img.naturalWidth : 1;
         }
-        const cx = at ? at.x : inner.x + inner.w / 2, cy = at ? at.y : inner.y + inner.h / 2;
+        let cx = at ? at.x : inner.x + inner.w / 2, cy = at ? at.y : inner.y + inner.h / 2;
+        // A LOGO FROM + ADD LANDS IN THE LOWER RIGHT, inside the margin
+        // (jb, 5 Dec 2026), where a sheet's mark usually goes.
+        if (choice.kind === 'logo' && !at) {
+          cx = inner.x + inner.w - w / 2 - 0.1;
+          cy = inner.y + inner.h - h / 2 - 0.1;
+        }
         let made = null;
         change(`${choice.label} added — drag it where it goes.`, () => {
           made = {
-            id: `v${sheet.nextId++}`, kind: choice.kind, label: choice.label, on: true,
+            id: newId(), kind: choice.kind, label: choice.label, on: true,
             x: cx - w / 2, y: cy - h / 2, w, h,
           };
           if (choice.kind === 'plan') { made.levelId = choice.levelId; made.pif = null; }
@@ -1454,6 +1748,14 @@
           { id: 'reset-3d', label: 'RESET 3D VIEW', run: () => resetViews([item.id]) }] : []),
         ...(item.kind === 'text' ? [{ id: 'edit-text', label: 'EDIT TEXT', run: () => openCard(item.id, clientX, clientY) }] : []),
         ...(item.kind === 'logo' ? [{ id: 'pick-logo', label: 'PICK LOGO', run: () => openCard(item.id, clientX, clientY) }] : []),
+        { section: 'OUTLINE' },
+        ...[['', 'outline-none', 'NONE'], ['square', 'outline-square', 'SQUARE'], ['round', 'outline-round', 'ROUNDED']]
+          .map(([kind, id, word]) => ({
+            id, label: `${(item.outline || '') === kind ? '\u2713 ' : ''}${word}`,
+            title: kind ? `A ${word.toLowerCase()} outline round this item, printed too` : 'No outline round this item',
+            run: () => setOutline(item.id, kind),
+          })),
+        { section: 'ITEM' },
         { id: 'copy', label: 'COPY', title: 'Copy this viewport (Ctrl+C)', run: () => copyItem(item.id) },
         { id: 'paste', label: 'PASTE', title: 'Paste the copied viewport (Ctrl+V)', off: !clipboard, run: () => pasteItem() },
         { id: 'delete', label: 'DELETE', danger: true, title: 'Take this viewport off the sheet (Delete)', run: () => deleteItem(item.id) },
@@ -1505,7 +1807,7 @@
         if (!clipboard || !drawing) return;
         let made = null;
         change(`${clipboard.label} pasted.`, () => {
-          made = { ...JSON.parse(JSON.stringify(clipboard)), id: `v${sheet.nextId++}`, on: true };
+          made = { ...JSON.parse(JSON.stringify(clipboard)), id: newId(), on: true };
           if (at) { made.x = at.x - made.w / 2; made.y = at.y - made.h / 2; } else { made.x += 0.25; made.y += 0.25; }
           clampIn(made);
           sheet.items.push(made);
@@ -2128,7 +2430,6 @@
       // both in bone-wallet.js COSTS, taken once the sheet is drawn, so a
       // sheet that fails costs nothing; short of bones, the press refuses.
       const PRINT_DPI = 300;
-      const LOGICAL_PX_PER_IN = 96;
       const prices = () => {
         const costs = window.DraftBoneWallet?.COSTS || {};
         return { print: Number(costs.printPackage) || 0, pdf: Number(costs.realEstatePdf) || 0 };
@@ -2143,7 +2444,7 @@
           b.disabled = !drawing || printBusy || (cost > 0 && have < cost);
           b.title = cost > 0 && have < cost
             ? `${word} costs ${cost} bones and the wallet has ${have}.`
-            : `${word} this sheet (${paper.label})`;
+            : (book.length > 1 ? `${word} all ${book.length} pages` : `${word} this sheet (${paper.label})`);
         });
       };
       let printBusy = false;
@@ -2153,11 +2454,11 @@
       };
       // THE 3D VIEWS FOR PAPER, at 200 dpi on their own box (capped where the
       // viewer caps a picture).
-      const sharpViews = async () => {
+      const sharpViews = async (list = items()) => {
         const host = window.DraftView3dHost;
         const out = new Map();
         if (!host || viewerMissing || !raw) return out;
-        for (const item of items().filter(it => it.on && it.kind === 'view3d')) {
+        for (const item of list.filter(it => it.on && it.kind === 'view3d')) {
           const b = boxIn(item);
           const k = Math.min(200, 2400 / Math.max(b.w, b.h));
           const aw = b.w - 4 / LOGICAL_PX_PER_IN, ah = b.h - 18 / LOGICAL_PX_PER_IN;
@@ -2172,19 +2473,19 @@
         }
         return out;
       };
-      const printCanvas = sharp => {
+      const printCanvas = (sharp, list = items(), pap = paper, dpi = PRINT_DPI) => {
         const canvas = document.createElement('canvas');
-        canvas.width = Math.round(paper.w * PRINT_DPI);
-        canvas.height = Math.round(paper.h * PRINT_DPI);
+        canvas.width = Math.round(pap.w * dpi);
+        canvas.height = Math.round(pap.h * dpi);
         const ctx = canvas.getContext('2d');
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const s = PRINT_DPI / LOGICAL_PX_PER_IN;
+        const s = dpi / LOGICAL_PX_PER_IN;
         ctx.setTransform(s, 0, 0, s, 0, 0);
         const k = LOGICAL_PX_PER_IN;
         printPics = sharp;
         try {
-          items().filter(it => it.on).forEach(item => {
+          list.filter(it => it.on).forEach(item => {
             const b = boxIn(item);
             drawItem(ctx, item, { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k }, k);
           });
@@ -2200,18 +2501,24 @@
         if (W && cost && W.read().balance < cost) { paintPrintButtons(); say(`${mode === 'pdf' ? 'SAVE PDF' : 'PRINT'} needs ${cost} bones.`); return; }
         printBusy = true;
         paintPrintButtons();
-        let canvas = null;
+        let sheets = [];
         try {
-          say('Drawing the sheet for paper…');
-          const sharp = await sharpViews();
-          canvas = printCanvas(sharp);
+          // EVERY PAGE, in order (an empty page is left out).
+          say(book.length > 1 ? `Drawing the ${book.length} pages for paper…` : 'Drawing the sheet for paper…');
+          for (let i = 0; i < book.length; i += 1) {
+            const list = pageItems(i);
+            if (!list.some(it => it.on)) continue;
+            const pap = pagePaper(i);
+            sheets.push({ canvas: printCanvas(await sharpViews(list), list, pap), paper: pap });
+          }
+          if (!sheets.length) throw new Error('every page is empty');
           // A __rpAreas the print drew is the paper's, not a repaint's.
           const name = sheetName();
           if (mode === 'pdf') {
             if (!window.DraftPdfWriter) throw new Error('the PDF writer did not load');
             const blob = await window.DraftPdfWriter.write({
               title: `${name} — real estate plan`,
-              pages: [{ canvas, widthIn: paper.w, heightIn: paper.h }],
+              pages: sheets.map(sh => ({ canvas: sh.canvas, widthIn: sh.paper.w, heightIn: sh.paper.h })),
             });
             if (W && cost && !W.spend(cost)) { say('Not enough bones.'); return; }
             if (W && cost) window.dispatchEvent(new CustomEvent('draft-bones-changed'));
@@ -2231,11 +2538,11 @@
             say(`Saved ${fileName}.`);
             return;
           }
-          const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-          if (!png) throw new Error('the sheet could not be drawn');
+          const pngs = await Promise.all(sheets.map(sh => new Promise(resolve => sh.canvas.toBlob(resolve, 'image/png'))));
+          if (pngs.some(png => !png)) throw new Error('the sheet could not be drawn');
           if (W && cost && !W.spend(cost)) { say('Not enough bones.'); return; }
           if (W && cost) window.dispatchEvent(new CustomEvent('draft-bones-changed'));
-          const url = URL.createObjectURL(png);
+          const urls = pngs.map(png => URL.createObjectURL(png));
           const frame = document.createElement('iframe');
           frame.setAttribute('aria-hidden', 'true');
           frame.dataset.printFrame = '';
@@ -2243,13 +2550,20 @@
           document.body.appendChild(frame);
           const doc = frame.contentDocument;
           doc.open();
+          // A NAMED @page A PAPER, so a letter page and a tabloid page each
+          // print at their own size.
+          const papers = [...new Set(sheets.map(sh => sh.paper))];
           doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${name} — real estate plan</title>`
-            + `<style>@page{size:${paper.w}in ${paper.h}in;margin:0}html,body{margin:0;padding:0;background:white}`
-            + `img{display:block;width:${paper.w}in;height:${paper.h}in}</style></head><body>`
-            + `<img src="${url}" alt="Real estate plan"></body></html>`);
+            + `<style>@page{size:${sheets[0].paper.w}in ${sheets[0].paper.h}in;margin:0}`
+            + papers.map((pp, i) => `@page p${i}{size:${pp.w}in ${pp.h}in;margin:0}`).join('')
+            + 'html,body{margin:0;padding:0;background:white}img{display:block;break-after:page}img:last-child{break-after:auto}'
+            + `</style></head><body>`
+            + sheets.map((sh, i) => `<img src="${urls[i]}" alt="Real estate plan page ${i + 1}" `
+              + `style="page:p${papers.indexOf(sh.paper)};width:${sh.paper.w}in;height:${sh.paper.h}in">`).join('')
+            + '</body></html>');
           doc.close();
           await Promise.all([...doc.images].map(img => (img.decode ? img.decode().catch(() => {}) : null)));
-          const done = () => { URL.revokeObjectURL(url); frame.remove(); };
+          const done = () => { urls.forEach(u => URL.revokeObjectURL(u)); frame.remove(); };
           say('Sent to the print window.');
           if (typeof window.__draftPrintCapture === 'function') {
             window.__draftPrintCapture({ frame, doc, done });
@@ -2261,7 +2575,7 @@
         } catch (error) {
           say(`Could not ${mode === 'pdf' ? 'write the PDF' : 'print'}: ${error?.message || error}.`);
         } finally {
-          if (canvas && mode === 'pdf') { canvas.width = canvas.height = 0; }
+          if (mode === 'pdf') sheets.forEach(sh => { sh.canvas.width = sh.canvas.height = 0; });
           printBusy = false;
           paintPrintButtons();
           paintSheet();
@@ -2316,6 +2630,8 @@
       window.addEventListener('draft-bones-changed', () => paintPrintButtons());
       window.addEventListener('storage', e => { if (e.key === 'draft-bone-wallet') paintPrintButtons(); });
       document.getElementById('rp-redo').addEventListener('click', redo);
+      document.getElementById('rp-page-add').addEventListener('click', addPage);
+      document.getElementById('rp-page-del').addEventListener('click', deletePage);
 
       document.getElementById('note').textContent =
         'Drag a viewport\'s border to move it, a grip to size it; drag inside a floor plan or a 3D view '
@@ -2341,23 +2657,22 @@
           }),
         };
         autoCameras = readCameras();
-        sheet = normaliseRecord(raw[RECORD_KEY]);
+        book = readBook(raw[RECORD_KEY]) || [null];
         // NOTHING ARRANGED YET: the saved starting layout, if there is one.
         // It is not written into the drawing until something is changed.
-        if (!sheet) sheet = startSheet();
-        if (sheet) {
-          paper = PAPERS.find(p => p.id === sheet.paper) || PAPERS[0];
-          paperSel.value = paper.id;
-          // A VERSION 1 SHEET: a scaled plan's hug size becomes its window,
-          // and every window is brought onto the paper.
-          if (sheet.v < RECORD_V) {
-            sheet.items.forEach(it => {
-              if (it.kind === 'plan' && it.pif > 0) { const size = fitSize(it); if (size) { it.w = size.w; it.h = size.h; } }
-              clampIn(it);
-            });
-            sheet.v = RECORD_V;
-          }
-        }
+        if (!book[0]) book = [startSheet()];
+        // A VERSION 1 SHEET: a scaled plan's hug size becomes its window,
+        // and every window is brought onto the paper (each page its own).
+        book.forEach((pg, i) => {
+          if (!pg || pg.v >= RECORD_V) return;
+          paper = pagePaper(i);
+          pg.items.forEach(it => {
+            if (it.kind === 'plan' && it.pif > 0) { const size = fitSize(it); if (size) { it.w = size.w; it.h = size.h; } }
+            clampIn(it);
+          });
+          pg.v = RECORD_V;
+        });
+        showPage(0);
         // The marks preloaded, so a LOGO added comes in at its own shape.
         marks().forEach(mark => pictureOf(mark.logoSrc));
         refresh();
@@ -2369,6 +2684,7 @@
 
       // FOR THE SPECS: the arrangement as the page holds it, nothing parsed back.
       window.__rpSheet = () => JSON.parse(JSON.stringify({ arranged: !!sheet, paper: paper.id, items: items(),
+        page: pageIx + 1, pages: book.length,
         boxes: items().map(it => ({ id: it.id, ...boxIn(it) })), selectedId,
         geom, undo: undoList.length, redo: redoList.length }));
 
@@ -2384,6 +2700,38 @@
         mode: window.__rpTheme.mode,
         onSkin: skin => { window.__rpSkin = skin; paintSheet(); },
       });
+
+      // THE BAKE: each page with something on it, at the dpi asked (200 by
+      // default), as PNG -- or JPEG where a 3D picture makes the PNG big --
+      // plus a small picture for the 3D page's preview.
+      if (BAKE) {
+        const reply = msg => window.parent.postMessage({ type: 'draft-rp-baked', ...msg }, location.origin);
+        try {
+          if (!drawing) throw new Error('no drawing');
+          const dpi = Math.min(300, Math.max(72, Number(bakeAsk?.dpi) || 200));
+          const out = [];
+          for (let i = 0; i < book.length; i += 1) {
+            const list = pageItems(i);
+            if (!list.some(it => it.on)) continue;
+            const pap = pagePaper(i);
+            const canvas = printCanvas(await sharpViews(list), list, pap, dpi);
+            const png = canvas.toDataURL('image/png');
+            const jpg = canvas.toDataURL('image/jpeg', 0.9);
+            const src = png.length <= Math.max(1.2e6, jpg.length * 1.5) ? png : jpg;
+            const tw = 480, th = Math.round(480 * pap.h / pap.w);
+            const small = document.createElement('canvas');
+            small.width = tw; small.height = th;
+            const sctx = small.getContext('2d');
+            sctx.imageSmoothingQuality = 'high';
+            sctx.drawImage(canvas, 0, 0, tw, th);
+            out.push({ w: pap.w, h: pap.h, src, thumb: small.toDataURL('image/jpeg', 0.85) });
+            canvas.width = canvas.height = 0;
+          }
+          reply({ pages: out });
+        } catch (error) {
+          reply({ error: String(error?.message || error) });
+        }
+      }
     })();
   </script>
   <script src="./traffic-counter.js" defer></script>

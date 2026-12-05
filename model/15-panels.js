@@ -222,14 +222,19 @@
         btn.className = 'sel-chip assembled';
         btn.dataset.washroom = id;
         btn.textContent = preset.name;
-        btn.title = `${preset.label} — press to drop it; [ and ] turn it, F mirrors it, Esc puts it down. `
-          + 'The tub end joins an exterior wall it is dropped against.';
+        btn.title = preset.corner
+          ? `${preset.label} — press near the inside corner of a room already drawn: tub on one wall, `
+            + 'toilet (36") and vanity on the other. TAB 6" longer and a 6" wider vanity (24" to 60"), '
+            + 'SHIFT+TAB back, F swaps the walls, Esc puts it down.'
+          : `${preset.label} — press to drop it; [ and ] turn it, F mirrors it, Esc puts it down. `
+            + 'The tub end joins an exterior wall it is dropped against.';
         btn.addEventListener('click', () => {
           washroomPreset = id;
           kitchenPreset = null;
           fixtureRunStart = null;
           setTool('fixture');
           syncFixturePanel();
+          if (preset.corner) sayOnStrip(washroomSizeWords());
         });
         bathRow.append(btn);
       });
@@ -281,7 +286,9 @@
         btn.disabled = !on;
       });
       const kind = K.kindFor(fixtureKindId);
-      help.textContent = activeTool === 'fixture' && washroomPreset
+      help.textContent = activeTool === 'fixture' && washroomPreset && washroomIsCorner()
+        ? washroomSizeWords()
+        : activeTool === 'fixture' && washroomPreset
         ? `${window.DraftWashroomPresets.PRESETS[washroomPreset].label}: press to drop it — [ ] turn, F mirror, Esc to put it down.`
         : activeTool === 'fixture' && kitchenPreset
         ? `${window.DraftKitchenPresets.PRESETS[kitchenPreset].label}: press to drop it — into a corner two walls make, or with its own two walls anywhere else. [ ] turn, F swaps the legs, Esc to put it down.`
@@ -2321,7 +2328,7 @@
       rows.splice(at < 0 ? rows.length : at, 0, AS.nextRow(stamp, drawing?.levels || []));
       withRows(rows);
     }, 'Add a row above the TOTAL: the next floor up, or a row to type.')));
-    box.append(title('ARRANGE'), row(...[['column', 'COLUMN'], ['row', 'ROW'], ['grid', 'GRID 2 WIDE']].map(([id, text]) =>
+    box.append(title('ARRANGE'), row(...[['column', 'COLUMN'], ['row', 'ROW'], ['grid', 'GRID 2 WIDE'], ['l', 'L SHAPE']].map(([id, text]) =>
       chip({ areaTagArrange: id }, text, stamp.arrange === id, () => write({ ...stamp, arrange: id })))));
     box.append(roomTagJustifyNode(tag, kit, 'c'));
     const look = document.createElement('div');
@@ -4146,6 +4153,109 @@
   // will be easy for a user to visuallize where it would be located"; a beam
   // may be built into it).
   const EAVE_WALL_LABEL = 'EAVE WALL/BEAM';
+  // WHERE A ROOF'S PLATE STANDS, feet off MAIN FL 0'-0" (the elevations'
+  // datum): the reference a wall's DROP BELOW ROOF is measured down from.
+  const roofPlateElevFt = roof => {
+    try {
+      const CV = window.DraftCutView;
+      const env = CV ? cutEnv() : null;
+      const stack = env && CV.sectionLevelStack ? CV.sectionLevelStack(env) : null;
+      const v = stack && CV.roofBaseElev ? Number(CV.roofBaseElev(roof, stack, env)) : NaN;
+      return Number.isFinite(v) ? v : null;
+    } catch (error) {
+      return null;
+    }
+  };
+  // A WALL BOTTOM THAT MAKES SENSE (jb, 4 Dec 2026: typed "-12" meaning
+  // inches; the box reads feet, and -12'-0" stood the wall 12 ft under the
+  // floor). No lower than 4 ft under MAIN FL 0'-0".
+  const WALL_BOTTOM_MIN_FT = -4;
+  const wallBottomRefusal = ft => {
+    if (!Number.isFinite(ft)) return 'Type a height, like 8\'-1".';
+    if (ft < WALL_BOTTOM_MIN_FT) return 'A wall bottom goes no lower than 4\'-0" under MAIN FL 0\'-0".';
+    if (ft > 80) return 'A wall bottom goes up to 80\' off MAIN FL 0\'-0".';
+    return null;
+  };
+  // THE BOTTOM OF THE FASCIA IS 0'-0" (jb, 4 Dec 2026: "can we make it 0-0
+  // for the bottom of fascia and then if i go -12" it would drop -12" from
+  // bottom of fascia"). The box reads INCHES off the fascia's bottom (-12 =
+  // a foot below it; feet typed as -1' read the same); the wall keeps its
+  // bottom as before, feet off MAIN FL 0'-0", so a house saved with one
+  // looks the same. An eave's own fascia; a gable's, the roof's lowest eave
+  // fascia (the rake board's low end). Blank = at the plate.
+  const roofFasciaBottomFt = (roof, index) => {
+    const CV = window.DraftCutView;
+    const plate = roofPlateElevFt(roof);
+    if (plate == null || !CV) return null;
+    const fasciaIn = Number(roof.fascia) > 0 ? Number(roof.fascia) : CV.STANDARDS.ROOF_FASCIA_IN;
+    const eave = plate + CV.STANDARDS.ROOF_FASCIA_IN / 12 + (CV.roofHeelShiftFt ? CV.roofHeelShiftFt(roof) : 0);
+    const pitch = Number(roof.pitch) || 0;
+    const overs = roofOverhangs(roof);
+    const n = roof.points.length;
+    const heel = Array.isArray(roof.edgeHeelIn) && roof.edgeHeelIn.length === n ? roof.edgeHeelIn : null;
+    const at = k => eave + (heel ? (Number(heel[k]) || 0) / 12 : 0) - Math.max(0, overs[k] || 0) * pitch / 12 - fasciaIn / 12;
+    if (roofEdgeKind(roof.edges?.[index]) === 'eave') return at(index);
+    const eaves = roof.points.map((_, k) => k).filter(k => roofEdgeKind(roof.edges?.[k]) === 'eave');
+    return eaves.length ? Math.min(...eaves.map(at)) : at(index);
+  };
+  const wallFasciaBottomField = (lone, index, put, what, again) => {
+    const G2 = window.DraftGeometry2D;
+    const F = window.DraftFormatters;
+    const zero = roofFasciaBottomFt(lone, index);
+    const shownIn = () => {
+      const b = G2.roofGableBottomFt(lone, index);
+      return b == null || zero == null ? null : Math.round((b - zero) * 12 * 1000) / 1000;
+    };
+    const row = numberField('BOTTOM (FROM BOTTOM OF FASCIA 0\'-0"), IN', shownIn() ?? 0, -480, 480, 0.25, v => {
+      if (zero == null) { sayOnStrip('This roof stands on no wall of the drawing, so it has no fascia height to go from.'); return shownIn() ?? 0; }
+      if (v === null) { sayOnStrip('Type inches off the bottom of the fascia: -12 drops the wall a foot below it.'); return shownIn() ?? 0; }
+      const ft = Math.round((zero + v / 12) * 1e6) / 1e6;
+      const why = wallBottomRefusal(ft);
+      if (why) { sayOnStrip(why); return shownIn() ?? 0; }
+      editRoofs([lone], roof => { put(roof, ft); roof.follows = 'none'; return null; });
+      sayOnStrip(`${what} bottom ${v < 0 ? F.formatInchesOnly(-v) + ' below' : v > 0 ? F.formatInchesOnly(v) + ' above' : 'at'} the bottom of the fascia (${ft < 0 ? '-' : '+'}${F.formatArchitecturalInches(Math.abs(ft) * 12)} off MAIN FL 0'-0") -- it runs up to the roof.`);
+      again();
+      return v;
+    }, { fractions: true });
+    const input = row.querySelector('input');
+    if (input && shownIn() == null) { input.value = ''; input.placeholder = 'AT THE PLATE'; }
+    return row;
+  };
+  // THE SOFFIT'S HEIGHT (jb, 4 Dec 2026: "maybe we should allow user to drop
+  // or lift the soffit in the same way" -- "leave that 0,0 at bot of fascia
+  // ref location"). Per roof: every soffit under it (an eave's overhang, a
+  // porch ceiling) at this many inches off the bottom of its fascia, + up,
+  // - down. Blank puts each back where it stood (an eave's at the fascia's
+  // foot, a porch ceiling at the plate).
+  const roofSoffitField = (targets, again) => {
+    const G2 = window.DraftGeometry2D;
+    const F = window.DraftFormatters;
+    const now = () => {
+      const v = targets.map(r => G2.roofSoffitLiftFt(r));
+      return v.every(x => x === v[0]) && v[0] != null ? Math.round(v[0] * 12 * 1000) / 1000 : null;
+    };
+    const row = numberField('SOFFIT (FROM BOTTOM OF FASCIA 0\'-0"), IN', now() ?? 0, -48, 48, 0.25, v => {
+      if (v === null && !String(row.querySelector('input').value).trim()) {
+        editRoofs(targets, roof => { delete roof.soffitIn; return null; });
+        sayOnStrip('SOFFIT back where it was: under the eaves at the bottom of the fascia, a porch ceiling at the plate.');
+        again();
+        return 0;
+      }
+      if (v === null || !(v >= -48 && v <= 48)) { sayOnStrip('A soffit moves from 48" below the bottom of the fascia to 48" above it.'); return now() ?? 0; }
+      editRoofs(targets, roof => { roof.soffitIn = Math.round(v * 1000) / 1000; return null; });
+      sayOnStrip(`SOFFIT ${v < 0 ? F.formatInchesOnly(-v) + ' below' : v > 0 ? F.formatInchesOnly(v) + ' above' : 'at'} the bottom of the fascia, under the eaves and any porch ceiling.`);
+      again();
+      return v;
+    }, { fractions: true });
+    row.dataset.roofSoffit = '1';
+    const input = row.querySelector('input');
+    if (input && now() == null) {
+      const v = targets.map(r => G2.roofSoffitLiftFt(r));
+      input.value = '';
+      input.placeholder = v.some(x => x != null) ? 'VARIES' : 'AS DRAWN';
+    }
+    return row;
+  };
   const eaveWallRows = (box, lone, index, again) => {
     const G2 = window.DraftGeometry2D;
     const F = window.DraftFormatters;
@@ -4174,23 +4284,13 @@
     bust.addEventListener('click', () => { if (typeof pressBreak === 'function') pressBreak(); });
     box.append(bust);
     const bottom = G2.roofGableBottomFt(lone, index);
-    const bottomRow = propField('BOTTOM HEIGHT (FROM MAIN FL 0\'-0")', bottom, ft => {
-      if (!(ft > -40 && ft < 80)) return 'A wall bottom goes from -40\' to 80\' off MAIN FL 0\'-0".';
-      editRoofs([lone], roof => { setRoofGableWall(roof, index, { bottom: Math.round(ft * 1e6) / 1e6 }); return null; });
-      sayOnStrip(`${EAVE_WALL_LABEL} starts at ${ft < 0 ? '-' : '+'}${F.formatArchitecturalInches(Math.abs(ft) * 12)} -- it runs up to the roof.`);
-      return null;
-    }, again);
-    if (bottom == null) {
-      const inp = bottomRow.querySelector('input');
-      if (inp) inp.placeholder = 'AT THE PLATE';
-    }
-    box.append(bottomRow);
+    box.append(wallFasciaBottomField(lone, index, (roof, ft) => { setRoofGableWall(roof, index, { bottom: ft }); return null; }, EAVE_WALL_LABEL, again));
     if (bottom != null) {
       const plate = document.createElement('button');
       plate.type = 'button';
       plate.className = 'sel-chip';
       plate.dataset.gableWallAtPlate = '';
-      plate.textContent = 'BOTTOM AT THE PLATE';
+      plate.textContent = 'RESET BOTTOM';
       plate.addEventListener('click', () => {
         editRoofs([lone], roof => { setRoofGableWall(roof, index, { bottom: null }); return null; });
         sayOnStrip(`${EAVE_WALL_LABEL} starts at the plate again.`);
@@ -4209,6 +4309,149 @@
       again();
       return v;
     }, { fractions: true }));
+  };
+  // ── SEVERAL WALLS PICKED AT ONCE (jb, 4 Dec 2026) ─────────────────────
+  // "can we allow the user to select mulplt gables by holding the SHIFT key
+  // while selevtin". SHIFT + click on a GABLE WALL or EAVE WALL/BEAM band
+  // adds it to the pick (or takes it off); every picked band lights up and
+  // OBJ / PROP sets them all at once, one UNDO. A plain click picks one again.
+  let wallPicks = [];
+  let wallPicksFor = null;
+  const wallPicksValid = () => wallPicks.length > 0 && wallPicksFor === selection
+    && wallPicks.every(p => (p.roof.points || []).length > p.index);
+  const roofWallBandPicked = band => wallPicksValid() && wallPicks.some(p => p.roof === band.roof && p.index === band.index);
+  const wallPickShift = at => {
+    if (!(filterAllows('roof') || filterAllows('wall')) || !gableWallRoofs().length) return false;
+    const band = gableWallBandAt(at);
+    if (!band) return false;
+    let picks = wallPicksValid() ? wallPicks.slice() : [];
+    if (!picks.length && selection.length === 1 && selection[0].type === 'roof' && roofEdgeIdx != null) {
+      const held = selection[0].item;
+      if (gableWallBands([held]).some(b => b.index === roofEdgeIdx)) picks.push({ roof: held, index: roofEdgeIdx });
+    }
+    const k = picks.findIndex(p => p.roof === band.roof && p.index === band.index);
+    if (k >= 0) picks.splice(k, 1); else picks.push({ roof: band.roof, index: band.index });
+    const roofsPicked = [...new Set(picks.map(p => p.roof))];
+    setSelection(roofsPicked.map(item => ({ type: 'roof', item })));
+    wallPicks = picks;
+    wallPicksFor = selection;
+    roofEdgeIdx = picks.length ? picks[picks.length - 1].index : null;
+    roofEdgeClick = null;
+    roofWallPicked = picks.length > 0;
+    sayOnStrip(picks.length > 1 ? `${picks.length} WALLS PICKED -- OBJ / PROP sets them all together. SHIFT + click adds or takes one off.`
+      : picks.length ? 'WALL picked -- SHIFT + click another to pick more.' : 'No wall picked.');
+    showSelectionProps();
+    renderObjProp();
+    paint();
+    return true;
+  };
+  // OBJ / PROP for the picked walls: what every one of them takes.
+  const multiWallNode = again => {
+    const G2 = window.DraftGeometry2D;
+    const F = window.DraftFormatters;
+    const picks = wallPicks.slice();
+    const box = document.createElement('div');
+    const head = document.createElement('div');
+    head.className = 'props-title';
+    head.dataset.wallPicks = String(picks.length);
+    head.textContent = `${picks.length} WALLS PICKED`;
+    box.append(head);
+    const isEave = p => roofEdgeKind(p.roof.edges?.[p.index]) === 'eave';
+    const same = list => (list.every(v => v === list[0]) ? list[0] : null);
+    const roofsOf = [...new Set(picks.map(p => p.roof))];
+    // Each roof once, its picked walls changed together; one undo for all.
+    const editPicks = fn => {
+      const refusal = editRoofs(roofsOf, roof => {
+        for (const p of picks.filter(q => q.roof === roof)) {
+          const why = fn(roof, p);
+          if (why) return why;
+        }
+        roof.follows = 'none';
+        return null;
+      });
+      if (refusal) sayOnStrip(refusal);
+      return refusal;
+    };
+    const onNow = p => (isEave(p) ? !!G2.roofEaveWallOn(p.roof, p.index) : !G2.roofGableOpen(p.roof, p.index));
+    const allOn = same(picks.map(onNow));
+    box.append(propRow('WALL', [['on', 'ON'], ['off', 'OFF']], allOn == null ? null : allOn ? 'on' : 'off', id => {
+      editPicks((roof, p) => {
+        if (isEave(p)) setRoofGableWall(roof, p.index, { on: id === 'on' ? true : null });
+        else setRoofGableOpen(roof, p.index, id === 'off');
+        return null;
+      });
+      sayOnStrip(`${picks.length} WALLS ${id === 'on' ? 'ON' : 'OFF'}.`);
+      again();
+    }));
+    const backOf = p => (isEave(p) ? G2.roofEaveWallBackFt(p.roof, p.index) : roofOverhangs(p.roof)[p.index]);
+    box.append(propField('SET BACK FROM ROOF EDGE', same(picks.map(backOf)), ft => {
+      if (!(ft >= 0 && ft <= 20)) return 'Picked walls set back from 0" to 20\' in from the roof edge.';
+      const refusal = editPicks((roof, p) => {
+        if (isEave(p)) { setRoofGableWall(roof, p.index, { back: ft > 1e-9 ? Math.round(ft * 1e6) / 1e6 : null }); return null; }
+        return setGableWallAt(roof, p.index, ft);
+      });
+      if (!refusal) sayOnStrip(`${picks.length} WALLS set back ${F.formatArchitecturalInches(ft * 12)} -- the roof edges stay.`);
+      return refusal;
+    }, again));
+    // BOTTOM, inches off each wall's own fascia bottom.
+    const shownOf = p => {
+      const b = G2.roofGableBottomFt(p.roof, p.index);
+      const z = roofFasciaBottomFt(p.roof, p.index);
+      return b == null || z == null ? null : Math.round((b - z) * 12 * 1000) / 1000;
+    };
+    const shown = picks.map(shownOf);
+    const common = shown.every(v => v != null && Math.abs(v - shown[0]) < 1e-6) ? shown[0] : null;
+    const bottomRow = numberField('BOTTOM (FROM BOTTOM OF FASCIA 0\'-0"), IN', common ?? 0, -480, 480, 0.25, v => {
+      if (v === null) { sayOnStrip('Type inches off the bottom of the fascia: -12 drops the walls a foot below it.'); return common ?? 0; }
+      const refusal = editPicks((roof, p) => {
+        const z = roofFasciaBottomFt(roof, p.index);
+        if (z == null) return 'A picked roof stands on no wall of the drawing, so it has no fascia height to go from.';
+        const ft = Math.round((z + v / 12) * 1e6) / 1e6;
+        const why = wallBottomRefusal(ft);
+        if (why) return why;
+        if (isEave(p)) setRoofGableWall(roof, p.index, { bottom: ft });
+        else setGablePiece(roof, p.index, { bottom: ft });
+        return null;
+      });
+      if (!refusal) sayOnStrip(`${picks.length} WALLS: bottom ${v < 0 ? F.formatInchesOnly(-v) + ' below' : v > 0 ? F.formatInchesOnly(v) + ' above' : 'at'} the bottom of the fascia -- they run up to the roof.`);
+      again();
+      return v;
+    }, { fractions: true });
+    if (common == null) {
+      const inp = bottomRow.querySelector('input');
+      if (inp) { inp.value = ''; inp.placeholder = shown.every(v => v == null) ? 'AT THE PLATE' : 'VARIES'; }
+    }
+    box.append(bottomRow);
+    if (shown.some(v => v != null)) {
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'sel-chip';
+      reset.dataset.gableWallAtPlate = '';
+      reset.textContent = 'RESET BOTTOM';
+      reset.addEventListener('click', () => {
+        editPicks((roof, p) => { if (isEave(p)) setRoofGableWall(roof, p.index, { bottom: null }); else setGablePiece(roof, p.index, { bottom: null }); return null; });
+        sayOnStrip(`${picks.length} WALLS start at the plate again.`);
+        again();
+      });
+      box.append(reset);
+    }
+    const thickNow = same(picks.map(p => Math.round(G2.roofGableThickFt(p.roof, p.index) * 12 * 1000) / 1000));
+    const thickRow = numberField('THICKNESS, IN', thickNow ?? 5.5, 1, 48, 0.25, v => {
+      if (v === null || !(v >= 1 && v <= 48)) { sayOnStrip('A wall is 1" to 48" thick.'); return thickNow ?? 5.5; }
+      editPicks((roof, p) => {
+        const patch = { thick: Math.abs(v - 5.5) < 1e-9 ? null : v };
+        if (isEave(p)) setRoofGableWall(roof, p.index, patch); else setGablePiece(roof, p.index, patch);
+        return null;
+      });
+      sayOnStrip(`${picks.length} WALLS ${inchText(v)} thick.`);
+      again();
+      return v;
+    }, { fractions: true });
+    if (thickNow == null) { const inp = thickRow.querySelector('input'); if (inp) { inp.value = ''; inp.placeholder = 'VARIES'; } }
+    box.append(thickRow);
+    // The SOFFIT of every roof the picked walls belong to.
+    box.append(roofSoffitField(roofsOf, again));
+    return box;
   };
   // BOTTOM / THICKNESS for a piece and its returns, one edit.
   const setGablePiece = (roof, index, patch) => {
@@ -4312,6 +4555,7 @@
       const band = gableWallBandAt(worldPt);
       if (!band) return null;
       lone = band.roof; index = band.index; line = roofWallLine(lone, index);
+      wallPicks = [];
       roofEdgeIdx = index;
       roofEdgeClick = null;
       roofWallPicked = true;
@@ -5473,6 +5717,7 @@
   const roofPropsNode = picked => {
     const box = document.createElement('div');
     const again = () => { if (selection.every(e => e.type === 'roof')) showSelectionProps(); };
+    if (wallPicksValid() && wallPicks.length >= 2) return multiWallNode(again);
     const lone = picked.length === 1 ? picked[0] : null;
     // ONE JOINED ROOF: every roof picked rides the same assembly, and it
     // holds more than one roof. Then the panel is MAIN ROOF + SPECIAL CASE.
@@ -5631,6 +5876,7 @@
       row.querySelector('.chip-row').append(pick);
       box.append(row);
       box.append(selectRow('SOFFIT MATERIAL', 'soffitFinish', WTc.SOFFIT_FINISHES, WTc.soffitFinishIdOf(items[0]), WTc.DEFAULT_SOFFIT_FINISH_ID));
+      box.append(roofSoffitField(targets, again));
     }
     // SITS ON (Movie, 27 Oct: "cut the roof how it is now and drop it down to
     // match the one beside it" -- "we shouldn't drop it automatically but
@@ -5773,23 +6019,13 @@
           // E1 level marks). Blank = at the plate, as every gable starts.
           const G2 = window.DraftGeometry2D;
           const bottom = G2.roofGableBottomFt(lone, index);
-          const bottomRow = propField('BOTTOM HEIGHT (FROM MAIN FL 0\'-0")', bottom, ft => {
-            if (!(ft > -40 && ft < 80)) return 'A gable wall bottom goes from -40\' to 80\' off MAIN FL 0\'-0".';
-            editRoofs([lone], roof => setGablePiece(roof, index, { bottom: Math.round(ft * 1e6) / 1e6 }));
-            sayOnStrip(`GABLE WALL starts at ${ft < 0 ? '-' : '+'}${window.DraftFormatters.formatArchitecturalInches(Math.abs(ft) * 12)} -- it runs down the face to there.`);
-            return null;
-          }, again);
-          if (bottom == null) {
-            const box2 = bottomRow.querySelector('input');
-            if (box2) box2.placeholder = 'AT THE PLATE';
-          }
-          box.append(bottomRow);
+          box.append(wallFasciaBottomField(lone, index, (roof, ft) => setGablePiece(roof, index, { bottom: ft }), 'GABLE WALL', again));
           if (bottom != null) {
             const plate = document.createElement('button');
             plate.type = 'button';
             plate.className = 'sel-chip';
             plate.dataset.gableWallAtPlate = '';
-            plate.textContent = 'BOTTOM AT THE PLATE';
+            plate.textContent = 'RESET BOTTOM';
             plate.title = 'Start this gable wall at the plate again, as gables start';
             plate.addEventListener('click', () => {
               editRoofs([lone], roof => setGablePiece(roof, index, { bottom: null }));
@@ -6169,7 +6405,7 @@
     const box = document.createElement('div');
     const hostLen = f => {
       if (f.wallId == null) return Infinity;
-      const host = walls().find(w => String(w.id) === String(f.wallId));
+      const host = fixtureWallsHere().find(w => String(w.id) === String(f.wallId));
       const frame = host && FG?.wallFrame(host);
       return frame ? frame.len : Infinity;
     };
@@ -6214,7 +6450,7 @@
       btn.title = sinkOn ? 'Take the sink out: this becomes a plain CABINET (UNDO puts it back)'
         : 'Drop a sink into this cabinet: it becomes a SINK CABINET (UNDO takes it out)';
       btn.addEventListener('click', () => commitFixtureEdits(items.map(f => ({ item: f,
-        patch: sinkOn ? { kind: 'cabinet', bowls: null } : { kind: 'sinkbase' } }))));
+        patch: sinkOn ? { kind: 'cabinet', bowls: null, sinkSize: null } : { kind: 'sinkbase' } }))));
       row.append(btn);
       box.append(row);
     }
@@ -6227,7 +6463,7 @@
       box.append(propSelect('SINK TYPE', SINKS.map(id => [id, fixtureLabel({ kind: id })]),
         agreedOn(items, f => f.kind), id => {
           commitFixtureEdits(items.map(f => ({ item: f,
-            patch: { kind: id, ...(id === 'sink' || id === 'sinkbase' ? {} : { bowls: null }) } })));
+            patch: { kind: id, ...(id === 'sink' || id === 'sinkbase' ? {} : { bowls: null }), ...(id === 'sinkbase' ? {} : { sinkSize: null }) } })));
         }));
     }
     // A VANITY'S FRONT AND ITS SINK (jb, 1 Dec 2026: "in OBJ - PROP allow
@@ -6270,6 +6506,18 @@
       box.append(propSelect('BOWLS', [['double', 'DOUBLE'], ['single', 'SINGLE'], ['right', 'DOUBLE, BIG RIGHT 60/40'], ['left', 'DOUBLE, BIG LEFT 60/40']],
         agreedOn(items, f => R2.sinkBowlsOf(f)), id => {
           commitFixtureEdits(items.map(f => ({ item: f, patch: { bowls: id } })));
+        }));
+    }
+    // A SINK CABINET'S SINK SIZE (jb, 4 Dec 2026: "make the user able to
+    // increase sink size or auto change it if they increase size but allow
+    // them to switch to the small one in a large area"). AUTO grows with the
+    // cabinet (no key); a size holds the rim at that width.
+    const KS = window.DraftFixtureKinds;
+    if (KS?.SINK_SIZES_IN && items.every(f => f.kind === 'sinkbase')) {
+      box.append(propSelect('SINK SIZE', [['auto', 'AUTO (FOLLOWS WIDTH)'],
+        ...KS.SINK_SIZES_IN.map(n => [String(n), n === KS.SINK_SIZES_IN[0] ? `SMALL ${n}"` : `${n}"`])],
+        agreedOn(items, f => String(KS.sinkSizeIn(f) || 'auto')), id => {
+          commitFixtureEdits(items.map(f => ({ item: f, patch: { sinkSize: id === 'auto' ? null : Number(id) } })));
         }));
     }
     // UPPERS ON OR OFF over each lower piece, as wide as it (Movie, 24 Oct:
@@ -6351,7 +6599,7 @@
         if (FG.islandSinkSlide && items.every(f => FG.islandSinkOf(f))) {
           const sinkSpot = (f, id) => {
             if (id === 'centre') return FG.islandSinkSlide(fixtures(), f, 0, 0);
-            const geo = FG.fixtureGeometry(walls(), f);
+            const geo = FG.fixtureGeometry(fixtureWallsHere(), f);
             const lowIsLeft = FG.islandReach(f, geo).leftIsLow;
             return FG.islandSinkSlide(fixtures(), f, ((id === 'left') === lowIsLeft ? -1 : 1) * 1e3, 0);
           };
@@ -6510,7 +6758,7 @@
       if (!fx || !V || !R || !FG) return;
       const box = { x: 0, y: 0, w, h };
       if (view === 'top') {
-        const env = fixturePaintEnv();
+        const env = { ...fixturePaintEnv(), textInk: 1 };
         const geo = env.fixtureGeometry(fx);
         if (!geo || !geo.frame) return;
         // A CORNER'S OTHER LEG reaches past its front to the leg's end
@@ -8563,6 +8811,43 @@
     P.set(base.label, box);
     fixturePanelUp = true;
   };
+  // TAB STEPS THE NEXT SINK CABINET 6" WIDER (jb, 4 Dec 2026: "i like that
+  // tab feature for dropping the room tags... for sink start at 24" and then
+  // allow the user to tab 6" wider at a time", "4' max", "24" doors"), SHIFT+
+  // TAB narrower, round from 48" back to 24" as the room tag names go round.
+  // Held like a typed WIDTH (fixtureNextSizes): the ghost on the pointer and
+  // every press after take it. A box being typed in keeps its Tab.
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' || activeTool !== 'fixture' || fixtureKindId !== 'sinkbase') return;
+    if (washroomPreset || kitchenPreset) return;
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
+    const target = event.target;
+    if (target instanceof HTMLElement && (target.isContentEditable
+      || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+    const K = window.DraftFixtureKinds;
+    const steps = K?.SINK_TAB_WIDTHS_FT;
+    if (!steps?.length) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const base = K.kindFor('sinkbase');
+    const now = Number(fixtureKind()?.widthFt) || base.widthFt;
+    let i;
+    if (event.shiftKey) {
+      i = steps.length - 1;
+      for (let j = steps.length - 1; j >= 0; j -= 1) if (steps[j] < now - 1e-6) { i = j; break; }
+      if (!(now > steps[0] + 1e-6)) i = steps.length - 1;
+    } else {
+      i = steps.findIndex(w => w > now + 1e-6);
+      if (i < 0) i = 0;
+    }
+    const width = steps[i];
+    const own = (fixtureNextSizes.sinkbase ||= {});
+    if (width === base.widthFt) delete own.widthFt; else own.widthFt = width;
+    if (!Object.keys(own).length) delete fixtureNextSizes.sinkbase;
+    refreshFixtureToolPanel();
+    paint();
+    sayOnStrip(`SINK CABINET ${Math.round(width * 12)}" -- TAB / SHIFT+TAB for 6" wider or narrower (24" to 48"), then click it onto a wall.`);
+  });
   // THE CHIPS AND A RUN'S FIRST PRESS re-sync the fixture panel; the size
   // box follows them, unless a picked thing's panel is the one on screen.
   refreshFixtureToolPanel = () => {

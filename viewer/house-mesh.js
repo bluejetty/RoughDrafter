@@ -3389,6 +3389,7 @@
     const steps = Math.min(400, Math.floor(len));
     for (let k = 1; k < steps; k += 1) addT(k / steps);
     const NUDGE = 0.02;
+    const END_SLOP = 0.05;
     const sorted = [...ts].sort((x, y) => x - y);
     const runs = [];
     let run = [];
@@ -3396,7 +3397,18 @@
       // A hair in from each end too, so an end on a corner still reads.
       const tAt = Math.min(1 - 1e-4, Math.max(1e-4, t));
       const p = { x: a.x + dx * tAt + inward.x * NUDGE, z: a.z + dz * tAt + inward.z * NUDGE };
-      const rise = G.roofRiseAt(roof, p, list);
+      let rise = G.roofRiseAt(roof, p, list);
+      // A CORNER A HAIR OFF ITS SOLVED FACE (jb, 4 Dec 2026, TIMBER's porch:
+      // "the gables and fascias are looking funny in 3D"). A corner moved
+      // and moved back can sit a few thousandths of a foot outside the
+      // squared face the roof is solved as. The end then read as off the
+      // roof, and the board and wall began at the next foot along: a foot
+      // of fascia missing at the corner and a wall stepped short of it.
+      // Within END_SLOP of an end the surface is read that far in instead.
+      if (rise == null && (t < END_SLOP / len || t > 1 - END_SLOP / len)) {
+        const tIn = t < 0.5 ? END_SLOP / len : 1 - END_SLOP / len;
+        rise = G.roofRiseAt(roof, { x: a.x + dx * tIn + inward.x * NUDGE, z: a.z + dz * tIn + inward.z * NUDGE }, list);
+      }
       const p0 = { x: a.x + dx * tAt, z: a.z + dz * tAt };
       if (rise == null || !Number.isFinite(rise) || (keep && !keep(p0, eave + rise))) {
         if (run.length > 1) runs.push(run);
@@ -3542,6 +3554,10 @@
     const edges = Array.isArray(roof.edges) ? roof.edges : [];
     const sign = planArea(pts) > 0 ? 1 : -1;
     const fasciaFt = roofFasciaFt(roof);
+    // THE SOFFIT'S HEIGHT (jb, 4 Dec 2026: "allow user to drop or lift the
+    // soffit ... leave that 0,0 at bot of fascia"): feet from the bottom of
+    // the fascia, + up, - down, or null (each soffit where it always stood).
+    const soffitLift = G.roofSoffitLiftFt ? G.roofSoffitLiftFt(roof) : null;
     // What the fascia wears (jb, 13 Nov 2026: FASCIA finish), PFM unless set.
     const WTs = window.DraftWallTypes;
     // Its colour is the roof's FASCIA COLOUR (jb, 29 Nov 2026: "solid based
@@ -3591,6 +3607,36 @@
         const hl = Math.hypot(nn.x, nn.z) || 1;
         f.tex = { ax: { x: -nn.z / hl, z: nn.x / hl }, ox: 0, oz: 0 };
       }
+    };
+    // An edge's wall line set in from the roof edge (a gable with its wall
+    // on at its set back, an eave with its EAVE WALL/BEAM on at that wall's
+    // set back), or null where no wall stands under it.
+    const wallLineOf = k0 => {
+      const k = ((k0 % n) + n) % n;
+      const kind = edges[k] || 'eave';
+      let over = null;
+      if (kind === 'eave' && G.roofEaveWallOn && G.roofEaveWallOn(roof, k)) over = G.roofEaveWallBackFt(roof, k);
+      else if (kind === 'gable' && !(G.roofGableOpen && G.roofGableOpen(roof, k))) {
+        over = Array.isArray(roof.edgeOverhang) && Number.isFinite(Number(roof.edgeOverhang[k]))
+          ? Number(roof.edgeOverhang[k]) : Number(roof.overhang) || 0;
+      }
+      if (over == null) return null;
+      const a = pts[k], b = pts[(k + 1) % n];
+      const l = Math.hypot(b.x - a.x, b.z - a.z);
+      if (!(l > 1e-6)) return null;
+      const inw = { x: -(b.z - a.z) / l * sign, z: (b.x - a.x) / l * sign };
+      return { a: { x: a.x + inw.x * over, z: a.z + inw.z * over }, d: { x: (b.x - a.x) / l, z: (b.z - a.z) / l }, eaveWall: kind === 'eave' };
+    };
+    // Where wall i's line (wa to wb) meets its neighbour j's wall line, as t
+    // along wa..wb, at a corner where either is an EAVE WALL/BEAM; else null.
+    const eaveWallMeet = (i, j, wa, wb) => {
+      const me = wallLineOf(i), them = wallLineOf(j);
+      if (!me || !them || !(me.eaveWall || them.eaveWall)) return null;
+      const dx = wb.x - wa.x, dz = wb.z - wa.z;
+      const den = dx * them.d.z - dz * them.d.x;
+      if (Math.abs(den) < 1e-9) return null;
+      const t = ((them.a.x - wa.x) * them.d.z - (them.a.z - wa.z) * them.d.x) / den;
+      return t > -0.5 && t < 1.5 ? t : null;
     };
     for (let i = 0; i < n; i += 1) {
       const kind = edges[i] || 'eave';
@@ -3722,7 +3768,7 @@
         };
         const yAt = t => {
           const c = cutAt(Math.min(st[st.length - 1].t, Math.max(st[0].t, t)));
-          return (c ? c.top : st[0].top) - fasciaFt - SOFFIT_TUCK_FT;
+          return (c ? c.top : st[0].top) - fasciaFt + (soffitLift || 0) - SOFFIT_TUCK_FT;
         };
         if (kind !== 'gable') {
           // One piece the length of the run, its ends on the mitres.
@@ -3734,6 +3780,14 @@
           const outer = [oa, ...mids(oa, ob), ob].map(t => at(t, yAt(t), FASCIA_THICK_FT));
           const inner = [ia, ...mids(ia, ib), ib].map(t => at(t, yAt(t), overHere)).reverse();
           out.push({ pts: [...outer, ...inner], kind: 'soffit', colour: soffitColour, twoSided: true, ...(soffitFinish ? { finish: soffitFinish, tex: soffitTex } : {}) });
+          // DROPPED BELOW THE FASCIA, the board's back runs on down to it, in
+          // the fascia's colour, so no slot opens between the two.
+          if (soffitLift != null && soffitLift < -1e-3) {
+            const ts = [oa, ...mids(oa, ob), ob];
+            const foot = ts.map(t => at(t, yAt(t) + SOFFIT_TUCK_FT, FASCIA_THICK_FT));
+            const head = ts.map(t => at(t, yAt(t) + SOFFIT_TUCK_FT - soffitLift, FASCIA_THICK_FT)).reverse();
+            out.push({ pts: [...foot, ...head], kind: 'fascia', colour: fasciaColour, twoSided: true, soffitDrop: true });
+          }
           counts.soffits = (counts.soffits || 0) + 1;
           return;
         }
@@ -3742,7 +3796,7 @@
           if (!((q.t - p.t) * len > 1e-3)) continue;
           // A hair under the board's foot, so the gable's end standing on
           // the plate out in the eave's overhang stays above it.
-          const yp = p.top - fasciaFt - SOFFIT_TUCK_FT, yq = q.top - fasciaFt - SOFFIT_TUCK_FT;
+          const yp = p.top - fasciaFt + (soffitLift || 0) - SOFFIT_TUCK_FT, yq = q.top - fasciaFt + (soffitLift || 0) - SOFFIT_TUCK_FT;
           out.push({ pts: [at(p.t, yp, FASCIA_THICK_FT), at(q.t, yq, FASCIA_THICK_FT), at(q.t, yq, overHere), at(p.t, yp, overHere)],
             kind: 'soffit', colour: soffitColour, twoSided: true, ...(soffitFinish ? { finish: soffitFinish, tex: soffitTex } : {}) });
         }
@@ -4093,7 +4147,16 @@
         // so its end never lies in the board's face (the porch's gable showed
         // there as a little square).
         const inBoard = (k, end) => (isEave(k) && !soffitAt(k) && !PRINT && outsideAt(end) ? (FASCIA_THICK_FT + SOFFIT_TUCK_FT) / len : 0);
-        const st = clipStations(st0, boxLo ? tLo : inBoard(i - 1, 0), boxHi ? tHi : 1 - inBoard(i + 1, 1));
+        // AN EAVE WALL/BEAM MEETS ITS GABLES ON THEIR WALL LINES (jb, 4 Dec
+        // 2026, TIMBER's porch: "the gables and fascias are looking funny in
+        // 3D"). The eave wall ran on to the roof's corners through the
+        // gables' overhang and the gables ran on past it to the fascia, so
+        // each stuck out past the other's face in a step. As the elevations
+        // draw them, each now ends at the other's outside face: one square
+        // corner.
+        const meetLo = eaveWallMeet(i, i - 1, wa, wb), meetHi = eaveWallMeet(i, i + 1, wa, wb);
+        const st = clipStations(st0, meetLo != null ? meetLo : boxLo ? tLo : inBoard(i - 1, 0),
+          meetHi != null ? meetHi : boxHi ? tHi : 1 - inBoard(i + 1, 1));
         openPieces(st).forEach(run => {
           if (!run.some(s => s.top > s.foot + 0.6)) return;   // nothing to fill under a near-flat run
           const ring = tidyRing(ringOf(run), len).map(q => wat(q.t, q.y));
@@ -4170,8 +4233,24 @@
       const el = Math.hypot(eb.x - ea.x, eb.z - ea.z) || 1;
       const ax = { x: (eb.x - ea.x) / el, z: (eb.z - ea.z) / el };
       const tex = { ax, ox: ea.x, oz: ea.z, ay: { x: -ax.z * sign, z: ax.x * sign } };
+      // Its height: at the plate, unless the roof's SOFFIT is set (feet from
+      // the foot of its lowest eave board).
+      let ceilY = base - SOFFIT_TUCK_FT;
+      if (soffitLift != null) {
+        let foot = Infinity;
+        for (let k = 0; k < n; k += 1) {
+          if ((edges[k] || 'eave') !== 'eave') continue;
+          const p = pts[k], q = pts[(k + 1) % n];
+          const l = Math.hypot(q.x - p.x, q.z - p.z);
+          if (!(l > 1e-6)) continue;
+          const inw = { x: -(q.z - p.z) / l * sign, z: (q.x - p.x) / l * sign };
+          const rise = G.roofRiseAt(roof, { x: (p.x + q.x) / 2 + inw.x * 0.02, z: (p.z + q.z) / 2 + inw.z * 0.02 }, list);
+          if (rise != null && Number.isFinite(rise)) foot = Math.min(foot, eave + rise - fasciaFt);
+        }
+        if (Number.isFinite(foot)) ceilY = foot + soffitLift - SOFFIT_TUCK_FT;
+      }
       canopy.forEach(t => {
-        out.push({ ...flatFace(t, base - SOFFIT_TUCK_FT, false, 'soffit', soffitColour), twoSided: true, canopySoffit: true,
+        out.push({ ...flatFace(t, ceilY, false, 'soffit', soffitColour), twoSided: true, canopySoffit: true,
           ...(soffitFinish ? { finish: soffitFinish, tex } : {}) });
       });
       counts.soffits = (counts.soffits || 0) + 1;

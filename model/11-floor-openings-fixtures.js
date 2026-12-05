@@ -1115,7 +1115,7 @@
     if (!G || !FG) return null;
     const thresh = Math.max(FIXTURE_PICK_PX / view.scale, reachFt);
     let best = null, bestD = thresh;
-    walls().forEach(wall => {
+    fixtureWallsHere().forEach(wall => {
       if (!wall.start || !wall.end) return;
       const { d, t } = G.pointToSegment(worldPt, wall);
       if (d < bestD) { bestD = d; best = { wall, t }; }
@@ -1158,6 +1158,22 @@
       fixture.offset = offset;
       return { item: fixture, before };
     });
+  };
+  // THE TOILET'S 36" BOX (jb, 5 Dec 2026: "you can grow them to 36""): each
+  // toilet narrower than that grows about its middle as far as what stands
+  // beside it allows (fixture-geometry growToilets). `only` limits it to
+  // those records. Returns the 'props' edits.
+  const growToiletBoxes = (only = null) => {
+    const FG = window.DraftFixtureGeometry;
+    if (!FG?.growToilets || !drawing) return [];
+    const list = drawing.fixtures || [];
+    return FG.growToilets(drawing.walls || [], list)
+      .filter(({ fixture }) => !only || only.includes(fixture))
+      .map(({ fixture, width }) => {
+        const before = { ...fixture };
+        fixture.width = width;
+        return { item: fixture, before };
+      });
   };
   // ── A FIREPLACE AND AN OPENING DO NOT SHARE A STRETCH OF WALL ──────────
   //
@@ -1255,7 +1271,7 @@
     const L = Math.hypot(dx, dz);
     if (L < 0.25) return null;
     let best = null;
-    walls().forEach(wall => {
+    fixtureWallsHere().forEach(wall => {
       if (!wall.start || !wall.end) return;
       const frame = FG.wallFrame(wall);
       if (!frame) return;
@@ -1313,7 +1329,7 @@
     // Nov 2026): fixture-geometry.js builtInRunEnds.
     const FGb = window.DraftFixtureGeometry;
     if (FGb?.isBuiltIn?.(kind.id) && FGb.builtInRunEnds) {
-      const [lo, hi] = FGb.builtInRunEnds(walls(), placement.wall,
+      const [lo, hi] = FGb.builtInRunEnds(fixtureWallsHere(), placement.wall,
         Math.min(along, start.along), Math.max(along, start.along), undefined, start.side);
       return addFixture(kind, placement.wall, { offset: (lo + hi) / 2, width: hi - lo, side: start.side });
     }
@@ -1366,10 +1382,48 @@
     });
   };
 
+  // WC 1 AND WC 2 GO INTO A CORNER OF WALLS ALREADY DRAWN (jb, 5 Dec 2026),
+  // fixtures and the 2x6 only (washroom-presets.js placeInCorner). TAB makes
+  // the bathroom 6" longer and its vanity 6" wider, 24" up to 60"; SHIFT+TAB
+  // the other way. The size picked stays for the next one.
+  let washroomVanityIn = 24;
+  const washroomIsCorner = () => !!window.DraftWashroomPresets?.isCorner?.(washroomPreset);
+  const washroomCornerPlacement = at => {
+    const WP = window.DraftWashroomPresets;
+    const KP = window.DraftKitchenPresets;
+    const FG = window.DraftFixtureGeometry;
+    if (!WP || !KP || !FG || !washroomPreset || !at) return null;
+    // Hosted on this plan's own walls; on the BASEMENT the foundation walls
+    // under them still stop the room (fixtureWallsHere).
+    const corner = KP.findCorner(walls(), at, FG);
+    if (!corner) return null;
+    return WP.placeInCorner(washroomPreset, corner, {
+      flip: washroomFlip, vanityIn: washroomVanityIn, walls: fixtureWallsHere(), FG,
+    });
+  };
+  const washroomSizeWords = () => {
+    const WP = window.DraftWashroomPresets;
+    const name = WP?.PRESETS[washroomPreset]?.name || 'WC';
+    const fmt = window.DraftFormatters?.formatArchitecturalInches;
+    const long = 30.5 + 36 + washroomVanityIn;
+    return `${name}: ${washroomVanityIn}" vanity, ${fmt ? fmt(long) : `${long}"`} long`
+      + ' — press in a corner of the room: tub on one wall, toilet and vanity on the other.'
+      + ' TAB 6" longer, SHIFT+TAB shorter, F swaps the walls, Esc to put it down.';
+  };
+  const stepWashroomVanity = step => {
+    const WP = window.DraftWashroomPresets;
+    const sizes = WP?.vanitySizes ? WP.vanitySizes() : [24, 30, 36, 42, 48, 54, 60];
+    const i = sizes.indexOf(washroomVanityIn);
+    const n = sizes.length;
+    washroomVanityIn = sizes[(((i < 0 ? 0 : i) + step) % n + n) % n];
+    sayOnStrip(washroomSizeWords());
+  };
+
   const washroomPlacement = at => {
     const WP = window.DraftWashroomPresets;
     const FG = window.DraftFixtureGeometry;
     if (!WP || !FG || !washroomPreset || !at) return null;
+    if (washroomIsCorner()) return washroomCornerPlacement(at);
     const pose = { at: { x: at.x, z: at.z }, angleDeg: washroomTurn, flip: washroomFlip };
     const snap = WP.snapToExterior(washroomPreset, pose, washroomExteriorWalls(),
       wall => FG.wallFrame(wall));
@@ -1405,7 +1459,84 @@
     return { x: wall.start.x + dx * t, z: wall.start.z + dz * t };
   };
 
+  // ── WC 1 / WC 2 INTO THE CORNER: the 2x6 (WC 1), tub, toilet, vanity and
+  // the room's tag, one assembly of the pieces, one UNDO.
+  const dropCornerWashroom = at => {
+    const room = washroomCornerPlacement(at);
+    const WP = window.DraftWashroomPresets;
+    const name = WP?.PRESETS[washroomPreset]?.name || 'WC';
+    if (!room) { sayOnStrip(`${name} goes into a corner of the room's walls — press near the inside corner.`); return null; }
+    if (room.refused) { sayOnStrip(room.refused); return null; }
+    const { levelId, viewId } = onActiveLevel();
+    const mark = undoStack.length;
+    const chase = room.chase
+      ? commitWall(room.chase.start, room.chase.end, { refLine: 'center', wallType: room.chase.wallType })
+      : null;
+    undoStack.length = mark;
+    if (!Array.isArray(drawing.fixtures)) drawing.fixtures = [];
+    const made = room.fixtures.map(f => {
+      const record = {
+        id: newDrawingItemId('fixture'),
+        wallId: f.wall.id,
+        levelId: f.wall.levelId,
+        view: f.wall.view || 'plan',
+        kind: f.kind,
+        layer: FIXTURE_LAYER,
+        offset: f.offset,
+        width: f.width,
+        depth: f.depth,
+        side: f.side,
+        ...(f.kind === 'tub' ? { endWallId: (f.endWall === 'chase' ? chase : f.endWall).id, dir: f.dir } : {}),
+      };
+      drawing.fixtures.push(record);
+      return record;
+    });
+    const n = nextGroupNumber();
+    const group = {
+      id: `group-${n}`,
+      name: room.name,
+      fixed: false,
+      stretchBehavior: 'item-geometry',
+      // No mini registration point: like a kitchen in a corner, it is placed
+      // by the room's own corner.
+      members: (chase ? [{ type: 'wall', id: chase.id }] : [])
+        .concat(made.map(item => ({ type: 'fixture', id: item.id }))),
+    };
+    drawing.groups = groups();
+    drawing.groups.push(group);
+    drawing.nextGroupId = 1 + n;
+    // THE ROOM'S TAG, tiled, its corners linked to the walls they stand at
+    // ("we can keep the tag i think").
+    drawing.roomTags = drawing.roomTags || [];
+    const tagIds = drawing.roomTags.map(t => Number(t.id)).filter(Number.isInteger);
+    const tagId = Math.max(0, ...tagIds, (Number(drawing.nextRoomTagId) || 1) - 1) + 1;
+    drawing.nextRoomTagId = tagId + 1;
+    const inside = room.inside.map(p => {
+      const tie = roomLinkAt({ x: p.x, z: p.z });
+      return { x: p.x, z: p.z, ...(tie ? { link: tie } : {}) };
+    });
+    const tag = inside.length >= 3 ? addItem(drawing.roomTags, {
+      id: tagId, at: { x: room.centre.x, z: room.centre.z }, levelId, view: 'plan',
+      name: room.name, areaShown: false, areaSqFt: 0, underMin: false, stamped: true, layer: ROOM_TAG_LAYER,
+      points: inside, flooring: { type: 'tile' },
+    }) : null;
+    const gapped = settleFixtureGaps().filter(e => !made.includes(e.item));
+    undoStack.push({
+      kind: 'built', walls: chase ? [chase] : [], outlines: [], list: null,
+      items: made.map(item => ({ list: drawing.fixtures, item }))
+        .concat([{ list: drawing.groups, item: group }])
+        .concat(tag ? [{ list: drawing.roomTags, item: tag }] : []),
+    });
+    if (gapped.length) undoStack.push({ kind: 'props', edits: gapped });
+    sayOnStrip(`${room.name} placed with a ${room.vanityIn}" vanity — one assembly: ASSEMBLY BUST to break it`
+      + ' into pieces. One UNDO takes it all.');
+    markDirty();
+    paint();
+    return { walls: chase ? [chase] : [], fixtures: made, doors: [], group, tag, levelId, viewId };
+  };
+
   const dropWashroom = at => {
+    if (washroomIsCorner()) return dropCornerWashroom(at);
     const room = washroomPlacement(at);
     if (!room) return null;
     const { levelId, viewId } = onActiveLevel();
@@ -1437,6 +1568,8 @@
       drawing.fixtures.push(record);
       return record;
     }).filter(Boolean);
+    // ITS TOILET TAKES THE 36" BOX where the room has it (jb, 5 Dec 2026).
+    growToiletBoxes(fixtures);
     // EVERY DOOR THE ROOM HAS, in its own style: the WC's, the closet's
     // beyond it, the laundry's two leaves, BF1's pocket.
     if (!Array.isArray(drawing.fenestrations)) drawing.fenestrations = [];
@@ -1548,7 +1681,7 @@
     const K = window.DraftFixtureKinds;
     if (!KP || !FG || !K || !kitchenPreset || !at) return null;
     const depthOf = kind => K.kindFor(kind).depthFt;
-    const corner = KP.findCorner(walls(), at, FG);
+    const corner = KP.findCorner(fixtureWallsHere(), at, FG);
     if (corner) return KP.place(kitchenPreset, corner, { flip: kitchenFlip, depthOf });
     const { levelId, viewId } = onActiveLevel();
     const own = KP.ownWalls(kitchenPreset, at, kitchenTurn, kitchenFlip);
@@ -1664,7 +1797,7 @@
         moved: false,
       };
     }
-    const host = walls().find(wall => String(wall.id) === String(fixture.wallId));
+    const host = fixtureWallsHere().find(wall => String(wall.id) === String(fixture.wallId));
     const frame = host && FG?.wallFrame(host);
     if (!frame) return null;
     const local = p => ({
@@ -1677,7 +1810,7 @@
     // HELD BY ITS CENTRE TAB (jb, 28 Nov 2026): a press within a few pixels
     // of the tab takes the piece by its middle, and the slide then puts that
     // middle on a node -- a dimension's midpoint, to centre it in the wall.
-    const tab = FG.CENTRE_TAB_KINDS?.includes(fixture.kind) ? FG.centreTab(walls(), fixture) : null;
+    const tab = FG.CENTRE_TAB_KINDS?.includes(fixture.kind) ? FG.centreTab(fixtureWallsHere(), fixture) : null;
     const centreGrab = !!tab && Math.hypot(at.x - tab.x, at.z - tab.z) <= CENTRE_TAB_PX / view.scale;
     // HELD BY AN END (jb, 30 Nov 2026), a shelf or rod: that end goes where
     // the hand takes it, along the wall, and the other stays put.
@@ -1731,7 +1864,7 @@
   const builtInCornerCatch = (md, offset, half) => {
     const FG = window.DraftFixtureGeometry;
     if (!FG.isBuiltIn(md.fixture) || !snapLive()) return null;
-    const geo = FG.fixtureGeometry(walls(), md.fixture);
+    const geo = FG.fixtureGeometry(fixtureWallsHere(), md.fixture);
     if (!geo?.frame) return null;
     const reach = reachFt('node');
     let best = null;
@@ -1766,7 +1899,7 @@
         if (d <= reach && (!best || d < best.d)) best = { d, along: face, face: true };
       });
       // A NODE under the hand, or by either corner of the end in hand.
-      const geo = window.DraftFixtureGeometry.fixtureGeometry(walls(), md.fixture);
+      const geo = window.DraftFixtureGeometry.fixtureGeometry(fixtureWallsHere(), md.fixture);
       const spots = [{ pt: raw, along: md.local(raw).along }];
       if (geo) [geo.backOff, geo.frontOff].forEach(off => spots.push({ pt: md.frame.at(want, off), along: want }));
       spots.forEach(spot => {
@@ -1842,7 +1975,7 @@
   // slide was stopped short of the catch.
   const fixtureLit = (md, caughtAt) => {
     if (md.joint == null || Math.abs(Number(md.fixture.offset) - caughtAt) > 1e-6) return null;
-    const geo = window.DraftFixtureGeometry.fixtureGeometry(walls(), md.fixture);
+    const geo = window.DraftFixtureGeometry.fixtureGeometry(fixtureWallsHere(), md.fixture);
     if (!geo) return null;
     const p = md.frame.at(md.joint, geo.frontOff);
     return { pt: { x: p.x, y: 0, z: p.z }, node: true };
@@ -1860,7 +1993,7 @@
   // axis when that is lit. A run mate's side (sideSnap) still comes first.
   const fixtureCatchCorners = item => {
     const FG = window.DraftFixtureGeometry;
-    const geo = FG?.fixtureGeometry(walls(), item);
+    const geo = FG?.fixtureGeometry(fixtureWallsHere(), item);
     if (!geo?.corners) return [];
     const ring = item.kind === 'island' ? FG.islandCounterRing(item, geo) : null;
     // A CORNER's other leg too, so its end is a corner others catch.
@@ -2011,7 +2144,7 @@
       fixtureMoveTo(md, raw);
       return;
     } else if (fixture.kind === 'tub' && fixture.endWallId) {
-      const geo = FG.tubGeometry(walls(), fixture, md.host, frame);
+      const geo = FG.tubGeometry(fixtureWallsHere(), fixture, md.host, frame);
       if (geo) fixture.offset = Math.min(Math.max(geo.dir * (here.along - geo.face) - geo.tubLen / 2, 0), geo.gap);
     } else if (md.centreGrab && centreTabCatch(md, raw)) {
       // ITS CENTRE ON THE NODE, along its wall, however far off the wall the
@@ -2137,7 +2270,7 @@
     // EVERY WALL AN END OR A LONG SIDE IS LET GO AGAINST, nearest first: a
     // stub too short to hold the tub is passed over for the next.
     const Es = [], Bs = [];
-    walls().forEach(wall => {
+    fixtureWallsHere().forEach(wall => {
       const frame = wall.start && wall.end && FG.wallFrame(wall);
       if (!frame) return;
       const k = Math.abs(frame.ux * u.x + frame.uz * u.z);
@@ -2172,7 +2305,7 @@
         dir = near.dir;
       }
       const record = { kind: 'tub', offset: 0, width: tub.width, depth: tub.depth, side, endWallId: endWall.id, dir };
-      if (!FG.tubGeometry(walls(), record, wall, frame)) return false;
+      if (!FG.tubGeometry(fixtureWallsHere(), record, wall, frame)) return false;
       tub.wallId = wall.id;
       tub.offset = 0;
       tub.side = side;
@@ -2207,7 +2340,7 @@
   const pullTubFree = md => {
     const FG = window.DraftFixtureGeometry;
     const { fixture, host, frame } = md;
-    const geo = FG.tubGeometry(walls(), fixture, host, frame);
+    const geo = FG.tubGeometry(fixtureWallsHere(), fixture, host, frame);
     if (!geo) return false;
     const c = geo.corners;
     const near = frame.at(geo.faucetAlong, geo.backOff);
@@ -2267,9 +2400,9 @@
       });
       return { d, frame };
     };
-    const own = md.prefer && walls().includes(md.prefer) ? near(md.prefer) : null;
+    const own = md.prefer && fixtureWallsHere().includes(md.prefer) ? near(md.prefer) : null;
     if (own && own.d <= FREE_LAND_FT) { best = { wall: md.prefer, frame: own.frame }; bestD = own.d; }
-    else walls().forEach(wall => {
+    else fixtureWallsHere().forEach(wall => {
       const frame = wall.start && wall.end && FG.wallFrame(wall);
       if (!frame || frame.len + 1e-6 < reach) return;
       edges.forEach(edge => {
@@ -2336,7 +2469,7 @@
     const lineOf = new Map();
     const hosts = new Map();
     for (const f of lead) {
-      const wall = f.wallId != null ? walls().find(w => String(w.id) === String(f.wallId)) : null;
+      const wall = f.wallId != null ? fixtureWallsHere().find(w => String(w.id) === String(f.wallId)) : null;
       const host = wall ? wall : f.host;
       if (!host?.start || !host?.end) return null;
       const key = wall ? `w:${wall.id}` : `h:${f.host.id}`;
@@ -2407,7 +2540,7 @@
     if (!carry) return null;
     const hostId = pieces[0].wallId;
     const oneWall = hostId != null && pieces.every(p => String(p.wallId) === String(hostId) && p.kind !== 'island');
-    const wall = oneWall ? walls().find(wl => String(wl.id) === String(hostId)) : null;
+    const wall = oneWall ? fixtureWallsHere().find(wl => String(wl.id) === String(hostId)) : null;
     const frame = wall && window.DraftFixtureGeometry?.wallFrame(wall);
     return { kind: 'fixtures', at, pieces, frame: frame || null, free: !frame, carry,
       was: pieces.map(p => Number(p.offset) || 0), edits: carry.edits, moved: false };
@@ -2627,7 +2760,7 @@
     if (!FG?.islandSinkRing || selection.length !== 1) return null;
     const island = selection[0].item;
     if (!island || island.kind !== 'island' || !FG.islandSinkOf(island)) return null;
-    const geo = FG.fixtureGeometry(walls(), island);
+    const geo = FG.fixtureGeometry(fixtureWallsHere(), island);
     const ring = geo && FG.islandSinkRing(island, geo);
     return ring && pointInRing(ring, at) ? { island, geo } : null;
   };
@@ -2811,7 +2944,7 @@
     const intoCorner = FGs?.wallGapOf?.({ kind: kind.id })
       ? FGs.snapToWallGap(drawing.walls || [], placement.wall, placement.along, kind.widthFt) : null;
     const clamped = intoCorner != null ? { offset: intoCorner } : G.clampOpeningToWall(placement.wall, placement.along, kind.widthFt, {
-      walls: walls(),
+      walls: fixtureWallsHere(),
       thicknessFt: openingThicknessFt(),
     });
     if (!clamped) {
@@ -3004,7 +3137,7 @@
     const best = tubEndWallNear(wall, frame, along);
     if (!best) return null;
     const record = { offset: 0, width: kind.widthFt, side: placement.side, endWallId: best.other.id, dir: best.dir };
-    if (!FG.tubGeometry(walls(), { ...record, kind: 'tub', depth: kind.depthFt }, wall, frame)) return null;
+    if (!FG.tubGeometry(fixtureWallsHere(), { ...record, kind: 'tub', depth: kind.depthFt }, wall, frame)) return null;
     return addFixture(kind, wall, record);
   };
   // THE CROSSING WALL'S FACE NEAREST `along` on this wall, feet along it,
@@ -3034,7 +3167,7 @@
   // leg stays on the end of it where it was.
   const seatCornerOnWall = (fixture, legWas) => {
     const FG = window.DraftFixtureGeometry;
-    const wall = walls().find(w => w.id === fixture.wallId);
+    const wall = fixtureWallsHere().find(w => w.id === fixture.wallId);
     const frame = wall && FG.wallFrame(wall);
     if (!frame) return;
     const half = (Number(fixture.width) || 0) / 2;

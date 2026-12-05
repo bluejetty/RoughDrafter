@@ -2075,9 +2075,26 @@ if (!window.DraftRender2D) {
   function stampLayout(ctx, tag, env, namePx, subPx, nameH, subH, k) {
     const cells = (env && typeof env.stampCells === 'function' ? env.stampCells(tag) : null) || [];
     if (!cells.length) cells.push({ label: 'AREAS', value: '\u2014', total: false });
-    const arrange = tag.stamp.arrange === 'row' || tag.stamp.arrange === 'grid' ? tag.stamp.arrange : 'column';
-    const cols = arrange === 'row' ? cells.length : arrange === 'grid' ? Math.min(2, cells.length) : 1;
-    const rows = Math.ceil(cells.length / cols);
+    const arrange = ['row', 'grid', 'l'].includes(tag.stamp.arrange) ? tag.stamp.arrange : 'column';
+    // EACH CELL'S COLUMN AND LINE. The L (jb, 4 Dec 2026: "1st row 1st
+    // colum : 2nd FL, 2nd row 1st colum, MAIN FL, 2nd col. TOTAL AREA"):
+    // the floors stacked as the house stacks them, top floor first, and the
+    // TOTAL beside the lowest floor. More than one total climbs the right
+    // column from the bottom.
+    let slots;
+    if (arrange === 'l') {
+      const floors = cells.map((c, i) => i).filter(i => !cells[i].total).reverse();
+      const totals = cells.map((c, i) => i).filter(i => cells[i].total);
+      const lines = Math.max(1, floors.length, totals.length);
+      slots = new Array(cells.length);
+      floors.forEach((i, n) => { slots[i] = { c: 0, r: lines - floors.length + n }; });
+      totals.forEach((i, n) => { slots[i] = { c: floors.length ? 1 : 0, r: lines - totals.length + n }; });
+    } else {
+      const per = arrange === 'row' ? cells.length : arrange === 'grid' ? Math.min(2, cells.length) : 1;
+      slots = cells.map((c, i) => ({ c: i % per, r: Math.floor(i / per) }));
+    }
+    const cols = Math.max(...slots.map(s => s.c)) + 1;
+    const rows = Math.max(...slots.map(s => s.r)) + 1;
     ctx.save();
     const widths = cells.map(cell => {
       ctx.font = tagFontCss(tag, namePx, false);
@@ -2087,7 +2104,7 @@ if (!window.DraftRender2D) {
       return w;
     });
     ctx.restore();
-    const colW = Array.from({ length: cols }, (_, c) => Math.max(0, ...widths.filter((_, i) => i % cols === c)));
+    const colW = Array.from({ length: cols }, (_, c) => Math.max(0, ...widths.filter((_, i) => slots[i].c === c)));
     const gapX = STAMP_GAP_X * k, gapY = STAMP_GAP_Y * k;
     const cellH = nameH + 1 + subH;
     const W = colW.reduce((a, b) => a + b, 0) + gapX * (cols - 1);
@@ -2095,7 +2112,7 @@ if (!window.DraftRender2D) {
     const anchor = Object.prototype.hasOwnProperty.call(STAMP_ANCHOR_X, tag.anchor) ? tag.anchor : 'c';
     const x0 = -W * STAMP_ANCHOR_X[anchor], y0 = -H * STAMP_ANCHOR_Y[anchor];
     const placed = cells.map((cell, i) => {
-      const c = i % cols, r = Math.floor(i / cols);
+      const { c, r } = slots[i];
       const left = x0 + colW.slice(0, c).reduce((a, b) => a + b, 0) + gapX * c;
       return { ...cell, cx: left + colW[c] / 2, ty: y0 + r * (cellH + gapY) };
     });
@@ -2612,18 +2629,49 @@ if (!window.DraftRender2D) {
     });
   }
 
-  // WHERE A WORD SITS JUST INSIDE A PIECE'S FRONT, upright: the middle of
-  // the line along it at `across`, moved toward the piece's middle by a few
-  // pixels and half the word's own extent that way, whichever way it faces.
+  // HOW FAR IN FROM A PIECE'S FRONT LINE a word along it stands, past half
+  // its own letters' height.
   const FRONT_MARK_IN_PX = 4;
-  function frontMarkAt(ctx, toS, geo, across, word, centre) {
-    const f = toS(geo.frame.at((geo.alongStart + geo.alongEnd) / 2, across));
-    const dx = centre.x - f.x, dy = centre.y - f.y, len = Math.hypot(dx, dy);
-    if (len < 1) return centre;
+  // A PIECE'S WORD TURNED WITH IT (jb, 4 Dec 2026: "can the REF. on the
+  // frige and the 3 SHELFS text go the direction of the ref front and the
+  // shelf length so they match the other stuff and fit nicer"): written
+  // along the piece's front at `c`, kept upright as every size mark is
+  // (labelAlongLine2D's turn: never upside down, a run up the page reads
+  // from the bottom). ctx.font, fill and textAlign/Baseline are the caller's.
+  function wordAlongPiece2D(ctx, P, a0, a1, across, text, c) {
+    const s = P(a0, across), e = P(a1, across);
+    let angle = Math.atan2(e.y - s.y, e.x - s.x);
+    while (angle >= Math.PI / 2) angle -= Math.PI;
+    while (angle < -Math.PI / 2) angle += Math.PI;
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.rotate(angle);
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  }
+  // THE FRIDGE'S REF, along its front: just inside the front line, the
+  // half of its letters' height in, at the middle -- or past the width mark
+  // that stands at the front LEFT (FRONT_LEFT_MARKED_KINDS) when the middle
+  // would sit on it, or in the box's middle when the front has no room.
+  const WORD_HALF_HIGH_PX = 5;
+  function refMarkAt(ctx, P, a0, a1, cFrontIn, cBack, word, centre) {
+    const lo = P(a0, cFrontIn), hi = P(a1, cFrontIn);
+    const mid = centre;
+    const f = { x: (lo.x + hi.x) / 2, y: (lo.y + hi.y) / 2 };
+    const dx = mid.x - f.x, dy = mid.y - f.y, len = Math.hypot(dx, dy);
+    if (len < 1) return { at: mid };
     const ux = dx / len, uy = dy / len;
-    const half = Math.abs(ux) * ctx.measureText(word).width / 2 + Math.abs(uy) * 5;
-    const step = Math.min(len, FRONT_MARK_IN_PX + half);
-    return { x: f.x + ux * step, y: f.y + uy * step };
+    const step = Math.min(len, FRONT_MARK_IN_PX + WORD_HALF_HIGH_PX);
+    const runPx = Math.hypot(hi.x - lo.x, hi.y - lo.y);
+    const half = ctx.measureText(word).width / 2;
+    const markEnd = ctx.measureText(String(Math.round((a1 - a0) * 12))).width + 8 + 3;
+    const leftLow = viewerLeftIsLow(P, a0, a1, cBack, cFrontIn);
+    // Pixels from the drafter's left corner to the word's middle.
+    let fromLeft = runPx / 2;
+    if (fromLeft - half < markEnd) fromLeft = markEnd + half;
+    if (fromLeft + half > runPx - 3) return { at: mid };
+    const t = (leftLow ? fromLeft : runPx - fromLeft) / (runPx || 1);
+    return { at: { x: lo.x + (hi.x - lo.x) * t + ux * step, y: lo.y + (hi.y - lo.y) * t + uy * step } };
   }
   // THE PEDESTAL SINKS, drawn with no box (Movie, 24 Oct).
   const PEDESTAL_KINDS = Object.freeze(['pedestal', 'pedestal30']);
@@ -2662,7 +2710,14 @@ if (!window.DraftRender2D) {
   // apart. `rim` is the sink's own span along the wall.
   const SINK_RIM_DOUBLE_FT = 33 / 12, SINK_RIM_SINGLE_FT = 25 / 12;
   const SINK_RIM_DEPTH_FT = 22 / 12, SINK_LIP_FT = 1.5 / 12, SINK_DIVIDER_FT = 2 / 12, SINK_END_FT = 3 / 12;
-  function sinkBowlSpans(a0, a1, bowls, leftIsLow, inset) {
+  // `rimFt` a SINK SIZE set by hand (fixture-kinds sinkSizeIn), in place of
+  // the 33" / 25" a sink cabinet's AUTO grows up to.
+  // The file keeps only the four sizes (drawing-format.js SINK_SIZES_IN).
+  function sinkRimFtOf(fixture) {
+    const n = fixture?.kind === 'sinkbase' ? Number(fixture.sinkSize) : 0;
+    return n > 0 ? n / 12 : undefined;
+  }
+  function sinkBowlSpans(a0, a1, bowls, leftIsLow, inset, rimFt) {
     if (inset != null) {
       const lo = a0 + inset, hi = a1 - inset, w = hi - lo;
       if (bowls === 'single') return { spans: [[lo, hi]], mark: 0 };
@@ -2671,7 +2726,7 @@ if (!window.DraftRender2D) {
         mark: bowls === 'right' ? (leftIsLow ? 1 : 0) : (leftIsLow ? 0 : 1) };
     }
     const mid = (a0 + a1) / 2;
-    const rimW = Math.max(0.5, Math.min(bowls === 'single' ? SINK_RIM_SINGLE_FT : SINK_RIM_DOUBLE_FT, (a1 - a0) - 2 * SINK_END_FT));
+    const rimW = Math.max(0.5, Math.min(rimFt || (bowls === 'single' ? SINK_RIM_SINGLE_FT : SINK_RIM_DOUBLE_FT), (a1 - a0) - 2 * SINK_END_FT));
     const rim = [mid - rimW / 2, mid + rimW / 2];
     const lo = rim[0] + SINK_LIP_FT, hi = rim[1] - SINK_LIP_FT, w = hi - lo;
     if (bowls === 'single') return { spans: [[lo, hi]], mark: 0, rim };
@@ -2803,7 +2858,7 @@ if (!window.DraftRender2D) {
         });
       } else if (fx.kind === 'sinkbase' || fx.kind === 'sink') {
         const leftLow = viewerLeftIsLow(P, a0, a1, geo.backOff, geo.frontOff);
-        const bowls = sinkBowlSpans(a0, a1, sinkBowlsOf(fx), leftLow, fx.kind === 'sink' ? 0.15 : undefined);
+        const bowls = sinkBowlSpans(a0, a1, sinkBowlsOf(fx), leftLow, fx.kind === 'sink' ? 0.15 : undefined, sinkRimFtOf(fx));
         const [b0, b1] = bowls.spans[bowls.mark];
         draw(lineAt(geo, b0, b1, (geo.backOff + geo.frontOff) / 2, 0), say(a1 - a0), 'sink', fx);
       }
@@ -2836,6 +2891,12 @@ if (!window.DraftRender2D) {
   // enough to read it; a CLOSET SHELF says nothing (jb, 1 Dec 2026).
   const WOOD_FILL = 'rgba(214, 178, 122, 0.42)';
   const WOOD_PANEL_FILL = 'rgba(201, 150, 90, 0.85)';
+  // TEXT LOCKED TO THE SHEET (jb, 4 Dec 2026): MODEL's DIM / TEXT SCALE
+  // pick, LOCKED, letters the fixture words and the stair's UP / DN at the
+  // size they print at that scale, so they grow and shrink with the plan.
+  // `env.textInk` is that page's multiplier on the 9px print size; absent
+  // (every sheet, and MODEL with text FREE) it is 1 and nothing changes.
+  const textInkOf = env => (env && Number.isFinite(env.textInk) && env.textInk > 0 ? env.textInk : 1);
   function drawBuiltIn2D(ctx, fixture, env, { P, rect, a0, a1, cBack, cFront, pxPerFt }) {
     const parts = window.DraftFixtureGeometry.builtInParts(fixture);
     if (!parts) return;
@@ -2899,9 +2960,10 @@ if (!window.DraftRender2D) {
       const bay = bays[Math.floor((bays.length - 1) / 2)];
       const c = P((bay[0] + bay[1]) / 2, at(Math.max(off, 0.25)));
       ctx.fillStyle = env.FIXTURE_COLOR;
-      ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+      ctx.font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(word, c.x, c.y);
+      // ALONG THE SHELF'S LENGTH (jb, 4 Dec 2026), as its size marks run.
+      wordAlongPiece2D(ctx, P, a0, a1, cFront, word, c);
     }
     ctx.restore();
   }
@@ -2982,9 +3044,9 @@ if (!window.DraftRender2D) {
     };
     // A DOUBLE DROP-IN SINK centred on [b0, b1] along and [c0, c1] across:
     // the rim, the bowls inside it and a drain in each (the SINK CABINET's).
-    const dropInSink = (b0, b1, c0, c1, bowls) => {
+    const dropInSink = (b0, b1, c0, c1, bowls, rimFt) => {
       const left = viewerLeftIsLow(P, b0, b1, cBack, cFront);
-      const sink = sinkBowlSpans(b0, b1, bowls, left);
+      const sink = sinkBowlSpans(b0, b1, bowls, left, undefined, rimFt);
       const m = (c0 + c1) / 2;
       const rimD = Math.max(0.3, Math.min(SINK_RIM_DEPTH_FT, Math.abs(c1 - c0) - 2 / 12));
       const r0 = m - rimD / 2, r1 = m + rimD / 2;
@@ -3162,7 +3224,7 @@ if (!window.DraftRender2D) {
         // the cabinet, the bowls inside it (an equal double unless the piece
         // says one bowl or the bigger on the right, sinkBowlSpans), and a
         // drain in each. The cabinet's own box and counter line stay round it.
-        dropInSink(a0, a1, cMin, cMax, sinkBowlsOf(fixture));
+        dropInSink(a0, a1, cMin, cMax, sinkBowlsOf(fixture), sinkRimFtOf(fixture));
       }
     } else if (kind === 'tallcab') {
       // NO CROSS ANY MORE (jb, 2 Dec 2026): a plain box like the lower
@@ -3187,7 +3249,7 @@ if (!window.DraftRender2D) {
         const step = Math.min(len, FULL_HT_MARK_IN_PX);
         const nx = (c.x - mx) / len * step, ny = (c.y - my) / len * step;
         labelAlongLine2D(ctx, { x: f0.x + nx, y: f0.y + ny }, { x: f1.x + nx, y: f1.y + ny }, 'FULL HT.', {
-          offset: 0, color: env.markColor || env.FIXTURE_COLOR, font: "600 9px 'Barlow Condensed', system-ui, sans-serif",
+          offset: 0, color: env.markColor || env.FIXTURE_COLOR, font: `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`,
         });
       }
     } else if (kind === 'sink') {
@@ -3234,15 +3296,15 @@ if (!window.DraftRender2D) {
       if (pxPerFt > 6) {
         let c = toS(geo.center);
         ctx.fillStyle = env.FIXTURE_COLOR;
-        ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+        ctx.font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         const name = kind === 'fridge' || kind === 'fridge30' ? 'REF' : kind === 'washer' ? 'W' : kind === 'dryer' ? 'D' : 'DW';
         // THE FRIDGE'S MARK AT ITS FRONT (Movie, 24 Oct: "can the fridge
         // size mark be brought to the front edge of the fridge"): just
         // inside the box's inner front line, clear of the uppers' line and
-        // their mark.
-        if (name === 'REF') c = frontMarkAt(ctx, toS, geo, cFront > cBack ? cFront - inset : cFront + inset, name, c);
-        ctx.fillText(name, c.x, c.y);
+        // their mark -- and, since 4 Dec, written along that front.
+        if (name === 'REF') c = refMarkAt(ctx, P, a0, a1, cFront > cBack ? cFront - inset : cFront + inset, cBack, name, c).at;
+        wordAlongPiece2D(ctx, P, a0, a1, cFront, name, c);
       }
     } else if (kind === 'fireplace') {
       // THE GAS FIREPLACE (jb, 27 Nov 2026), on plan as a construction set
@@ -3297,9 +3359,9 @@ if (!window.DraftRender2D) {
         if (pxPerFt > 6) {
           const c = toS(geo.frame.at(centre, at(d / 2)));
           ctx.fillStyle = env.FIXTURE_COLOR;
-          ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+          ctx.font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText('GAS FP', c.x, c.y);
+          wordAlongPiece2D(ctx, P, a0, a1, cFront, 'GAS FP', c);
         }
       }
     } else if (kind === 'island') {
@@ -3369,9 +3431,9 @@ if (!window.DraftRender2D) {
       if (pxPerFt > 6) {
         const c = toS(geo.center);
         ctx.fillStyle = env.FIXTURE_COLOR;
-        ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+        ctx.font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText('PANTRY', c.x, c.y);
+        wordAlongPiece2D(ctx, P, a0, a1, cFront, 'PANTRY', c);
       }
     } else if (window.DraftFixtureGeometry?.isBuiltIn?.(fixture)) {
       drawBuiltIn2D(ctx, fixture, env, { P, rect, a0, a1, cBack, cFront, pxPerFt });
@@ -3430,9 +3492,9 @@ if (!window.DraftRender2D) {
       if (door && pxPerFt > 6) {
         const t = P(doorC, cFront + dir * 0.45);
         ctx.fillStyle = env.FIXTURE_COLOR;
-        ctx.font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+        ctx.font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(door.label, t.x, t.y);
+        wordAlongPiece2D(ctx, P, a0, a1, cFront, door.label, t);
       }
     } else if (kind === 'shower' || kind === 'stall') {
       // Shower pan: inset curb, diagonals to a centered drain.
@@ -4055,7 +4117,7 @@ if (!window.DraftRender2D) {
     if (!std.visible || (env.isPrinting && !std.printable)) return;
     const stairs = env.stairs;
     if (!stairs.length) return;
-    const font = "600 9px 'Barlow Condensed', system-ui, sans-serif";
+    const font = `600 ${9 * textInkOf(env)}px 'Barlow Condensed', system-ui, sans-serif`;
     const elev = env.elev || 0;
     const origin = toS({ x: 0, y: elev, z: 0 });
     const unit = toS({ x: 1, y: elev, z: 0 });
@@ -6052,6 +6114,7 @@ if (!window.DraftRender2D) {
     viewerLeftIsLow,
     sinkBowlSpans,
     sinkBowlsOf,
+    sinkRimFtOf,
     upperFrontOff2D,
     upperSpans2D,
     counterSpans2D,

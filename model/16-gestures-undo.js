@@ -823,6 +823,9 @@
     // square to itself: in, the roof edge stays and the rake overhangs it;
     // out past the edge, the edge comes with it (setGableWallAt, model/15).
     // It catches the faces of the walls below as it goes (loopEdgeSeek).
+    // SHIFT + CLICK ON A GABLE / EAVE WALL BAND adds it to the pick (jb, 4
+    // Dec 2026: "select mulplt gables by holding the SHIFT key").
+    if (activeTool === RESTING_TOOL && e.shiftKey && typeof wallPickShift === 'function' && wallPickShift(at)) return;
     if (activeTool === RESTING_TOOL && !e.shiftKey) {
       // THE GABLE END FIRST, THEN ITS WALL (jb, 30 Nov 2026): the roof's own
       // edge line slides the overhang, the band inside it the wall.
@@ -1945,7 +1948,21 @@
       const allHeld = allLevelsHeld(e);
       boxAllHeld = false;
       if (band.active) {
-        const raw = allHeld ? boxCatch(band.from, band.to, { all: true }) : enclosedBy(band.from, band.to);
+        // THE RECTANGLE choice on the SELECT key's pop-up (jb, 5 Dec 2026)
+        // is the WINDOW mode with the plain box's own CAD rule: left to
+        // right takes what it encloses, right to left what it crosses too,
+        // and a box over a roof's nodes and nothing whole picks those nodes.
+        const rect = selectionMode === 'window';
+        const crossing = rect && boxIsCrossing(band);
+        const raw = allHeld ? boxCatch(band.from, band.to, { crossing, all: true })
+          : crossing ? boxCatch(band.from, band.to, { crossing: true })
+          : enclosedBy(band.from, band.to);
+        const nodes = rect && !raw.length && !allHeld ? roofNodesInBox(band.from, band.to) : null;
+        if (nodes) {
+          pickRoofNodes(nodes.roof, nodes.list);
+          paint();
+          return;
+        }
         // Deduped by item. withGroup is the identity today (see its note), so
         // this is a straight copy -- kept as the shape it will need if the
         // whole-assembly question above is ever answered yes.

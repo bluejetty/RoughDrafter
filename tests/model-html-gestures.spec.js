@@ -712,6 +712,10 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // and a second way to press it makes nothing new.
             'model-undo',
             'delete', 'save', 'take-over',
+            // TEXT LOCKED / FREE beside the SCALE pick (jb, 4 Dec 2026): how
+            // big the words are drawn, kept on this computer; it authors
+            // nothing, so no absence row moves.
+            'text-lock',
             'file-new', 'file-open', 'file-save-as',
             // SAVE ONLINE / OPEN ONLINE (jb, 28 Nov 2026), shown only while
             // 3DBONES is on the pad: the ONLINE key and its card's presses.
@@ -878,6 +882,10 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             'SAVE AS TXT',   // and its backup to a .txt (Movie, 18 Oct)
             'SAVE AS ZIP',   // the drawing and everything with it in one zip (jb, 19 Nov 2026)
             'OPEN TXT',      // and the backup read back (Movie, 10 Nov)
+            // HOUSE TEXT (jb, 4 Dec 2026): the house written onto a NOTES
+            // page, and a page built into a NEW drawing's autohouse -- the
+            // TURTLE HOUSE walk and the bone's build, so no absence row moves.
+            'HOUSE TO TEXT', 'BUILD FROM TEXT',
             // THE DRIVE-THRU'S OPEN ROW (jb, 24 Nov 2026): the top bar's OPEN,
             // and the details libraries this browser keeps. Opens; draws nothing.
             'OPEN EXISTING PLAN', 'OPEN DETAIL LIBRARY',
@@ -1034,6 +1042,11 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // tag holding the building's floor areas. Both place a room tag
             // (model/08), so no absence row moves.
             'ROOM TAG', 'BUILDING AREA TAG',
+            // THE SELECT KEY'S POP-UP (jb, 5 Dec 2026: "a rectagle select i
+            // will need. too and the default arrow one as the 1st choice"):
+            // ARROW is SELECT as it was, RECTANGLE the existing WINDOW mode
+            // (renamed), so no absence row moves.
+            'ARROW', 'RECTANGLE',
             // THE SINK CHIP'S POP-UP (jb, 27 Nov 2026): "one SINK button but
             // when user scolls over offers the 4 buttons". Each arms the
             // FIXTURE tool with that sink, as the chips they replaced did, so

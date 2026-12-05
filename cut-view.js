@@ -4639,16 +4639,24 @@ if (!window.DraftCutView) {
         // 3D soffit does, and meets the heel face at the wall. Never below
         // the plate: an unraised roof keeps its plate line as soffit.
         const soffitElev = Math.max(chord.elev, eaveTop - (chord.fascia ?? ROOF_FASCIA_IN / 12));
-        const lifted = soffitElev - chord.elev > 0.01;
+        // THE ROOF'S OWN SOFFIT HEIGHT (jb, 4 Dec 2026): set, each end's
+        // soffit hangs that far off the foot of its own fascia (the board
+        // at the roof edge, the overhang's fall below the wall line), up or
+        // down, whatever the plate.
+        const liftFt = geo().roofSoffitLiftFt ? geo().roofSoffitLiftFt(chord.roof) : null;
+        const pitchOf = Number(chord.roof && chord.roof.pitch) || 0;
+        const soffitAtEnd = over => (liftFt == null ? soffitElev
+          : eaveTop - Math.max(0, over) * pitchOf / 12 - (chord.fascia ?? ROOF_FASCIA_IN / 12) + liftFt);
+        const lifted = soffitElev - chord.elev > 0.01 || liftFt != null;
         const plateLo = leftEave && lifted && overLo > 0.05 ? first.u + overLo : chord.u0;
         const plateHi = rightEave && lifted && overHi > 0.05 ? last.u - overHi : chord.u1;
         if (plateLo > chord.u0) {
-          ctx.moveTo(X(chord.u0), Y(soffitElev));
-          ctx.lineTo(X(plateLo), Y(soffitElev));
+          ctx.moveTo(X(chord.u0), Y(soffitAtEnd(overLo)));
+          ctx.lineTo(X(plateLo), Y(soffitAtEnd(overLo)));
         }
         if (plateHi < chord.u1) {
-          ctx.moveTo(X(plateHi), Y(soffitElev));
-          ctx.lineTo(X(chord.u1), Y(soffitElev));
+          ctx.moveTo(X(plateHi), Y(soffitAtEnd(overHi)));
+          ctx.lineTo(X(chord.u1), Y(soffitAtEnd(overHi)));
         }
         const ceiling = ceilingAlong(plateLo, plateHi);
         if (ceiling.length) {
@@ -9982,7 +9990,7 @@ if (!window.DraftCutView) {
     // its own overhang, the ring the ROOF plan band is drawn on), its finish
     // the nearest wall's, a hair in front of the wall behind it so a piece
     // flush with the wall below still paints over it.
-    const gablePieceFace = (roof, roofFaces, i, out, base, storey, bottom) => {
+    const gablePieceFace = (roof, roofFaces, i, out, base, storey, bottom, cap = false) => {
       const pts = roof.points || [];
       const n = pts.length;
       const overRaw = pts.map((_, k) => {
@@ -10006,6 +10014,17 @@ if (!window.DraftCutView) {
       };
       if (own && (inLine(i - 1) || inLine(i + 1))) { wa = own.a; wb = own.b; }
       if (!wa || !wb || ![wa.x, wa.z, wb.x, wb.z].every(Number.isFinite)) return null;
+      // SEEN END ON (jb, 4 Dec 2026: "how come on the sides we don't see"):
+      // the wall's near end, its thickness across, from its bottom up under
+      // the roof -- a porch's EAVE WALL/BEAM hanging free shows on the side.
+      if (cap) {
+        const near = (wa.x * dir.x + wa.z * dir.z) >= (wb.x * dir.x + wb.z * dir.z) ? wa : wb;
+        const t = geo().roofGableThickFt ? geo().roofGableThickFt(roof, i) : 5.5 / 12;
+        // out is the wall's own outward; the wall runs in from its line.
+        wa = { x: near.x, z: near.z };
+        wb = { x: near.x - out.x * t, z: near.z - out.z * t };
+        out = { x: dir.x, z: dir.z };
+      }
       const ex = wb.x - wa.x, ez = wb.z - wa.z;
       const len = Math.hypot(ex, ez);
       if (len < 0.25) return null;
@@ -10069,6 +10088,12 @@ if (!window.DraftCutView) {
           let nx = -ez / len, nz = ex / len;
           const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
           if (pointInPolygon({ x: mid.x + nx * 0.05, z: mid.z + nz * 0.05 }, pts)) { nx = -nx; nz = -nz; }
+          const ownBottomNow = geo().roofGableBottomFt ? geo().roofGableBottomFt(roof, i) : null;
+          if (Math.abs(nx * dir.x + nz * dir.z) < 0.3 && (eaveWall || ownBottomNow != null)) {
+            const capFace = gablePieceFace(roof, roofFaces, i, { x: nx, z: nz }, base, storey, ownBottomNow != null ? ownBottomNow : base, true);
+            if (capFace) out.push(capFace);
+            return;
+          }
           if (nx * dir.x + nz * dir.z < 0.3) return;
           // A GABLE WALL PIECE WITH ITS OWN BOTTOM (jb, 4 Dec 2026: "change
           // the 'bottom height' of the gable wall"): a face of its own, on
@@ -14042,10 +14067,13 @@ if (!window.DraftCutView) {
               if (shown && atEave && reach > 0.05 && Math.abs(wallU - lo.u) > 0.2
                 && lo.u >= uMin - SAME_POINT_FT && lo.u <= uMax + SAME_POINT_FT) {
                 const wallUc = Math.max(uMin, Math.min(uMax, wallU));
+                // The roof's own SOFFIT height (jb, 4 Dec 2026), off the
+                // bottom of the fascia, where one is set.
+                const soffitE = lo.e - drop + ((geo().roofSoffitLiftFt && geo().roofSoffitLiftFt(roof)) || 0);
                 ctx.strokeStyle = INK; ctx.lineWidth = 1;
                 ctx.beginPath();
-                ctx.moveTo(X(lo.u), Y(lo.e - drop));
-                ctx.lineTo(X(wallUc), Y(lo.e - drop));
+                ctx.moveTo(X(lo.u), Y(soffitE));
+                ctx.lineTo(X(wallUc), Y(soffitE));
                 ctx.stroke();
                 // GABLE CORNER treatments (board #252). Everything below is
                 // metal matching the fascia — one blended family, drawn in
