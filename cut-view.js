@@ -4807,24 +4807,16 @@ if (!window.DraftCutView) {
         // 3D soffit does, and meets the heel face at the wall. Never below
         // the plate: an unraised roof keeps its plate line as soffit.
         const soffitElev = Math.max(chord.elev, eaveTop - (chord.fascia ?? ROOF_FASCIA_IN / 12));
-        // THE ROOF'S OWN SOFFIT HEIGHT (jb, 4 Dec 2026): set, each end's
-        // soffit hangs that far off the foot of its own fascia (the board
-        // at the roof edge, the overhang's fall below the wall line), up or
-        // down, whatever the plate.
-        const liftFt = geo().roofSoffitLiftFt ? geo().roofSoffitLiftFt(chord.roof) : null;
-        const pitchOf = Number(chord.roof && chord.roof.pitch) || 0;
-        const soffitAtEnd = over => (liftFt == null ? soffitElev
-          : eaveTop - Math.max(0, over) * pitchOf / 12 - (chord.fascia ?? ROOF_FASCIA_IN / 12) + liftFt);
-        const lifted = soffitElev - chord.elev > 0.01 || liftFt != null;
+        const lifted = soffitElev - chord.elev > 0.01;
         const plateLo = leftEave && lifted && overLo > 0.05 ? first.u + overLo : chord.u0;
         const plateHi = rightEave && lifted && overHi > 0.05 ? last.u - overHi : chord.u1;
         if (plateLo > chord.u0) {
-          ctx.moveTo(X(chord.u0), Y(soffitAtEnd(overLo)));
-          ctx.lineTo(X(plateLo), Y(soffitAtEnd(overLo)));
+          ctx.moveTo(X(chord.u0), Y(soffitElev));
+          ctx.lineTo(X(plateLo), Y(soffitElev));
         }
         if (plateHi < chord.u1) {
-          ctx.moveTo(X(plateHi), Y(soffitAtEnd(overHi)));
-          ctx.lineTo(X(chord.u1), Y(soffitAtEnd(overHi)));
+          ctx.moveTo(X(plateHi), Y(soffitElev));
+          ctx.lineTo(X(chord.u1), Y(soffitElev));
         }
         const ceiling = ceilingAlong(plateLo, plateHi);
         if (ceiling.length) {
@@ -10268,7 +10260,7 @@ if (!window.DraftCutView) {
           const ownBottomNow = geo().roofGableBottomFt ? geo().roofGableBottomFt(roof, i) : null;
           if (Math.abs(nx * dir.x + nz * dir.z) < 0.3 && (eaveWall || ownBottomNow != null)) {
             const capFace = gablePieceFace(roof, roofFaces, i, { x: nx, z: nz }, base, storey, ownBottomNow != null ? ownBottomNow : base, true);
-            if (capFace) out.push(capFace);
+            if (capFace) out.push({ ...capFace, capOf: roof });
             return;
           }
           if (nx * dir.x + nz * dir.z < 0.3) return;
@@ -10281,7 +10273,7 @@ if (!window.DraftCutView) {
           // bottom (else the plate) up under the eave.
           if (ownBottom != null || eaveWall) {
             const piece = gablePieceFace(roof, roofFaces, i, { x: nx, z: nz }, base, storey, ownBottom != null ? ownBottom : base);
-            if (piece) out.push(piece);
+            if (piece) out.push({ ...piece, pieceOf: roof });
             return;
           }
           const ua = uOf(a), ub = uOf(b);
@@ -10381,7 +10373,17 @@ if (!window.DraftCutView) {
           });
         });
       });
-      return out;
+      // AN END SEEN ON THE CORNER OF A PIECE FACING THE VIEWER IS THAT
+      // PIECE'S CORNER (jb, 5 Dec 2026, TIMBER porch E1 / E4: "the corners
+      // aren't blending in the ELEVs now"). The beam's end on the side, or a
+      // gable's end on the front, stands in the face of the piece it meets
+      // at the corner, so with that piece hanging as low (or lower) it is
+      // one box: no little box of its own inside it. It stays where it
+      // hangs below the piece or stands with nothing in front to meet.
+      return out.filter(g => !g.capOf || !out.some(p => p.pieceOf === g.capOf
+        && p.loU <= g.loU + 0.05 && p.hiU >= g.hiU - 0.05
+        && Math.abs(p.face.depth - g.face.depth) < 0.1
+        && p.floor <= g.floor + 0.05));
     };
     gableInfills().forEach(g => faceGeoms.push(g));
     // THE HOUSE'S COURSING DATUM: the bottom of the sill plate on the storey
@@ -12753,8 +12755,13 @@ if (!window.DraftCutView) {
       const near = exposed.filter(g => g.depth > depth + 0.05);
       if (!near.length) return;
       const us = [...new Set(near.flatMap(g => [g.lo, g.hi]))].sort((a, b) => a - b);
+      // POLYGONS, NOT rect(): the harnesses' recording context keeps a clip
+      // only from a path it saw drawn.
+      const box = (l, t, wd, ht) => {
+        ctx.moveTo(l, t); ctx.lineTo(l + wd, t); ctx.lineTo(l + wd, t + ht); ctx.lineTo(l, t + ht); ctx.closePath();
+      };
       ctx.beginPath();
-      ctx.rect(-1e5, -1e5, 2e5, 2e5);
+      box(-1e5, -1e5, 2e5, 2e5);
       for (let i = 0; i + 1 < us.length; i += 1) {
         const a = us[i], b = us[i + 1], m = (a + b) / 2;
         const over = near.filter(g => g.lo <= m && g.hi >= m);
@@ -12762,7 +12769,7 @@ if (!window.DraftCutView) {
         // The house's sill plate over its concrete is the foundation pass's too.
         const top = Math.max(...over.map(g => (g.garage ? g.topE : Math.max(g.topE, fdn.wallTop))));
         const x0 = X(a), x1 = X(b), y0 = Y(top), y1 = Y(fdn.grade);
-        ctx.rect(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
+        box(Math.min(x0, x1), Math.min(y0, y1), Math.abs(x1 - x0), Math.abs(y1 - y0));
       }
       ctx.clip('evenodd');
     };
@@ -12921,7 +12928,15 @@ if (!window.DraftCutView) {
     [
       ...wallItems,
       ...roofFills.map(fill => ({ depth: fill.depth, go: () => paintRoof(fill) })),
-      ...deckPieces.map(band => ({ depth: band.depth, deck: true, go: () => paintDeckBand(band) })),
+      // A deck round the far side of the house is clipped off the nearer
+      // foundation, like the deck stairs (jb, 5 Dec 2026, TIMBER E3: two
+      // white squares in the foundation wall once the front deck sat lower).
+      ...deckPieces.map(band => ({ depth: band.depth, deck: true, go: () => {
+        ctx.save();
+        clipBehindFoundation(band.depth);
+        paintDeckBand(band);
+        ctx.restore();
+      } })),
       ...railingItems,
       ...ponyItems,
       ...deckStairItems,
@@ -14244,9 +14259,7 @@ if (!window.DraftCutView) {
               if (shown && atEave && reach > 0.05 && Math.abs(wallU - lo.u) > 0.2
                 && lo.u >= uMin - SAME_POINT_FT && lo.u <= uMax + SAME_POINT_FT) {
                 const wallUc = Math.max(uMin, Math.min(uMax, wallU));
-                // The roof's own SOFFIT height (jb, 4 Dec 2026), off the
-                // bottom of the fascia, where one is set.
-                const soffitE = lo.e - drop + ((geo().roofSoffitLiftFt && geo().roofSoffitLiftFt(roof)) || 0);
+                const soffitE = lo.e - drop;
                 ctx.strokeStyle = INK; ctx.lineWidth = 1;
                 ctx.beginPath();
                 ctx.moveTo(X(lo.u), Y(soffitE));
@@ -14442,7 +14455,9 @@ if (!window.DraftCutView) {
     // bounds, so that occluder's edge line is left whole. Far decks first,
     // so a nearer deck still laps a farther one.
     const deckOccluders = [...allSpans, ...rimBands,
-      ...fdnGeoms.map(g => ({ lo: g.lo, hi: g.hi, depth: g.depth, top: g.topE, bottom: g.baseE }))];
+      // The sill plate over the concrete stands with it, as in the stair pass below.
+      ...fdnGeoms.map(g => ({ lo: g.lo, hi: g.hi, depth: g.depth, bottom: g.baseE,
+        top: g.garage ? g.topE : Math.max(g.topE, fdn.wallTop) }))];
     deckPieces.slice().sort((a, b) => a.depth - b.depth).forEach(band => {
       const near = deckOccluders.filter(o => o.depth > band.depth + SAME_POINT_FT
         && o.hi > band.lo + SAME_POINT_FT && o.lo < band.hi - SAME_POINT_FT
