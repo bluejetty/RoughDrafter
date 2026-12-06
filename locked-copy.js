@@ -16,8 +16,11 @@
 //          at, from, drafterEmail }. Plain, not sealed: it is theirs.
 //   sheets    (when the drawing had a REAL ESTATE PLAN) its pages as the
 //          drafter arranged them, drawn when the copy was made: [{ w, h
-//          (paper inches), src (PNG/JPEG data URL), thumb }]. Plain: they
-//          are what the customer is meant to see (jb, 4 Dec 2026).
+//          (paper inches), src (PNG/JPEG data URL), thumb, parts }]. Plain:
+//          they are what the customer is meant to see (jb, 4 Dec 2026).
+//          `parts` (6 Dec 2026): the page item by item, so the customer can
+//          change its 3D views, logo, title block and STYLE
+//          (viewer/realestate-sheet.js); their picks ride in customer.sheet.
 // So the 3D page shows the house straight from `view`, and ROUGH-DRAFTER
 // can only turn it back into a drawing with the code on its NOTES pad.
 //
@@ -118,8 +121,16 @@
   // email } from SETTINGS, for EMAIL TO DRAFTER on the 3D page.
   async function lock({ saved, built, print, code, drafter, sheets }) {
     if (!code) throw new Error('No code on the pad.');
+    // A customer's copy says nothing of the drawing's walls: the faces go
+    // without the wall and area each came from (house-mesh wallRef,
+    // gableRef, area: SAVE TO DRAWING's, the drafter's own house only).
+    const bare = built && Array.isArray(built.faces) ? { ...built, faces: built.faces.map(f => {
+      if (!f || !(f.wallRef || f.gableRef || f.area)) return f;
+      const { wallRef, gableRef, area, ...rest } = f;
+      return rest;
+    }) } : built;
     const view = {
-      built,
+      built: bare,
       print: print || null,
       planTurn: saved && saved.planTurn,
       projectInfo: (() => {
@@ -151,7 +162,16 @@
     const list = obj && Array.isArray(obj.sheets) ? obj.sheets : [];
     return list.filter(pg => pg && goodPic(pg.src)
       && Number(pg.w) > 0 && Number(pg.w) <= 48 && Number(pg.h) > 0 && Number(pg.h) <= 48)
-      .slice(0, MAX_SHEETS).map(pg => ({ w: Number(pg.w), h: Number(pg.h), src: pg.src, thumb: goodPic(pg.thumb) ? pg.thumb : pg.src }));
+      .slice(0, MAX_SHEETS).map(pg => {
+        const out = { w: Number(pg.w), h: Number(pg.h), src: pg.src, thumb: goodPic(pg.thumb) ? pg.thumb : pg.src };
+        // THE PAGE IN PARTS (jb, 6 Dec 2026), for the customer's own 3D
+        // view, logo, title block and STYLE: checked by the 3D page's
+        // viewer/realestate-sheet.js before anything in it is drawn.
+        const S = typeof window !== 'undefined' ? window.DraftViewerSheet : null;
+        const parts = pg.parts && S ? S.cleanParts(pg.parts) : null;
+        if (parts) out.parts = parts;
+        return out;
+      });
   }
 
   // What the 3D page shows: { built, print, planTurn, projectInfo }.

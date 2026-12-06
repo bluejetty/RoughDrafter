@@ -2603,6 +2603,7 @@
         paintHalfLevelGhost();
         paintCeilingGhost();
         paintBasementFoundationGhost();
+        paintElectricBase();
         // The room shapes with the flooring they lay, under the walls so
         // their fill stops it at the face. No floor is laid on its own any
         // more (jb, 27 Nov 2026: a toilet used to tile its room with a grid
@@ -2648,6 +2649,10 @@
         paintStructure();
         paintBeamsBelow();
         paintBeamsAbove();
+        // THE ELECTRIC SYMBOLS (jb, 6 Dec 2026), model/31: every device on
+        // a level's ELECTRIC card, the smoke and CO alarms on its FLOOR PLAN
+        // too -- over the geometry, under the dimensions and the selection.
+        window.ModelElectric?.paint();
         // THE SUPER NODES, over the geometry they mark (desk furniture:
         // never on a sheet, never in a PRINTSCREEN).
         paintSuperNodes();

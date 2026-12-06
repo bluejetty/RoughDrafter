@@ -135,7 +135,7 @@
       // it in once the house is still.
       let look = LOOK;
       const RSx = window.DraftRenderStyle;
-      if (RSx && RSx.of(LOOK.style).brush && state.painter.kind === 'plain') {
+      if (RSx && (RSx.of(LOOK.style).brush || RSx.of(LOOK.style).views) && state.painter.kind === 'plain') {
         const now = performance.now();
         const moving = now - (state.lastAsk || 0) < 350;
         state.lastAsk = now;
@@ -146,6 +146,8 @@
         }
       }
       keepAboveGround();
+      // Which way the house faces, for things set round it (DALI's figures).
+      LOOK.frontYaw = frontYaw();
       state.lastDrawn = state.painter.render(state.camera, look, size);
       state.frames += 1;
       // The spot is remembered for next time (spot-memory.js).
@@ -251,27 +253,57 @@
     state.camera = { ...c, pitch: Math.asin(Math.max(-1, s)) * 180 / Math.PI };
   }
 
-  function applyView() {
-    const plane = cutPlane();
+  // The faces to show for a background: `grassAt` is grade when SCENE
+  // stands the house in the ground (sceneGrade()), else null. The 3D page's
+  // REAL ESTATE sheet asks for its own (a window in SCENE while the viewer
+  // is on WHITE, or the other way round).
+  function shownFor(grassAt) {
+    let plane = cutPlane();
+    // SCENE's PLAN cut stops at the grass: the house stands in the ground,
+    // so a cut lower down would open a gap between the grass and the cut
+    // walls. Down there it looks into the basement from grade.
+    if (plane && grassAt != null && plane.axis === 'y' && plane.keepBelow && plane.value < grassAt + 0.02) plane = { ...plane, value: grassAt + 0.02 };
     const off = state.holoOff;
     let list = state.faces.filter(f => (!f.group || !state.hidden.has(f.group)) && !(f.hologram && off.has(f.hologram)));
-    if (plane) list = list.map(f => clipFace(f, plane)).filter(Boolean);
     // SCENE (backdrop.js, jb 6 Dec 2026: "for the one with the trees and
     // grass can we not show anything under the 'site' surface"): the house
-    // stands in the ground, so the dirt and all below grade are left out.
-    const buried = sceneGrade();
-    state.sceneOn = buried != null;
+    // stands in the ground. The dirt is not drawn; a see-through skirt round
+    // the ground's edge hides what is below grade from outside (house-mesh.js
+    // sceneRim), and the grass hides the rest from above. What is down in
+    // the house's hole and its WINDOW WELLS is seen (jb, 6 Dec 2026: "the
+    // window well has the green in it should show the hole with the
+    // gravel"; the basement read as grass when the floors were cut off).
+    // The holes cut by hand keep their dirt sides.
+    const buried = grassAt;
+    let rim = [];
+    if (buried != null && state.dirt && !state.hidden.has('ground')) {
+      let lo = state.dirt.bottom;
+      list.forEach(f => f.pts.forEach(q => { if (q.y < lo) lo = q.y; }));
+      rim = window.DraftMirrorView.mirrorFaces(window.DraftHouseMesh.sceneRim(state.dirt, lo - 1), mirrorCentre(), 1, state.mirror.z);
+    }
+    if (plane) list = list.map(f => clipFace(f, plane)).filter(Boolean);
     // EXPORT still writes the whole house as cut, below grade too: SCENE is
     // only how it is shown.
-    state.exportable = list;
-    if (buried != null) list = list.filter(f => f.kind !== 'dirt').map(f => clipFace(f, { axis: 'y', value: buried, keepBelow: false })).filter(Boolean);
+    const exportable = list;
+    if (buried != null) {
+      list = list.filter(f => f.kind !== 'dirt' || f.hole);
+      list.push(...(plane ? rim.map(f => clipFace(f, plane)).filter(Boolean) : rim));
+    }
     // The dirt under the grass is a solid: its cut face is brown and
     // hatched, not the poché of a wall (house-mesh.js dirtCaps). It is cut
     // unmirrored and mirrored after (mirror-view.js).
-    if (plane && buried == null && state.dirt && !state.hidden.has('ground')) {
+    if (plane && (buried == null || plane.axis !== 'y') && state.dirt && !state.hidden.has('ground')) {
       const M = window.DraftMirrorView, c = mirrorCentre(), sz = state.mirror.z;
       list.push(...M.mirrorFaces(window.DraftHouseMesh.dirtCaps(state.dirt, M.unmirrorPlane(plane, c, 1, sz)), c, 1, sz));
     }
+    return { list, exportable, plane };
+  }
+
+  function applyView() {
+    const grassAt = sceneGrade();
+    state.sceneOn = grassAt != null;
+    const { list, exportable, plane } = shownFor(grassAt);
+    state.exportable = exportable;
     state.shown = list;
     LOOK.section = !!plane;
     if (state.painter) state.painter.setFaces(list);
@@ -356,6 +388,7 @@
     state.stack = built.stack;
     state.name = name || 'drawing';
     state.bounds = built.bounds;
+    window.DraftViewerCamera.setReach(built.bounds);
     state.dirt = built.dirt || null;
     state.groups = built.groups || [];
     // Back where this house was last turned round to (spot-memory.js), or
@@ -518,7 +551,9 @@
     return C.aimAt(c, { x: t.x + (m.x - t.x) * f, y: t.y + (m.y - t.y) * f, z: t.z + (m.z - t.z) * f });
   }
 
-  function fit() {
+  // `view` (optional) { turn, pitch, fill }: another angle than the house's
+  // own start, as SHOW ONLY looks down into a suite.
+  function fit(view) {
     if (!state.faces.length) return;
     let lo = { x: Infinity, y: Infinity, z: Infinity }, hi = { x: -Infinity, y: -Infinity, z: -Infinity };
     // On the house: the GROUND (grass and dirt) is a margin round it, not part of it.
@@ -527,7 +562,7 @@
       hi = { x: Math.max(hi.x, p.x), y: Math.max(hi.y, p.y), z: Math.max(hi.z, p.z) };
     }));
     // From the same front-and-a-bit-of-the-side angle the house opens at.
-    state.camera = startCamera({ lo, hi });
+    state.camera = startCamera({ lo, hi }, stageAspect(), view);
     redraw();
   }
 
@@ -537,10 +572,11 @@
   // is turned) to the camera with a bit of the right-hand side showing,
   // the drone a little above eye height looking slightly down.
   const START = Object.freeze({ turn: 25, pitch: 12, fill: 0.8 });
-  function startCamera(bounds = state.bounds, aspect = stageAspect()) {
+  function startCamera(bounds = state.bounds, aspect = stageAspect(), view = START) {
     if (!bounds) return state.camera;
-    const base = { target: { x: 0, y: 0, z: 0 }, yaw: (frontYaw() + START.turn + 360) % 360, pitch: START.pitch, dist: 100, fov: 40 };
-    return withLens(window.DraftViewerCamera.frame(base, bounds, aspect, START.fill));
+    const v = { ...START, ...(view || {}) };
+    const base = { target: { x: 0, y: 0, z: 0 }, yaw: (frontYaw() + v.turn + 360) % 360, pitch: v.pitch, dist: 100, fov: 40 };
+    return withLens(window.DraftViewerCamera.frame(base, bounds, aspect, v.fill));
   }
   function home(draw = true) {
     if (!state.bounds) return state.camera;
@@ -685,6 +721,8 @@
     // A bone spent in a drafter tab, or dripped in, shows here too.
     window.addEventListener('storage', e => { if (e.key === 'draft-bone-wallet' && !$('export').hidden) showExportToll(); });
     window.addEventListener('draft-bones-changed', () => { if (!$('export').hidden && !exporting) showExportToll(); });
+    // REALISTIC's photos (backdrop.js) come after the first picture: paint again.
+    window.addEventListener('draft-backdrop-photo', () => redraw());
   }
 
   // ── PRINT MODEL ────────────────────────────────────────────────────────
@@ -1029,7 +1067,9 @@
   // slides the house across the picture, in parts of its width and height
   // (jb, 3 Dec 2026: the REAL ESTATE PLAN's slid 3D view) for this picture
   // only -- the camera handed back is unslid.
-  function picture(w, h, camera, preset, look, shift) {
+  // opts.canvas: the canvas itself back instead of a PNG (the customer's
+  // REAL ESTATE PLAN draws it straight onto its sheet, realestate-sheet.js).
+  function picture(w, h, camera, preset, look, shift, opts) {
     const W = Math.max(16, Math.min(4096, Math.round(w))), H = Math.max(16, Math.min(4096, Math.round(h)));
     const cam = goodCamera(camera) ? camera : presetCamera(preset || 'front-left', W / H);
     // shift.x/y: the camera panned (its eye moves too, so the house is seen
@@ -1044,8 +1084,21 @@
     const size = lx || ly ? { W, H, full: { W, H, x: -lx * W, y: -ly * H } } : { W, H };
     const canvas = document.createElement('canvas');
     const painter = window.DraftPaintCanvas.create(canvas);
-    painter.setFaces(state.shown);
-    painter.render(shot, { ...LOOK, background: '#ffffff', edges: true, ambient: 0.5, ...(look || {}) }, size);
+    // A SHEET WINDOW'S OWN LOOK (jb, 6 Dec 2026: "when i click on the 3D
+    // view to change it lets allow all the styles to change cartoon, rainy,
+    // realistic, artists etc"): its style, background and weather, whatever
+    // the viewer itself is showing. SCENE stands the house in the ground.
+    const want = { ...LOOK, background: '#ffffff', edges: true, ambient: 0.5, flash: null, ...(look || {}) };
+    const RSp = window.DraftRenderStyle, BDp = window.DraftBackdrop;
+    const sceneWanted = want.backdrop === 'scene' || !!(RSp && RSp.of(want.style).scene);
+    const grade = state.dirt && Number.isFinite(state.dirt.top) ? state.dirt.top - 0.01 : null;
+    const faces = !look || !(look.style || look.backdrop) || (sceneWanted && grade != null) === !!state.sceneOn
+      ? state.shown : shownFor(sceneWanted ? grade : null).list;
+    painter.setFaces(faces);
+    const paintIt = () => painter.render(shot, want, size);
+    if (look && look.weather && BDp && BDp.withWeather) BDp.withWeather(look.weather, paintIt);
+    else paintIt();
+    if (opts && opts.canvas) return { canvas, camera: cam };
     return { png: canvas.toDataURL('image/png'), camera: cam };
   }
 
@@ -1193,9 +1246,112 @@
         document.querySelectorAll('button[data-backdrop]').forEach(b => { b.disabled = own; });
       };
       ownBack();
+      // GRASS (jb, 6 Dec 2026: "maybe in the REALISTIC model they can
+      // change the grass"): shown while REALISTIC stands on SCENE.
+      const gg = $('grass-group');
+      if (gg && BD.GRASSES) {
+        BD.GRASSES.forEach(g => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.dataset.grass = g.id; b.textContent = g.label; b.title = g.label + ' lawn';
+          b.addEventListener('click', () => { BD.setGrass(g.id); showGrass(); redraw(); });
+          gg.appendChild(b);
+        });
+      }
+      // WEATHER (jb, 6 Dec 2026: "RAINY / FRESH SNOW"), beside it.
+      const wg = $('weather-group');
+      if (wg && BD.WEATHERS) {
+        BD.WEATHERS.forEach(w => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.dataset.weather = w.id; b.textContent = w.label; b.title = w.label;
+          b.addEventListener('click', () => { BD.setWeather(w.id); showGrass(); redraw(); });
+          wg.appendChild(b);
+        });
+      }
+      const showGrass = () => {
+        if (!gg) return;
+        const on = !!(RSb && RSb.of(LOOK.style).photo && LOOK.backdrop === 'scene');
+        gg.hidden = !on; $('grass-label').hidden = !on;
+        gg.querySelectorAll('button').forEach(b => b.classList.toggle('lit', b.dataset.grass === BD.grass()));
+        if (wg) {
+          wg.hidden = !on; $('weather-label').hidden = !on;
+          if ($('sound')) $('sound').hidden = !(on && BD.weather() === 'rain');
+          wg.querySelectorAll('button').forEach(b => b.classList.toggle('lit', b.dataset.weather === BD.weather()));
+        }
+      };
+      showGrass();
+      document.querySelectorAll('button[data-backdrop]').forEach(b => b.addEventListener('click', showGrass));
+      // LIGHTNING in RAINY (jb, 6 Dec 2026: "not that often and use a
+      // different each time ... more than 12 seconds"): a strike every 12
+      // to 30 seconds, a new bolt each time, flickering twice; then "maybe
+      // a couple 10 seconds apart": now and then a quick one follows.
+      let strikes = 0, quick = 0;
+      // THUNDER (jb, 6 Dec 2026: "lets do it for fun, let have sound toggled
+      // ON"): made on the spot (no sound files), later and softer the
+      // further off the strike. Browsers keep sound shut until the first
+      // click or tap, so it starts then.
+      const SOUND_KEY = 'draft-viewer-sound';
+      let soundOn = true, audio = null;
+      try { soundOn = localStorage.getItem(SOUND_KEY) !== 'off'; } catch (e) { /* private window */ }
+      const wake = () => {
+        if (audio || !(window.AudioContext || window.webkitAudioContext)) return;
+        try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+      };
+      window.addEventListener('pointerdown', wake, { once: true, capture: true });
+      window.addEventListener('keydown', wake, { once: true, capture: true });
+      const thunder = near => {
+        if (!soundOn || !audio) return;
+        if (audio.state === 'suspended') audio.resume();
+        const sr = audio.sampleRate, len = 3.5 + 3 * (1 - near), N = Math.floor(sr * len);
+        const buf = audio.createBuffer(1, N, sr), d = buf.getChannelData(0);
+        // brown noise, with slow swells for the rolling rumble
+        let last = 0;
+        const swells = [0, 0.4 + Math.random() * 0.8, 1.2 + Math.random() * 1.5, 2.4 + Math.random() * 2];
+        for (let i = 0; i < N; i += 1) {
+          const t = i / sr;
+          last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+          let env = Math.exp(-t / (0.9 + 1.4 * (1 - near)));
+          swells.forEach((s0, k) => { if (k && t > s0) env += 0.5 * Math.exp(-(t - s0) / 0.7) * (1 - Math.exp(-(t - s0) / 0.08)); });
+          const attack = 1 - Math.exp(-t / (0.01 + 0.25 * (1 - near)));
+          d[i] = last * 3.5 * env * attack;
+        }
+        const src = audio.createBufferSource(), lp = audio.createBiquadFilter(), g = audio.createGain();
+        src.buffer = buf;
+        lp.type = 'lowpass'; lp.frequency.value = 140 + 700 * near * near;
+        g.gain.value = 0.25 + 0.95 * near * near;
+        src.connect(lp); lp.connect(g); g.connect(audio.destination);
+        src.start(audio.currentTime + 0.25 + 5 * (1 - near));
+      };
+      state.thunder = thunder;   // for the tests
+      const sb = $('sound');
+      const showSound = () => { if (sb) { sb.textContent = soundOn ? 'SOUND ON' : 'SOUND OFF'; sb.classList.toggle('lit', soundOn); } };
+      if (sb) sb.addEventListener('click', () => {
+        soundOn = !soundOn;
+        try { localStorage.setItem(SOUND_KEY, soundOn ? 'on' : 'off'); } catch (e) { /* private window */ }
+        wake(); showSound();
+      });
+      showSound();
+      const storm = () => {
+        setTimeout(() => {
+          const on = RSb && RSb.of(LOOK.style).photo && LOOK.backdrop === 'scene' && BD.weatherShown() === 'rain'
+            && !document.hidden && state.painter && state.painter.kind === 'plain' && !state.lowRes;
+          if (on) {
+            const seed = 1 + (Math.random() * 1e9 | 0), near = Math.random(), at = Math.random();
+            strikes += 1;
+            const set = f => { LOOK.flash = f; redraw(); };
+            set({ seed, near, at, glow: 1 });
+            setTimeout(() => set(null), 110);
+            setTimeout(() => set({ seed, near, at, glow: 0.7 }), 220);
+            setTimeout(() => set(null), 330);
+            thunder(near);
+          }
+          storm();
+        }, quick-- > 0 ? 8000 + Math.random() * 4000 : (Math.random() < 0.3 ? (quick = 1 + (Math.random() < 0.4 ? 1 : 0), 15000) : 14000 + Math.random() * 18000));
+      };
+      storm();
       document.querySelectorAll('[data-style]').forEach(b => b.addEventListener('click', () => {
         pick(readFor(LOOK.style));
         ownBack();
+        showGrass();
         settle();
       }));
     }

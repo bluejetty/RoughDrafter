@@ -951,6 +951,22 @@ if (!window.DraftDrawingFormat) {
   // have 3d Window yet so COLOR won't show anywhere yet"* -- and a field with
   // no renderer to disagree with is the cheapest possible place to be strict.
   const finishColour = raw => (HEX.test(String(raw ?? '')) ? String(raw).toLowerCase() : null);
+  // A WALL PIECE'S PANEL LAYOUT (jb, 6 Dec 2026): rows per storey (1-4,
+  // default 2), joint shift dx/dy in feet (within 4 ft), gap shade 0.1-0.9
+  // (default 0.6). Departures only; none at all is no key.
+  const panelLayoutRecord = raw => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    const rows = Number(raw.rows);
+    if ([1, 3, 4].includes(rows)) out.rows = rows;
+    ['dx', 'dy'].forEach(k => {
+      const v = Number(raw[k]);
+      if (Number.isFinite(v) && Math.abs(v) > 1e-4) out[k] = Math.max(-4, Math.min(4, Math.round(v * 9600) / 9600));
+    });
+    const g = Number(raw.gap);
+    if (Number.isFinite(g) && Math.abs(g - 0.6) > 1e-3) out.gap = Math.max(0.1, Math.min(0.9, Math.round(g * 100) / 100));
+    return Object.keys(out).length ? out : null;
+  };
   // THE NUMBERED FINISH A PIECE WEARS (jb, 6 Dec 2026: FINISH 1, FINISH 2 ...,
   // finish-list.js). A whole number from 1 to 99, or nothing.
   const finishNumber = raw => {
@@ -1121,6 +1137,11 @@ if (!window.DraftDrawingFormat) {
       return { ...(id ? { id } : {}), finishId, pts,
         ...(spNo ? { finishNo: spNo } : {}), ...(spColor ? { color: spColor } : {}) };
     }).filter(Boolean);
+    // PANEL LAYOUT (jb, 6 Dec 2026): the wall piece's panel rows, joint
+    // shift and gap shade (wall-types.js normalizePanelLayout).
+    // Kept here rather than read off window.DraftWallTypes (see above); the
+    // same rule as wall-types.js normalizePanelLayout.
+    const panel = panelLayoutRecord(wall?.panelLayout);
     return {
       ...(base ? { finish: base } : {}),
       ...(baseNo ? { finishNo: baseNo } : {}),
@@ -1135,6 +1156,7 @@ if (!window.DraftDrawingFormat) {
       ...(Object.keys(sides).length ? { sideFinishes: sides } : {}),
       ...(Object.keys(sideNos).length ? { sideFinishNos: sideNos } : {}),
       ...(Object.keys(sideColors).length ? { sideColors } : {}),
+      ...(panel ? { panelLayout: panel } : {}),
       ...(specials.length ? { finishSpecials: specials } : {}),
     };
   };
@@ -1709,6 +1731,13 @@ if (!window.DraftDrawingFormat) {
         // ITS COLOUR (jb, 29 Nov 2026), '#rrggbb'; absent is white.
         ...(typeof roof?.fasciaColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.fasciaColor)
           ? { fasciaColor: roof.fasciaColor.toLowerCase() } : {}),
+        // ITS SOFFIT'S OWN COLOUR and THE ROOF'S COLOUR (jb, 6 Dec 2026, SAVE
+        // TO DRAWING from the 3D EXT FINISH panel), '#rrggbb'; absent is the
+        // fascia's colour (PFM) and slate.
+        ...(typeof roof?.soffitColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.soffitColor)
+          ? { soffitColor: roof.soffitColor.toLowerCase() } : {}),
+        ...(typeof roof?.roofColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.roofColor)
+          ? { roofColor: roof.roofColor.toLowerCase() } : {}),
         // ITS SOFFIT'S MATERIAL (jb, 30 Nov 2026), a word off wall-types'
         // SOFFIT_FINISHES; absent is the vented PFM soffit.
         ...(typeof roof?.soffitFinish === 'string' && /^[a-z0-9_-]{1,40}$/i.test(roof.soffitFinish)
@@ -2186,8 +2215,15 @@ if (!window.DraftDrawingFormat) {
   // argument as the derived bank, and the same failure avoided -- a stored
   // link can be orphaned when its anchor goes, a derived one cannot exist to
   // be.
-  const DEVICE_WALL_KINDS = ['outlet', 'switch', 'vanity', 'stove-outlet', 'dryer-outlet'];
-  const DEVICE_POINT_KINDS = ['pot', 'fan', 'chandelier', 'smoke', 'co-smoke', 'floor-ac', 'ceiling-ac'];
+  // jb's legend joins them (6 Dec 2026, electric-symbols.js KINDS): the WALL
+  // MOUNTED LIGHT, the LED UNDERCABINET LIGHT and the four jacks ride a wall;
+  // the CEILING MOUNTED LIGHT, the VENT FAN and the VENT FAN / LIGHT hang on
+  // the ceiling. `pot` is his RECESSED LIGHT, `vanity` the light bar over a
+  // sink, `stove-outlet` / `dryer-outlet` his 220V.
+  const DEVICE_WALL_KINDS = ['outlet', 'switch', 'vanity', 'stove-outlet', 'dryer-outlet',
+    'wall-light', 'undercab', 'tel', 'cable', 'lan', 'jack'];
+  const DEVICE_POINT_KINDS = ['pot', 'fan', 'chandelier', 'smoke', 'co-smoke', 'floor-ac', 'ceiling-ac',
+    'light', 'vent-fan', 'fan-light'];
   // Life safety rides its own layer so a drafter switching the electric off to
   // work on something else cannot make the smokes vanish from a sheet.
   const DEVICE_SAFETY_KINDS = ['smoke', 'co-smoke'];

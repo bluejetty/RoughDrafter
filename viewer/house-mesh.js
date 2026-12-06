@@ -35,6 +35,9 @@
     floor: [196, 164, 120],
     // TILE flooring: white (jb, 30 Nov 2026), its grout grid painted on.
     tile: [246, 246, 242],
+    // MAPLE HARDWOOD, a suite's floors seen alone (jb, 6 Dec 2026): pale
+    // honey maple.
+    maple: [226, 190, 140],
     slab: [184, 184, 178],
     // Shingles dark grey / slate (jb, 29 Nov 2026).
     roof: [74, 80, 88],
@@ -88,6 +91,10 @@
     shake: [168, 136, 100], ledgestone: [112, 118, 124], ashlar: [128, 133, 138],
     roundstone: [118, 122, 128], fieldstone: [104, 110, 116], brick: [166, 88, 66],
     pfm: [246, 246, 243],
+    // PANEL (jb, 6 Dec 2026): PFM charcoal, wood natural cedar -- the first
+    // of each one's colours (wall-types.js PANEL_COLOURS).
+    panel_pfm: [60, 64, 70], panel_pfm_batten: [60, 64, 70], panel_pfm_solid: [60, 64, 70],
+    panel_wood: [185, 135, 90], panel_wood_batten: [185, 135, 90], panel_wood_solid: [185, 135, 90],
   });
   // What a hologram's faces are mixed toward, by its file's colour (the same
   // order as hologram.js COLOURS: blue first). A suite keeps the house's own.
@@ -97,6 +104,11 @@
   ]);
 
   const num = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+  // A ROOF'S OWN COLOUR (jb, 6 Dec 2026, SAVE TO DRAWING from the 3D EXT
+  // FINISH panel): `roofColor` on the roof record, else the slate it has
+  // always been.
+  const roofRgb = roof => (roof && typeof roof.roofColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.roofColor)
+    ? hexRgb(roof.roofColor) : COLOURS.roof);
   const hexRgb = hex => {
     const v = parseInt(String(hex).slice(1), 16);
     return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
@@ -320,7 +332,7 @@
     if (!o || (h.type !== 'door' && h.type !== 'overhead')) return null;
     const U = frame.u, N = frame.n;
     const a = frame.at(h.t0, mid, h.y0), b = frame.at(h.t1, mid, h.y0);
-    const door = { ax: a.x, az: a.z, bx: b.x, bz: b.z, y0: h.y0, y1: h.y1 };
+    const door = { ax: a.x, az: a.z, bx: b.x, bz: b.z, y0: h.y0, y1: h.y1, ...(h.fenId ? { fenId: h.fenId } : {}) };
     const flipH = o.hingeFlip === true;
     return {
       opens: o,
@@ -904,6 +916,7 @@
       const piece = f.stackPiece || (f.type === 'window'
         ? (stackedPieces.get(String(wall.id)) || []).find(p => p.own && p.f === f) : null);
       return { t0: c - width / 2, t1: c + width / 2, y0, y1: Math.min(floor + head + rise, top),
+        fenId: f.id != null && !f.stackPiece ? String(f.id) : null,
         openTop: !!(piece && !piece.hasHead), openBottom: !!(piece && !piece.hasSill),
         depth: f.type === 'window' && !f.stackPiece ? depthBands.get(String(f.id)) || null : null,
         type: f.type === 'door' ? (f.garage ? 'overhead' : 'door') : 'window',
@@ -1107,11 +1120,12 @@
     const SPECIAL_STEP_FT = 0.25;
     function specialsOf(wall, floor) {
       if (wall.gableOf || !Array.isArray(wall.finishSpecials) || !Number.isFinite(floor)) return [];
-      return wall.finishSpecials.map(sp => {
+      return wall.finishSpecials.map((sp, i) => {
         const pts = (Array.isArray(sp && sp.pts) ? sp.pts : [])
           .map(q => ({ t: Number(q && q.s), y: floor + Number(q && q.h) }))
           .filter(q => Number.isFinite(q.t) && Number.isFinite(q.y));
-        return pts.length >= 3 && sp.finishId ? { id: sp.finishId, pts, color: sp.color || null } : null;
+        return pts.length >= 3 && sp.finishId ? { id: sp.finishId, pts, color: sp.color || null, no: sp.finishNo || null,
+          area: `s:${wall.id}:${sp.id ?? i}` } : null;
       }).filter(Boolean);
     }
     const insidePts = (pts, t, y) => {
@@ -1122,6 +1136,34 @@
       }
       return hit;
     };
+    // ── WHERE A PANEL FINISH'S JOINTS GO (jb, 6 Dec 2026) ───────────────
+    // Every skin face along a wall carries its piece's frame -- corner to
+    // corner (the wall's ends plus half its thickness, as the elevations lay
+    // it out), sill plate, ceiling line, top -- and the piece's own
+    // panelLayout, so whatever it wears (a PANEL the drafter chose or one a
+    // customer picks in EXT FINISH) the painter can place the joints
+    // (finish-texture.js panelOf). `tex` is the along-the-wall frame a
+    // customer's PANEL is painted in.
+    function panelFrameOf(wall, lines, head) {
+      if (!WT || !WT.panelLayout || !lines || !wall || !wall.start || !wall.end) return null;
+      const len = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
+      if (!(len > 1e-6)) return null;
+      const half = (WT.wallThicknessFt ? WT.wallThicknessFt(wall) : 0) / 2;
+      return {
+        sa: -half, sb: len + half, sill: lines.sill, plate: lines.plate,
+        head: Number.isFinite(head) ? head : lines.plate,
+        set: WT.normalizePanelLayout ? WT.normalizePanelLayout(wall.panelLayout) : null,
+        tex: { ax: { x: (wall.end.x - wall.start.x) / len, z: (wall.end.z - wall.start.z) / len }, ox: wall.start.x, oz: wall.start.z },
+      };
+    }
+    function wallRefOf(wall, side, floor, lines, top, ta, tb, end) {
+      if (!wall || !wall.start || !wall.end) return null;
+      const len = Math.hypot(wall.end.x - wall.start.x, wall.end.z - wall.start.z);
+      if (!(len > 1e-6)) return null;
+      return { id: String(wall.id), side, floor, sill: lines.sill, plate: lines.plate, head: top, ta, tb,
+        ox: wall.start.x, oz: wall.start.z, ux: (wall.end.x - wall.start.x) / len, uz: (wall.end.z - wall.start.z) / len,
+        ...(end ? { end: true } : {}) };
+    }
     function finishSkin(wall, frame, bottom, top, paint, holes, floor, bodyFrom) {
       if (PRINT || !frame || !paint || !WT || !WT.finishById) return;
       const lines = paint.lines;
@@ -1133,11 +1175,20 @@
         if (!out) return;
         // A side with its own finish wears it over the whole face (lo is the
         // right of the stored line, hi the left).
-        const wall = WT.sideWall ? WT.sideWall(asBuilt, side === 'hi' ? 'left' : 'right') : asBuilt;
+        const sideName = side === 'hi' ? 'left' : 'right';
+        const wall = WT.sideWall ? WT.sideWall(asBuilt, sideName) : asBuilt;
         const bands = Array.isArray(wall.finishBands) ? wall.finishBands : [];
         const specials = specialsOf(wall, floor);
         const ta = E[side][0], tb = E[side][1];
         if (!(tb - ta > 0.05)) return;
+        // WHICH WALL AND WHICH OF ITS AREAS each skin face is (jb, 6 Dec
+        // 2026, SAVE TO DRAWING on the 3D EXT FINISH panel): the wall, the
+        // face's side, its heights and the line it runs along, and on each
+        // face the finish-list.js key of the area it wears (w: the wall, b:
+        // a band, s: a special, h: the heel band, f: a side's own finish).
+        const ref = wallRefOf(asBuilt, sideName, floor, lines, top, ta, tb);
+        const baseKey = WT.sideFinishOf && WT.sideFinishOf(asBuilt, sideName) ? `f:${asBuilt.id}:${sideName}` : `w:${asBuilt.id}`;
+        const panelFrame = panelFrameOf(asBuilt, lines, top);
         // Is each end an OUTSIDE corner (this face runs past the other)?
         // A free end (wearFreeEnds) is an outside corner both ways: the
         // skin runs on round it to meet the end's own skin.
@@ -1167,24 +1218,25 @@
           .map(v => Math.round(v * 1e4) / 1e4))].sort((a, b) => a - b);
         const Y = clean(ys, bottom, top), T = clean(ts, ta, tb);
         const baseAt = (t, y) => {
-          if (heelOn && y >= lines.plate) return { id: heelId, color: wall.heelColor || null };
+          if (heelOn && y >= lines.plate) return { id: heelId, color: wall.heelColor || null, no: wall.heelFinishNo || null, area: `h:${asBuilt.id}` };
           for (let i = bands.length - 1; i >= 0; i -= 1) {
             const band = bands[i];
             const r = WT.bandRange ? WT.bandRange(band, lines) : null;
             const sp = WT.bandSpan ? WT.bandSpan(band, ta, tb) : { lo: ta, hi: tb };
             if (r && sp && y >= r.lo && y < r.hi && t >= sp.lo && t < sp.hi) {
-              return { id: band.finishId, color: band.color || (band.finishNo ? null : wall.finishColor) || null };
+              return { id: band.finishId, color: band.color || (band.finishNo ? null : wall.finishColor) || null, no: band.finishNo || null,
+                area: `b:${asBuilt.id}:${i}` };
             }
           }
-          return { id: wall.finish || WT.DEFAULT_FINISH_ID, color: wall.finishColor || null };
+          return { id: wall.finish || WT.DEFAULT_FINISH_ID, color: wall.finishColor || null, no: wall.finishNo || null, area: baseKey };
         };
         // The last shape laid wins, as the elevations paint them.
         const finishAt = (t, y) => {
           for (let i = specials.length - 1; i >= 0; i -= 1) {
             if (insidePts(specials[i].pts, t, y)) {
               const under = baseAt(t, y);
-              return { id: specials[i].id, color: specials[i].color || null, special: true,
-                thickIn: Number(WT.finishById(under.id).thicknessIn) || 0 };
+              return { id: specials[i].id, color: specials[i].color || null, no: specials[i].no, special: true,
+                thickIn: Number(WT.finishById(under.id).thicknessIn) || 0, area: specials[i].area };
             }
           }
           return baseAt(t, y);
@@ -1200,8 +1252,8 @@
             const f = finishAt((a + b) / 2, (y0 + y1) / 2);
             const last = runs[runs.length - 1];
             if (last && last.id === f.id && last.color === f.color && !!last.special === !!f.special
-              && last.thickIn === f.thickIn) last.b = b;
-            else runs.push({ a, b, id: f.id, color: f.color, special: !!f.special, thickIn: f.thickIn });
+              && last.thickIn === f.thickIn && (last.no || null) === (f.no || null) && last.area === f.area) last.b = b;
+            else runs.push({ a, b, id: f.id, color: f.color, no: f.no || null, special: !!f.special, thickIn: f.thickIn, area: f.area });
           }
           runs.forEach(run => {
             const th = run.special
@@ -1221,10 +1273,15 @@
             const textured = run.id !== 'pfm' && (WT.finishTextureOn ? WT.finishTextureOn(run.id) : true);
             for (let k = n0; k < faces.length; k += 1) {
               faces[k].finish = run.id;
-              if (!textured) continue;
+              // ITS FINISH NUMBER (jb, 6 Dec 2026, finish-list.js), for the
+              // 3D EXT FINISH panel's CHANGE FINISH n.
+              if (run.no) faces[k].finishNo = run.no;
+              if (ref) { faces[k].wallRef = ref; faces[k].area = run.area; }
               const nn = normalOf(faces[k].pts);
               if (Math.abs(nn.y) > 0.7) continue;
               const alongN = Math.abs(nn.x * frame.n.x + nn.z * frame.n.z) > 0.7;
+              if (alongN && panelFrame) faces[k].panelFrame = panelFrame;
+              if (!textured) continue;
               faces[k].tex = { ax: alongN ? frame.u : frame.n, ox: wall.start.x, oz: wall.start.z };
             }
           });
@@ -1256,7 +1313,15 @@
       const lines = paint.lines;
       const heelId = heelFinishOf(worn);
       const heelOn = !!heelId && top > lines.plate + 0.01;
-      const finishAt = y => (heelOn && y >= lines.plate ? { id: heelId, color: worn.heelColor || null } : WT.finishAtFt(worn, y, lines));
+      const bandsOf = Array.isArray(worn.finishBands) ? worn.finishBands : [];
+      const baseKey = WT.sideFinishOf && WT.sideFinishOf(wall, pick[1]) ? `f:${wall.id}:${pick[1]}` : `w:${wall.id}`;
+      const finishAt = y => {
+        if (heelOn && y >= lines.plate) return { id: heelId, color: worn.heelColor || null, no: worn.heelFinishNo || null, area: `h:${wall.id}` };
+        const f = WT.finishAtFt(worn, y, lines);
+        const i = f.band ? bandsOf.indexOf(f.band) : -1;
+        return { id: f.id, color: f.color, no: f.no, area: i >= 0 ? `b:${wall.id}:${i}` : baseKey };
+      };
+      const ref = wallRefOf(wall, pick[1], null, lines, top, null, null, true);
       const ys = [bottom, top];
       if (heelOn) ys.push(lines.plate);
       (Array.isArray(worn.finishBands) ? worn.finishBands : []).forEach(band => {
@@ -1287,8 +1352,8 @@
           if (!(y1 - y0 > 1e-3)) continue;
           const f = finishAt((y0 + y1) / 2);
           const last = pieces[pieces.length - 1];
-          if (last && last.id === f.id && last.color === f.color) last.y1 = y1;
-          else pieces.push({ y0, y1, id: f.id, color: f.color });
+          if (last && last.id === f.id && last.color === f.color && (last.no || null) === (f.no || null) && last.area === f.area) last.y1 = y1;
+          else pieces.push({ y0, y1, id: f.id, color: f.color, no: f.no || null, area: f.area });
         }
         // Each piece a box its finish's thickness deep out from the end,
         // as wide as the wall body; the side skins run on over its sides.
@@ -1308,6 +1373,8 @@
           for (let i = n0; i < faces.length; i += 1) {
             const f = faces[i];
             f.finish = pc.id;
+            if (pc.no) f.finishNo = pc.no;
+            if (ref) { f.wallRef = ref; f.area = pc.area; }
             if (body.group != null) f.group = body.group;
             if (!textured(pc.id)) continue;
             const nn = normalOf(f.pts);
@@ -1606,6 +1673,61 @@
         counts.tileFloors = (counts.tileFloors || 0) + 1;
       });
     }
+    // ── A SUITE ON ITS OWN WEARS ITS FLOORS (jb, 6 Dec 2026, SHOW ONLY on
+    // a suite: "fill the floor in the 'maple hardwood' (except wcs white
+    // tile)"). A suite file has no floor of its own (its building's slabs
+    // carry it), so seen alone it stood on nothing. Every room its walls
+    // close (geometry-2d's roomLoops, the rooms the plan's WC tiler finds)
+    // gets a floor level with the bottom of its doorways (jb: "the floor
+    // will go at level of bottom of doorways right?"), the door threshold
+    // over its storey's floor: maple strips, or white 1 ft tile
+    // in a WC -- a room with a toilet, tub, shower or stall in it, as the
+    // plan tiles it, or one whose room tag says WC / BATH / ENSUITE /
+    // POWDER. A room tag laying its own TILE keeps it on top. Only for
+    // buildAlone (opts.suiteFloors); never on a print.
+    if (opts.suiteFloors && !PRINT && G && G.roomLoops) {
+      const FG = window.DraftFixtureGeometry;
+      const allWalls = (env.walls() || []).filter(w => w && w.start && w.end && (w.view || 'plan') === 'plan');
+      const tags = env.roomTags ? env.roomTags() : [];
+      const fixtures = (env.fixtures ? env.fixtures() : []).filter(fx => fx && WET_KINDS.has(fx.kind));
+      const levelIds = [...new Set(allWalls.map(w => w.levelId))];
+      levelIds.forEach(levelId => {
+        const below = levelId === 1 ? null : levelById[levelId];
+        if (!below && levelId !== 1) return;
+        const top = (below ? below.floorTop : fdn.slabTop) + THRESHOLD_FT;
+        if (!Number.isFinite(top)) return;
+        const walls = allWalls.filter(w => w.levelId === levelId);
+        let loops = [];
+        try { loops = G.roomLoops(walls.map(w => ({ start: w.start, end: w.end }))); } catch (e) { loops = []; }
+        if (!loops.length) return;
+        const inside = (p, loop) => p && G.pointInLoop(p, loop.points);
+        const smallestRound = p => loops.filter(l => inside(p, l)).sort((a, b) => a.area - b.area)[0] || null;
+        const wet = new Set();
+        fixtures.filter(fx => Number(fx.levelId) === Number(levelId)).forEach(fx => {
+          let g = null;
+          try { g = FG && FG.fixtureGeometry(walls, fx); } catch (e) { g = null; }
+          const l = g && g.center ? smallestRound(g.center) : null;
+          if (l) wet.add(l);
+        });
+        tags.filter(t => Number(t.levelId) === Number(levelId) && WET_ROOM_NAME.test(String(t.name || ''))).forEach(t => {
+          const l = smallestRound(t.at);
+          if (l) wet.add(l);
+        });
+        const floorIds = new Set((Array.isArray(saved.floors) ? saved.floors : []).filter(f => f && f.levelId === levelId).map(f => f.id));
+        const holes = (Array.isArray(saved.surfaceOpenings) ? saved.surfaceOpenings : [])
+          .filter(o => o && o.hostType === 'floor' && floorIds.has(o.hostId) && Array.isArray(o.points) && o.points.length >= 3)
+          .map(o => o.points.map(p => ({ x: p.x, z: p.z })));
+        const n0 = faces.length;
+        loops.forEach(loop => {
+          const ring = loop.points.map(p => ({ x: p.x, z: p.z }));
+          const look = wet.has(loop) ? { kind: 'tileFloor', colour: COLOURS.tile, finish: FLOOR_TILE }
+            : { kind: 'woodFloor', colour: COLOURS.maple, finish: FLOOR_MAPLE };
+          faces.push(...roomFloorFaces(ring, holes, top, look));
+          counts.suiteFloors = (counts.suiteFloors || 0) + 1;
+        });
+        mark(n0, levelId === 1 ? 'fdn' : `L${levelId}`);
+      });
+    }
     function floorOne(floor) {
       const pts = (floor && floor.points) || [];
       if (pts.length < 3 || floor.levelId < 0) return;
@@ -1761,8 +1883,8 @@
         const poly = face.points || [];
         if (poly.length < 3) return;
         const pts = poly.map(p => ({ x: p.x, y: eave + G.roofFaceRise(face, p, roof.pitch || 4), z: p.z }));
-        if (PRINT) sheetSlab(pts, Math.max(PRINT.minFt, PRINT_ROOF_FT), 'roof', COLOURS.roof, faces);
-        else { const f = { pts, kind: 'roof', colour: COLOURS.roof, twoSided: true }; faces.push(f); sheets.push(f); }
+        if (PRINT) sheetSlab(pts, Math.max(PRINT.minFt, PRINT_ROOF_FT), 'roof', roofRgb(roof), faces);
+        else { const f = { pts, kind: 'roof', colour: roofRgb(roof), twoSided: true, roofId: String(roof.id) }; faces.push(f); sheets.push(f); }
       });
       if (list.length) {
         counts.roofs += 1;
@@ -1810,6 +1932,8 @@
         return r && r.lo < plate - 0.5 && r.hi >= plate - 0.5 ? { ...band, toTop: true } : band;
       });
       const atPlate = WT.finishAtFt({ ...wall, finishBands: bands }, plate - 0.01, lines);
+      const atIdx = atPlate.band ? bands.indexOf(atPlate.band) : -1;
+      const atArea = atIdx >= 0 ? `b:${wall.id}:${atIdx}` : `w:${wall.id}`;
       const own = id => (id && WT.finishById(id).id === id ? id : null);
       const lowId = own(wall.heelFinish), highId = own(wall.gableFinish);
       // The pattern runs along the wall from the wall's own start, as its
@@ -1817,12 +1941,17 @@
       const tex = { ax: { x: wx0 / wLen0, z: wz0 / wLen0 }, ox: wall.start.x, oz: wall.start.z };
       return {
         tex,
+        // The wall's panel joints carry on up the gable (finishSkin).
+        panel: panelFrameOf(wall, lines, plate + 60),
         // Out past the wall below, no wall climbs under the heel band here,
         // so the gable keeps its rectangle as well as its triangle.
         away: best.off > 1,
         cut: base + Math.max(0, raise),
-        low: { id: lowId || atPlate.id, colour: lowId ? finishColour(lowId, wall.heelColor || null) : finishColour(atPlate.id, atPlate.color) },
-        high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, wall.gableColor || null) : finishColour(atPlate.id, atPlate.color) },
+        wallId: String(wall.id),
+        low: { id: lowId || atPlate.id, colour: lowId ? finishColour(lowId, wall.heelColor || null) : finishColour(atPlate.id, atPlate.color),
+          no: (lowId ? wall.heelFinishNo : atPlate.no) || null, area: lowId ? `h:${wall.id}` : atArea, part: 'low' },
+        high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, wall.gableColor || null) : finishColour(atPlate.id, atPlate.color),
+          no: (highId ? wall.gableFinishNo : atPlate.no) || null, area: highId ? `g:${wall.id}` : atArea, part: 'high' },
       };
     };
     // ── WHAT THE WALLS UNDER AN EAVE BOARD WEAR (jb, 2 Dec 2026) ─────────
@@ -2086,7 +2215,7 @@
         const surf = tin ? { tris: tin.tris, at: (x, z) => grade + tin.heightAt(x, z) / 12 } : null;
         const low = surf ? Math.min(top, ...tin.tris.flat().map(v => grade + v.h / 12)) : top;
         dirt = { box, edge, top, bottom: low - deep, surf,
-          rings: [...houses, ...handHoles, ...wellHoles], handHoles };
+          rings: [...houses, ...handHoles, ...wellHoles], handHoles, houses, wellHoles };
         groundFaces(dirt, faces);
         dirtFaces(dirt, faces);
         mark(n0, 'ground');
@@ -2535,6 +2664,32 @@
   const TILE_LIFT_FT = 1 / 4 / 12;
   const FLOOR_TILE = Object.freeze({ id: 'floor_tile', name: 'TILE', pattern: 'floortile',
     params: Object.freeze([{ key: 'tileIn', in: 12 }, { key: 'jointIn', in: 3 / 16 }]) });
+  // A suite's floors (buildAlone): maple strips, 2 1/4" wide, along the
+  // room's square side; WCs in the tile above. Level with the doorways'
+  // bottoms (buildHouse's THRESHOLD_FT).
+  const FLOOR_MAPLE = Object.freeze({ id: 'floor_maple', name: 'MAPLE HARDWOOD', pattern: 'hardwood',
+    params: Object.freeze([{ key: 'boardIn', in: 2.25 }, { key: 'pieceIn', in: 48 }]) });
+  const WET_KINDS = new Set(['toilet', 'tub', 'shower', 'stall']);
+  const WET_ROOM_NAME = /\b(W\.?C|BATH|BATHROOM|ENSUITE|ENS|POWDER)(?![A-Z])/i;
+  function roomFloorFaces(ring, holes, top, look) {
+    const R2 = window.DraftRender2D;
+    const n = ring.length;
+    let k = 0;
+    try { if (R2 && R2.squareSideOf) k = R2.squareSideOf(ring); } catch (e) { k = 0; }
+    const o = ring[k], q = ring[(k + 1) % n];
+    const len = Math.hypot(q.x - o.x, q.z - o.z) || 1;
+    const ax = { x: (q.x - o.x) / len, z: (q.z - o.z) / len };
+    const tex = { ax, ay: { x: -ax.z, z: ax.x }, ox: o.x, oz: o.z };
+    const box = l => ({ x0: Math.min(...l.map(p => p.x)), x1: Math.max(...l.map(p => p.x)), z0: Math.min(...l.map(p => p.z)), z1: Math.max(...l.map(p => p.z)) });
+    const rb = box(ring);
+    const inRoom = holes.filter(h => { const hb = box(h); return hb.x0 < rb.x1 && hb.x1 > rb.x0 && hb.z0 < rb.z1 && hb.z1 > rb.z0; });
+    const dress = f => ({ ...f, kind: look.kind, colour: look.colour, finish: look.finish, tex, seams: undefined });
+    if (!inRoom.length) {
+      const pts = ring.map(p => ({ x: p.x, y: top, z: p.z }));
+      return [dress({ pts: planArea(pts) < 0 ? pts : pts.reverse() })];
+    }
+    return planRegion([ring], inRoom).map(t => ({ ...dress(flatFace(t, top, true, look.kind, look.colour)), seams: t.map(() => true) }));
+  }
   function tileFloorFaces(ring, holes, top) {
     const R2 = window.DraftRender2D;
     const n = ring.length;
@@ -2659,19 +2814,36 @@
     const { edge, top, bottom } = dirt;
     planRegion([edge], dirt.rings).forEach(t => out.push(flatFace(t, bottom, false, 'dirt', COLOURS.dirt)));
     // Out of the ground on its edge; into the hole on a hole's.
-    const sides = (ring, outward) => {
-      const ccw = planArea(ring) > 0;
-      ring.forEach((p, i) => {
-        const q = ring[(i + 1) % ring.length];
-        if (Math.hypot(q.x - p.x, q.z - p.z) < 1e-6) return;
-        // Left of p->q in plan, for a ring planArea calls positive.
-        let n = { x: -(q.z - p.z), z: q.x - p.x };
-        if (ccw !== outward) n = { x: -n.x, z: -n.z };
-        alongSurface(p, q, dirt.surf, top).forEach(([a, b]) => out.push(dirtSide(a, b, bottom, a.y, { x: -n.x, z: -n.z }, b.y)));
-      });
-    };
-    sides(edge, true);
-    (dirt.handHoles || []).forEach(h => sides(h, false));
+    dirtRing(dirt, edge, true, bottom).forEach(f => out.push(f));
+    (dirt.handHoles || []).forEach(h => dirtRing(dirt, h, false, bottom).forEach(f => out.push({ ...f, hole: true })));
+  }
+  // The upright dirt faces round one ring, from the grass down to `bottom`:
+  // out of the ground on its edge (`outward`), into the hole on a hole's.
+  function dirtRing(dirt, ring, outward, bottom) {
+    const out = [];
+    const ccw = planArea(ring) > 0;
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      if (Math.hypot(q.x - p.x, q.z - p.z) < 1e-6) return;
+      // Left of p->q in plan, for a ring planArea calls positive.
+      let n = { x: -(q.z - p.z), z: q.x - p.x };
+      if (ccw !== outward) n = { x: -n.x, z: -n.z };
+      alongSurface(p, q, dirt.surf, dirt.top).forEach(([a, b]) => out.push(dirtSide(a, b, bottom, a.y, { x: -n.x, z: -n.z }, b.y)));
+    });
+    return out;
+  }
+  // SCENE'S EDGE OF THE GROUND (jb, 6 Dec 2026): the grass ends at the
+  // property line but SCENE paints its green on to the horizon, with no
+  // dirt drawn. A see-through skirt round the ground's edge, from the grass
+  // down past the bottom of everything (`bottom`), hides what is below
+  // grade from outside, as the ground would: the painters draw it in the
+  // background (mask) and only its front (noBack). The house's own holes,
+  // its window wells and the holes cut by hand stay open, so what is down
+  // in them is seen.
+  function sceneRim(dirt, bottom) {
+    if (!dirt || !dirt.edge || dirt.edge.length < 3) return [];
+    return dirtRing(dirt, dirt.edge, true, bottom).map(f => ({ pts: f.pts, kind: 'rim', colour: f.colour,
+      mask: true, noBack: true, group: 'ground', seams: f.pts.map(() => true) }));
   }
   // An upright face of dirt from p to q, turned to face `out` (plan), the
   // hatch running along it.
@@ -3518,7 +3690,7 @@
     const heights = {};
     SHELL_HEIGHT_KEYS.forEach(key => { heights[key] = host[key]; });
     const moved = H.placed(at, H.parts(at).existing);
-    const built = build({ ...moved, holograms: [], ...heights }, { inner: true, levels });
+    const built = build({ ...moved, holograms: [], ...heights }, { inner: true, levels, suiteFloors: true });
     built.faces.forEach(f => { f.hologram = `alone:${holo.id}`; });
     return { faces: built.faces, counts: built.counts, bounds: boundsOf(built.faces), dirt: null };
   }
@@ -3784,7 +3956,9 @@
     // vented PFM soffit in the fascia's colour unless another is picked,
     // which wears its own finish colour (and texture, where it has one).
     const soffitId = WTs && WTs.soffitFinishIdOf ? WTs.soffitFinishIdOf(roof) : 'pfm';
-    const soffitColour = soffitId === 'pfm' ? fasciaColour : (FINISH_COLOURS[soffitId] || fasciaColour);
+    // A soffit colour of its own (jb, 6 Dec 2026, SAVE TO DRAWING): `soffitColor`.
+    const soffitPicked = typeof roof.soffitColor === 'string' && /^#[0-9a-f]{6}$/i.test(roof.soffitColor) ? hexRgb(roof.soffitColor) : null;
+    const soffitColour = soffitPicked || (soffitId === 'pfm' ? fasciaColour : (FINISH_COLOURS[soffitId] || fasciaColour));
     const soffitFinish = soffitId === 'pfm' ? VENTED_SOFFIT
       : (WTs.finishById && WTs.finishById(soffitId).id === soffitId ? soffitId : null);
     // A BOARD IN A WALL FINISH IS THAT FINISH (jb, 1 Dec 2026, TIMBER's
@@ -4185,13 +4359,13 @@
           const last = r + 2 === ds.length;
           for (let k = 0; k < k1; k += 1) {
             faces.push({ pts: [P(k, ds[r]), P(k + 1, ds[r]), P(k + 1, ds[r + 1]), P(k, ds[r + 1])],
-              kind: 'roof', colour: COLOURS.roof, twoSided: true, lip: true, seams: [true, k + 1 < k1, !last, k > 0] });
+              kind: 'roof', colour: roofRgb(roof), roofId: String(roof.id), twoSided: true, lip: true, seams: [true, k + 1 < k1, !last, k > 0] });
           }
         }
         // The shingles' own edge, turned down at the lip.
         for (let k = 0; k < k1; k += 1) {
           faces.push({ pts: [P(k, outFt), P(k + 1, outFt), P(k + 1, outFt, -SHINGLE_EDGE_FT), P(k, outFt, -SHINGLE_EDGE_FT)],
-            kind: 'roof', colour: COLOURS.roof, twoSided: true, lip: true, seams: [true, k + 1 < k1, false, k > 0] });
+            kind: 'roof', colour: roofRgb(roof), roofId: String(roof.id), twoSided: true, lip: true, seams: [true, k + 1 < k1, false, k > 0] });
         }
         // The drip edge: its face 1/4" off the board's, down 2" over it,
         // its top tucked 3/8" under the shingles (so its edge is never inked
@@ -4405,9 +4579,14 @@
                 && (WTt && WTt.finishTextureOn ? WTt.finishTextureOn(w.id) : true);
               for (let k = n0; k < out.length; k += 1) {
                 out[k].wears = w.id;
-                if (!textured) continue;
-                const nn = normalOf(out[k].pts);
+                if (w.no) out[k].finishNo = w.no;
+                // Its wall and area (SAVE TO DRAWING, ext-finish.js).
+                out[k].gableRef = { id: wear.wallId, part: w.part };
+                out[k].area = w.area;
+                  const nn = normalOf(out[k].pts);
                 if (Math.abs(nn.x * inward.x + nn.z * inward.z) < 0.7) continue;
+                if (wear.panel) out[k].panelFrame = wear.panel;
+                if (!textured) continue;
                 out[k].finish = w.id;
                 out[k].tex = wear.tex;
               }
@@ -4580,5 +4759,5 @@
       f.refl = { ax, grade };
     });
   }
-  window.DraftHouseMesh = Object.freeze({ build, buildAlone, dirtCaps, DIRT_FT, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame, fasciaStandOutFt });
+  window.DraftHouseMesh = Object.freeze({ build, buildAlone, dirtCaps, sceneRim, DIRT_FT, normalOf, triangulate, COLOURS, GLASS_SHOW, GLASS_REFLECT, wallFootprint, wallFrame, fasciaStandOutFt });
 })();

@@ -132,7 +132,9 @@
       #print-fit.warn, #print-toll.warn { color: var(--warn); }
       /* EXT FINISH (ext-finish.js): big, touch-first. */
       #extfin-hl { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
-      #extfin.panel { width: min(340px, calc(100% - 32px)); }
+      /* Ends above the WALK / DRONE bar at the foot of the stage, so UNDO
+         at its foot is never under it (it scrolls instead). */
+      #extfin.panel { width: min(340px, calc(100% - 32px)); max-height: calc(100% - 96px); }
       #extfin .pick { background: rgba(255,255,255,0.08); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
       #extfin .pick b { display: block; font-size: 20px; letter-spacing: 0.03em; }
       #extfin .pick small { font-size: 14px; opacity: 0.85; }
@@ -142,12 +144,19 @@
       #extfin-order[hidden] { display: none; }
       #extfin .seg button.on, #extfin .mat.on { background: var(--chip-lit); color: var(--chip-lit-ink); }
       #extfin .head { font-size: 12px; letter-spacing: 0.14em; opacity: 0.75; margin: 6px 0 5px; border-bottom: 1px solid rgba(255,255,255,0.18); padding-bottom: 3px; }
-      #extfin-mats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 6px; }
+      #extfin-mats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
       #extfin .mat { height: 50px; border-radius: 6px; border: 2px solid rgba(255,255,255,0.2); color: #fff;
-        font-size: 12px; font-weight: 800; display: flex; align-items: flex-end; justify-content: center; padding: 0 2px 3px;
+        font-size: 11px; font-weight: 800; display: flex; align-items: flex-end; justify-content: center; padding: 0 2px 3px;
         text-shadow: 0 1px 2px #000; }
       #extfin .mat.on { outline: 3px solid var(--chip-lit); outline-offset: -1px; }
       #extfin-colours { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 4px; }
+      #extfin-nos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 6px; }
+      #extfin-nos[hidden], #extfin-nos-head[hidden] { display: none; }
+      #extfin .fno { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center;
+        margin: 0; padding: 5px 2px; min-height: 44px; border-radius: 6px; font-size: 11px; line-height: 1.1; }
+      #extfin .fno small { font-size: 9px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+      #extfin .fno-dot { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.5); }
+      #extfin .fno.on { background: var(--chip-lit); color: var(--chip-lit-ink); }
       #extfin .sw { aspect-ratio: 1; min-height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,0.35); padding: 0; }
       #extfin .sw.on { border: 4px solid var(--chip-lit); box-shadow: 0 0 0 3px var(--bar), 0 0 0 5px var(--chip-lit); }
       #extfin-split-add { width: 100%; margin: 0 0 6px; padding: 10px 4px; }
@@ -156,9 +165,15 @@
       #extfin-split-on button { margin: 0; padding: 8px 4px; font-size: 18px; min-height: 42px; }
       #extfin-split-del { font-size: 13px !important; padding: 8px 8px !important; }
       #extfin-split-at { min-width: 0; text-align: center; font-size: 18px; font-weight: 700; border-radius: 6px; border: 0; padding: 6px; }
+      #extfin-panel[hidden], #extfin-panel-layout[hidden], #extfin-panel-gaprow[hidden] { display: none; }
+      #extfin-panel-shift { display: grid; grid-template-columns: repeat(4, 44px) 1fr; gap: 6px; margin-bottom: 4px; }
+      #extfin-panel-shift button { margin: 0; padding: 8px 4px; font-size: 16px; min-height: 42px; }
+      #extfin-panel-at { display: block; font-size: 13px; opacity: 0.85; margin-bottom: 6px; }
       #extfin .foot { display: flex; gap: 6px; }
       /* YOUR CHOICES: a customer's SAVE / EMAIL TO DRAFTER (ext-finish.js). */
       #extfin-mine { margin-top: 10px; }
+      #extfin-drawing { margin-top: 10px; }
+      #extfin-drawing button { width: 100%; margin: 0; padding: 11px 4px; font-size: 15px; }
       #extfin-mine .row { display: flex; gap: 6px; }
       #extfin-mine .row button { flex: 1; margin: 0; padding: 11px 4px; font-size: 15px; }
       #extfin-send label, #drafter-ask label { display: block; font-size: 13px; letter-spacing: 0.06em; margin: 6px 0 2px; opacity: 0.85; }
@@ -169,7 +184,7 @@
       #extfin .foot button { flex: 1; margin: 0; padding: 10px 4px; }
       @media (max-width: 900px) and (max-aspect-ratio: 1/1) {
         #extfin.panel { top: auto; bottom: 0; left: 0; right: 0; width: 100%; max-height: 62%; border-radius: 16px 16px 0 0; z-index: 30; }
-        #extfin-mats { grid-template-columns: repeat(6, 1fr); }
+        #extfin-mats { grid-template-columns: repeat(7, 1fr); }
         #extfin-colours { grid-template-columns: repeat(8, 1fr); gap: 8px; }
       }
       .panel .foot button { margin-left: 6px; }
@@ -463,6 +478,12 @@
           padding-left: 6px; padding-right: 6px; text-align: left; white-space: normal; line-height: 1.15;
         }
         body:not([data-embed="1"]) #artist-wrap { position: static; display: flex; flex-direction: column; }
+        /* GRASS: under BACKGROUND, while REALISTIC stands on SCENE. */
+        #grass-group, #grass-label, #weather-group, #weather-label, #sound[hidden] { display: none; }
+        body:not([data-embed="1"]) #sound { margin-top: 5px; padding-left: 6px; padding-right: 6px; text-align: left; font-size: 13px; }
+        body:not([data-embed="1"]) #grass-group:not([hidden]), body:not([data-embed="1"]) #weather-group:not([hidden]) { display: flex; flex-direction: column; gap: 5px; }
+        body:not([data-embed="1"]) #grass-label:not([hidden]), body:not([data-embed="1"]) #weather-label:not([hidden]) { display: block; margin-top: 8px; }
+        body:not([data-embed="1"]) #grass-group > button, body:not([data-embed="1"]) #weather-group > button { padding-left: 6px; padding-right: 6px; text-align: left; font-size: 13px; }
         /* The artist's name goes on its own line under ARTIST. */
         body:not([data-embed="1"]) #artist-pick { display: block; font-size: 0.8em; opacity: 0.85; }
         body:not([data-embed="1"]) #artist-pick::before { content: none !important; }
@@ -568,6 +589,22 @@
       }
       body[data-rplan="open"]:not([data-embed="1"]) #bone-say { left: auto; right: 0; transform: none; }
       #rplan-said.warn { color: #a33a26; }
+      /* CHANGE SHEET (jb, 6 Dec 2026): the customer's own 3D view, logo,
+         title block and STYLE. The page drawn on a canvas; a panel of big,
+         soft choices on the right (along the bottom on a phone). */
+      #rplan-canvas { display: block; width: 100%; height: 100%; }
+      body[data-rplan-edit="1"] #rplan-desk { cursor: default; }
+      #rplan-panel {
+        flex: none; width: 250px; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+        background: #183a63; font-size: 14px;
+      }
+      #rplan-panel h3 { margin: 6px 0 0; font-size: 13px; letter-spacing: 0.1em; opacity: 0.8; font-weight: 600; }
+      #rplan-panel .rp-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+      #rplan-panel button { font-size: 14px; padding: 6px 10px; border-radius: 8px; }
+      #rplan-panel h4 { margin: 2px 0 0; font-size: 11px; letter-spacing: 0.1em; opacity: 0.65; font-weight: 600; }
+      #rplan-panel .rp-note { margin: 0; font-size: 13px; line-height: 1.35; opacity: 0.85; }
+      #rplan-panel .rp-wide { width: 100%; }
+      #rplan-edit.lit { box-shadow: 0 0 0 2px var(--chip-lit); }
       /* A WIDE SCREEN: the picture of page 1 in the right bar, no PLAN button. */
       @media (min-aspect-ratio: 1/1) and (min-width: 820px) {
         body:not([data-embed="1"]) #rplan-thumb { display: flex; }
@@ -583,6 +620,7 @@
         #rplan .rp-bar h2 { font-size: 19px; }
         #rplan .rp-bar button { font-size: 15px; padding: 5px 11px; }
         #rplan-said { bottom: 60px; max-width: calc(100% - 28px); }
+        #rplan-panel { width: auto; max-height: 42vh; order: -1; }
         /* Upright phone: with two or more pages their strip runs along the
            bottom, so the bone sits just above it, at the desk's bottom right. */
         body[data-rplan="open"]:not([data-embed="1"]):not([data-rplan-pages="1"]) #bone-foot { bottom: 122px; right: 12px; }
@@ -655,6 +693,8 @@
             <button type="button" role="menuitem" data-style="hopper" title="Edward Hopper: hard low sunlight, long shadows, quiet flat colour">HOPPER</button>
             <button type="button" role="menuitem" data-style="lichtenstein" title="Pop art: flat primary colours, shade in comic dots, heavy black lines">LICHTENSTEIN</button>
             <button type="button" role="menuitem" data-style="escher" title="M. C. Escher: a black-and-white engraving, shade cut in fine lines">ESCHER</button>
+            <button type="button" role="menuitem" data-style="picasso" title="Pablo Picasso, cubist: the house broken into shards seen from several sides at once (a fun one)">PICASSO</button>
+            <button type="button" role="menuitem" data-style="dali" title="Salvador Dali, surrealist: the house melting like wax on a bare dream plain (a fun one)">DALI</button>
           </span>
         </span>
       </span>
@@ -666,6 +706,13 @@
         <button type="button" data-backdrop="slate" title="Slate grey">SLATE</button>
         <button type="button" data-backdrop="lightgrey" title="Light grey">LIGHT GREY</button>
         <button type="button" data-backdrop="white" class="lit" title="White">WHITE</button>
+        <!-- GRASS (jb, 6 Dec 2026): REALISTIC's lawn, from his photos. -->
+        <span class="gl" id="grass-label" hidden>GRASS</span>
+        <span id="grass-group" role="group" aria-label="Grass" hidden></span>
+        <!-- WEATHER (jb, 6 Dec 2026): SUNNY, RAINY, FRESH SNOW in REALISTIC. -->
+        <span class="gl" id="weather-label" hidden>WEATHER</span>
+        <span id="weather-group" role="group" aria-label="Weather" hidden></span>
+        <button type="button" id="sound" class="lit" title="Thunder in RAINY" hidden>SOUND ON</button>
       </span>
       </div>
       <!-- THE LENS (lens.js, jb 29 Nov 2026): how wide the camera sees. -->
@@ -768,8 +815,38 @@
               <button type="button" id="extfin-back" title="Behind the parts it crosses">SEND BACK</button>
             </div>
           </div>
+          <!-- FINISH NUMBERS (jb, 6 Dec 2026): the numbered finishes in
+               use; tap one to put this part on it. -->
+          <div class="head" id="extfin-nos-head" hidden>FINISH</div>
+          <div id="extfin-nos" hidden></div>
           <div class="head" id="extfin-mats-head">MATERIAL</div>
           <div id="extfin-mats"></div>
+          <!-- PANEL (jb, 6 Dec 2026): metal or wood, gap / batten / solid,
+               rows a storey, the joints shifted, the gap's paint. -->
+          <div id="extfin-panel" hidden>
+            <div id="extfin-panel-mat" class="seg" role="group" aria-label="Panel material"></div>
+            <div id="extfin-panel-joint" class="seg" role="group" aria-label="Panel joints"></div>
+            <div id="extfin-panel-layout">
+              <div class="head">ROWS A STOREY</div>
+              <div id="extfin-panel-rows" class="seg" role="group" aria-label="Rows a storey"></div>
+              <div class="head">MOVE THE JOINTS</div>
+              <div id="extfin-panel-shift">
+                <button type="button" id="extfin-panel-left" title="Joints left an inch" aria-label="Joints left an inch">◀</button>
+                <button type="button" id="extfin-panel-right" title="Joints right an inch" aria-label="Joints right an inch">▶</button>
+                <button type="button" id="extfin-panel-down" title="Rows down an inch" aria-label="Rows down an inch">▼</button>
+                <button type="button" id="extfin-panel-up" title="Rows up an inch" aria-label="Rows up an inch">▲</button>
+                <button type="button" id="extfin-panel-centre" title="Back to even ends, rows from the floor">CENTRE</button>
+              </div>
+              <small id="extfin-panel-at"></small>
+              <div id="extfin-panel-gaprow">
+                <div class="head">PAINT IN THE GAP</div>
+                <div class="seg" role="group" aria-label="Paint in the gap">
+                  <button type="button" id="extfin-panel-lighter" title="Lighter paint in the gap">LIGHTER</button>
+                  <button type="button" id="extfin-panel-darker" title="Darker paint in the gap">DARKER</button>
+                </div>
+              </div>
+            </div>
+          </div>
           <div class="head">COLOUR</div>
           <div id="extfin-colours"></div>
         </div>
@@ -792,8 +869,14 @@
               <button type="button" id="extfin-send-back">BACK</button>
             </div>
           </div>
-          <p id="extfin-said" aria-live="polite"></p>
         </div>
+        <!-- SAVE TO DRAWING (jb, 6 Dec 2026): on the drafter's own house, the
+             picks become real finishes in the drawing (save-to-drawing.js). -->
+        <div id="extfin-drawing" hidden>
+          <button type="button" id="extfin-todrawing" class="lit" disabled
+            title="Put these finishes into the drawing itself, so the elevations, LAYOUT sheets and EXT. FINISH page follow them">SAVE TO DRAWING</button>
+        </div>
+        <p id="extfin-said" aria-live="polite"></p>
         <div class="foot">
           <button type="button" id="extfin-undo" disabled>UNDO</button>
           <button type="button" id="extfin-reset" disabled>RESET TO ORIGINAL</button>
@@ -1048,10 +1131,15 @@
          BACK TO 3D. Nothing on it is edited. -->
     <section id="rplan" role="dialog" aria-label="Real estate plan" hidden>
       <div class="rp-bar">
+        <!-- ROUGH 3D at the top left (jb, 6 Dec 2026: "a button 'ROUGH 3D' that
+             will take them back to the 3D model page ... left of screen on top
+             (opposite the 'back to 3D' on the right"), going the same place. -->
+        <button type="button" id="rplan-rough3d" class="lit" title="Back to the house in 3D (Esc)">ROUGH 3D</button>
         <h2>REAL ESTATE PLAN</h2>
         <span id="rplan-house"></span>
         <span id="rplan-count"></span>
         <span class="rp-gap"></span>
+        <button type="button" id="rplan-edit" hidden title="Make this sheet your own: the 3D view, your logo, the title block and the style">CHANGE SHEET</button>
         <button type="button" id="rplan-print"><span class="rp-word">PRINT</span><span class="rp-cost"></span></button>
         <button type="button" id="rplan-pdf"><span class="rp-word">SAVE PDF</span><span class="rp-cost"></span></button>
         <button type="button" id="rplan-back" class="lit" title="Back to the house in 3D (Esc)">BACK TO 3D</button>
@@ -1059,7 +1147,7 @@
       <div class="rp-main">
         <nav id="rplan-strip" aria-label="Pages" hidden></nav>
         <div id="rplan-desk">
-          <div id="rplan-paper"><img id="rplan-img" alt="" draggable="false" /></div>
+          <div id="rplan-paper"><img id="rplan-img" alt="" draggable="false" /><canvas id="rplan-canvas" hidden></canvas></div>
           <p id="rplan-said" role="status"></p>
           <div class="rp-zoom" role="group" aria-label="Zoom">
             <button type="button" id="rplan-out" aria-label="Zoom out">&minus;</button>
@@ -1068,6 +1156,58 @@
             <button type="button" id="rplan-fit" title="The whole page">FIT</button>
           </div>
         </div>
+        <aside id="rplan-panel" aria-label="Change the sheet" hidden>
+          <h3>STYLE</h3>
+          <div class="rp-chips" id="rplan-styles"></div>
+          <h3>TITLE BLOCK</h3>
+          <div class="rp-chips">
+            <button type="button" data-corners="none">NONE</button>
+            <button type="button" data-corners="square">SQUARE</button>
+            <button type="button" data-corners="round">ROUNDED</button>
+          </div>
+          <h3>LOGO</h3>
+          <div class="rp-chips">
+            <button type="button" id="rplan-logo-up" title="Put your own logo on the sheet">UPLOAD MY LOGO</button>
+            <button type="button" id="rplan-logo-theirs" title="The logo the sheet came with">ORIGINAL</button>
+            <button type="button" id="rplan-logo-none">NONE</button>
+          </div>
+          <input type="file" id="rplan-logo-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+          <h3>3D VIEW</h3>
+          <p class="rp-note" id="rplan-3d-note">Tap a 3D view, then drag to turn the house. Wheel or pinch zooms, Shift-drag or right-drag slides. Drag its edge to move it, a corner to size it. Tap your logo or the area tag to move or size it.</p>
+          <div class="rp-chips" id="rplan-3d-views">
+            <button type="button" data-rp-preset="front-left">FRONT LEFT</button>
+            <button type="button" data-rp-preset="front">FRONT</button>
+            <button type="button" data-rp-preset="front-right">FRONT RIGHT</button>
+            <button type="button" data-rp-preset="back">BACK</button>
+          </div>
+          <!-- THE PICKED 3D VIEW'S OWN LOOK (jb, 6 Dec 2026: "allow all the
+               styles to change cartoon, rainy, realistic, artists etc"),
+               filled from render-style.js and backdrop.js. -->
+          <h4>RENDERING</h4>
+          <div class="rp-chips" id="rplan-3d-styles"></div>
+          <h4>ARTIST</h4>
+          <div class="rp-chips" id="rplan-3d-artists"></div>
+          <h4 id="rplan-3d-bg-label">BACKGROUND</h4>
+          <div class="rp-chips" id="rplan-3d-bg"></div>
+          <h4 id="rplan-3d-weather-label" hidden>WEATHER</h4>
+          <div class="rp-chips" id="rplan-3d-weather" hidden></div>
+          <h4>OUTLINE (MINI TB)</h4>
+          <div class="rp-chips" id="rplan-3d-outline">
+            <button type="button" data-rp-outline="none">NONE</button>
+            <button type="button" data-rp-outline="square">SQUARE</button>
+            <button type="button" data-rp-outline="round">ROUNDED</button>
+          </div>
+          <h3>AREA TAG</h3>
+          <p class="rp-note">Tap it to move it; a corner sizes it.</p>
+          <div class="rp-chips" id="rplan-area-onoff">
+            <button type="button" data-rp-area="on">ON</button>
+            <button type="button" data-rp-area="off">OFF</button>
+          </div>
+          <h3>YOUR SHEET</h3>
+          <button type="button" id="rplan-save-mine" class="rp-wide" hidden title="Save the house file with your sheet in it (free)">SAVE MY CHOICES</button>
+          <button type="button" id="rplan-start-over" class="rp-wide" title="Put the sheet back as it came">START OVER</button>
+          <button type="button" id="rplan-edit-done" class="rp-wide lit">DONE</button>
+        </aside>
       </div>
     </section>
 
@@ -1125,6 +1265,8 @@
     <script src="mirror-view.js"></script>
     <script src="viewer.js"></script>
     <script src="hologram-panel.js"></script>
+    <script src="../finish-list.js"></script>
+    <script src="save-to-drawing.js"></script>
     <script src="ext-finish.js"></script>
     <script src="walk.js"></script>
     <script src="spot-memory.js"></script>
@@ -1135,6 +1277,8 @@
     <script src="photo-bones.js"></script>
     <script src="projects.js"></script>
     <script src="files.js"></script>
+    <script src="../sheet-styles.js"></script>
+    <script src="realestate-sheet.js"></script>
     <script src="realestate.js"></script>
     <!-- Visit counter: async, fail-silent, silent on localhost (see traffic-counter.js). -->
     <script src="../traffic-counter.js" defer></script>

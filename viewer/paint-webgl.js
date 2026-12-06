@@ -40,7 +40,7 @@
     // with a SECTION on, the INSIDE of every solid is drawn flat in the cut
     // colour -- what you see through a cut is the wall's own body, poché,
     // the same rule the plain painter follows.
-    let mesh = null, thin = null, glass = null, back = null, edges = null, bare = null;
+    let mesh = null, thin = null, glass = null, back = null, edges = null, bare = null, mask = null;
     // THE TEXTURED FINISHES (finish-texture.js): one mesh per finish, its
     // pattern painted once into a tile and repeated; with TEXTURES off the
     // same mesh wears the plain material.
@@ -106,30 +106,34 @@
     function setFaces(faces) {
       const M = window.DraftHouseMesh;
       mats = null;   // new meshes wear their own materials; render() puts a line style back on
-      [mesh, thin, glass, back, edges, bare].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
+      [mesh, thin, glass, back, edges, bare, mask].forEach(o => { if (o) { scene.remove(o); o.geometry.dispose(); } });
       textured.forEach(t => {
         scene.remove(t.mesh, t.back); t.mesh.geometry.dispose();
         if (t.texMat.map) t.texMat.map.dispose();
         t.texMat.dispose(); t.plainMat.dispose();
       });
       textured = [];
-      const solid = { pos: [], col: [] }, sheet = { pos: [], col: [] }, open = { pos: [], col: [] }, clear = { pos: [], col: [], uv: [], refl: [] }, edgePos = [];
+      const solid = { pos: [], col: [] }, sheet = { pos: [], col: [] }, open = { pos: [], col: [] }, hide = { pos: [], col: [] }, clear = { pos: [], col: [], uv: [], refl: [] }, edgePos = [];
       const WT = window.DraftWallTypes, FT = window.DraftFinishTexture;
       const byFinish = new Map();   // id -> { pos, col, uv, tile }
       faces.forEach(f => {
         const tris = M.triangulate(f.pts);
         const [r, g, b] = f.colour.map(v => v / 255);
         let part = null;
-        if (f.tex && f.finish && WT && FT) {
-          if (!byFinish.has(f.finish)) {
-            const finish = typeof f.finish === 'object' ? f.finish : WT.finishById(f.finish);
-            byFinish.set(f.finish, { pos: [], col: [], uv: [], finish, tile: FT.tileOf(finish) });
+        // A PANEL is its own wall piece's layout (finish-texture panelOf), so
+        // it is keyed by that, and painted in the piece's own frame.
+        const worn = f.finish && WT && FT ? (FT.finishOfFace ? FT.finishOfFace(f) : typeof f.finish === 'object' ? f.finish : WT.finishById(f.finish)) : null;
+        const ftex = worn && worn.layout && f.panelFrame ? f.panelFrame.tex : f.tex;
+        if (ftex && worn) {
+          const key = worn.layout ? worn : f.finish;
+          if (!byFinish.has(key)) {
+            byFinish.set(key, { pos: [], col: [], uv: [], finish: worn, tile: FT.tileOf(worn) });
           }
-          part = byFinish.get(f.finish);
+          part = byFinish.get(key);
           if (!part.tile) part = null;
         }
         if (part) {
-          const tx = f.tex;
+          const tx = ftex;
           tris.forEach(t => t.forEach(i => {
             const p = f.pts[i];
             const s = (p.x - tx.ox) * tx.ax.x + (p.z - tx.oz) * tx.ax.z;
@@ -142,7 +146,7 @@
           // Glass is see-through: its own mesh, drawn last, blended.
           // A face with NO BACK (a ceiling, painted facing down only) is
           // one-sided and has no body behind it to show in a SECTION.
-          const into = f.kind === 'glass' ? clear : f.twoSided ? sheet : f.noBack ? open : solid;
+          const into = f.mask ? hide : f.kind === 'glass' ? clear : f.twoSided ? sheet : f.noBack ? open : solid;
           tris.forEach(t => t.forEach(i => { const p = f.pts[i]; into.pos.push(p.x, p.y, p.z); into.col.push(r, g, b); }));
           // Glass carries where it sits in the reflected scene
           // (glass-reflection.js), in feet along the wall and up from grade.
@@ -184,7 +188,12 @@
       bare = new THREE.Mesh(geoOf(open), lambert(THREE.FrontSide));
       back = new THREE.Mesh(mesh.geometry.clone(), backMat);
       back.visible = false;
-      scene.add(mesh, thin, glass, back, bare);
+      // A MASK face (SCENE's skirt round the ground, house-mesh.js
+      // sceneRim): drawn first, into the depth only, so what is behind it
+      // is hidden and the background shows.
+      mask = new THREE.Mesh(geoOf(hide), new THREE.MeshBasicMaterial({ side: THREE.FrontSide, colorWrite: false }));
+      mask.renderOrder = -1;
+      scene.add(mesh, thin, glass, back, bare, mask);
       byFinish.forEach(part => {
         if (!part.tile || !part.pos.length) return;   // drawn plain, with the walls
         const geo = geoOf(part);
@@ -280,7 +289,7 @@
     }
 
     function dispose() {
-      [mesh, thin, glass, back, edges, bare].forEach(o => { if (o) o.geometry.dispose(); });
+      [mesh, thin, glass, back, edges, bare, mask].forEach(o => { if (o) o.geometry.dispose(); });
       textured.forEach(t => { t.mesh.geometry.dispose(); if (t.texMat.map) t.texMat.map.dispose(); });
       textured = [];
       renderer.dispose();
