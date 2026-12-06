@@ -21,7 +21,11 @@
   const KEY = 'draft-viewer-style';
 
   const STYLES = Object.freeze({
-    colour: Object.freeze({ id: 'colour', label: 'COLOUR' }),
+    // `bg`: the BACKGROUND a style starts on (jb, 6 Dec 2026: "can we make
+    // Cartoon, Realistic, Color and Artist - Hopper to have the SCENE BG by
+    // default", "for the WHITE MODEL can the default background be
+    // 'Slate'"). A background picked by hand is kept for that style.
+    colour: Object.freeze({ id: 'colour', label: 'COLOUR', bg: 'scene' }),
     lines: Object.freeze({
       id: 'lines', label: 'BLACK LINES',
       background: '#ffffff',
@@ -52,7 +56,7 @@
     // style and then monet style". Painted in brush strokes over the
     // house's own colours (paint-brush.js).
     vangogh: Object.freeze({
-      id: 'vangogh', label: 'VAN GOGH',
+      id: 'vangogh', label: 'VAN GOGH', artist: true, scene: true,
       background: '#2c4590',
       brush: 'vangogh',
       ink: [22, 30, 72],         // dark blue outlines, drawn by hand
@@ -62,7 +66,7 @@
       plainOnly: true,
     }),
     monet: Object.freeze({
-      id: 'monet', label: 'MONET',
+      id: 'monet', label: 'MONET', artist: true, scene: true,
       background: '#c9d4e4',
       brush: 'monet',
       edges: false,              // no lines at all: soft dabs of colour
@@ -72,7 +76,7 @@
     // (no outlines) ... realistic like plastic ... like its a little 3D
     // model (textured siding or other surfaces may be good)".
     model: Object.freeze({
-      id: 'model', label: 'WHITE MODEL',
+      id: 'model', label: 'WHITE MODEL', bg: 'slate',
       background: '#d5dbe2',
       fill: [248, 247, 243],     // white print plastic
       glass: [150, 160, 172],     // windows read as dark recesses
@@ -84,12 +88,29 @@
       edges: false,
       plainOnly: true,
     }),
+    // jb, 6 Dec 2026: "can we make one called CARTOON and make the colors a
+    // little BRIGHTER and use a BLACK OUTLINE ... make it look like comic
+    // inking a bit so it will look pretty similar but smoother".
+    cartoon: Object.freeze({
+      id: 'cartoon', label: 'CARTOON', bg: 'scene',
+      background: '#ffffff',
+      cartoon: Object.freeze({ lift: 0.82, saturate: 1.35, mid: 0.86, shade: 0.72 }),
+      texture: 0.35,             // siding and shingles as soft lines in the colour
+      ink: [0, 0, 0],
+      inkAlpha: 1,
+      inkW: 1.6,                 // inner lines, in pixels at 1x
+      smooth: true,              // round, soft-edged, tapered pen
+      outline: 'soft',
+      outlineW: 2.6,             // the bold line round the house
+      edges: true,
+      plainOnly: true,
+    }),
     // jb, 5 Dec 2026: "how about a 'photorealistic' model that possible?"
     // The house's own finishes and colours, lit by the sun: cast shadows
     // from a shadow map, warm sun and blue shade, soft shadow in the
     // corners, glass reflecting, a sky behind. No lines.
     real: Object.freeze({
-      id: 'real', label: 'REALISTIC',
+      id: 'real', label: 'REALISTIC', bg: 'scene',
       background: '#c4d6e8',
       sky: [[104, 150, 206], [214, 226, 236]],
       shadows: true,
@@ -100,9 +121,114 @@
       edges: false,
       plainOnly: true,
     }),
+    // ── MORE ARTISTS (jb, 6 Dec 2026: "put a rendering style as 'ARTIST'
+    // and then when they scroll over they can pick Van Gough, Monet...
+    // lets get some other distinctive artist styles in there"; then
+    // "maybe group of 7 ... Thom Thomson" and "those other ones you pick
+    // look like a good idea"). Painted by paint-brush.js (TOM THOMSON) or
+    // paint-artist.js (the rest) over the plain painter's picture. Each
+    // brings its own sky (ownSky): the BACKGROUND chosen is not used.
+    // `scene` (jb, 6 Dec 2026: "can you make Tom Thomson, Vangough, Monet
+    // ... get the 'scene' type look with the ground and horizon but with
+    // the artistic style for that background"): the SCENE's ground, trees,
+    // horizon and clouds are painted first and the artist paints them over
+    // in his own manner; below grade is left out, as SCENE does. MONDRIAN
+    // keeps his flat ground: a landscape is not his.
+    thomson: Object.freeze({
+      id: 'thomson', label: 'TOM THOMSON', artist: true, scene: true,
+      background: '#2e5f8a',
+      brush: 'thomson',
+      ink: [30, 24, 26],         // dark outlines round the shapes, by hand
+      inkAlpha: 0.85,
+      inkThick: 2,
+      edges: true,
+      freehand: true,
+      plainOnly: true,
+    }),
+    seurat: Object.freeze({
+      id: 'seurat', label: 'SEURAT', artist: true, ownSky: true, scene: true,
+      background: '#efe6cf',
+      filter: 'seurat',
+      edges: false,
+      plainOnly: true,
+    }),
+    mondrian: Object.freeze({
+      id: 'mondrian', label: 'MONDRIAN', artist: true, ownSky: true,
+      background: '#f3efe4',
+      filter: 'mondrian',
+      solidGlass: [30, 70, 160],
+      texture: 0,
+      ink: [12, 12, 14],
+      inkAlpha: 1,
+      inkW: 3.4,
+      smooth: true,
+      noTaper: true,             // ruled lines, the same width end to end
+      outline: 'soft',
+      outlineW: 3.6,
+      edges: true,
+      plainOnly: true,
+    }),
+    hokusai: Object.freeze({
+      id: 'hokusai', label: 'HOKUSAI', artist: true, ownSky: true, scene: true,
+      background: '#ece0c4',
+      filter: 'hokusai',
+      solidGlass: [56, 92, 140],
+      cartoon: Object.freeze({ lift: 1, saturate: 1, mid: 0.8, shade: 0.62 }),
+      texture: 0.6,
+      ink: [26, 40, 78],         // Prussian-blue key block
+      inkAlpha: 0.95,
+      inkW: 1.25,
+      smooth: true,
+      outline: 'soft',
+      outlineW: 1.9,
+      edges: true,
+      plainOnly: true,
+    }),
+    hopper: Object.freeze({
+      id: 'hopper', label: 'HOPPER', artist: true, ownSky: true, scene: true, bg: 'scene',
+      background: '#9fc0da',
+      filter: 'hopper',
+      shadows: true,
+      sun: [0.8, 0.3, 0.3],      // a low sun raking from the side: long, hard shadows across the lawn
+      sunTint: [1.14, 1.0, 0.8],
+      shadeTint: [0.72, 0.82, 1.04],
+      cartoon: Object.freeze({ lift: 0.97, saturate: 0.85, mid: 0.82, shade: 0.66 }),
+      texture: 0.3,
+      edges: false,
+      plainOnly: true,
+    }),
+    lichtenstein: Object.freeze({
+      id: 'lichtenstein', label: 'LICHTENSTEIN', artist: true, ownSky: true, scene: true,
+      background: '#ffffff',
+      filter: 'lichtenstein',
+      solidGlass: [120, 176, 236],
+      cartoon: Object.freeze({ lift: 1, saturate: 1, mid: 0.8, shade: 0.6 }),
+      texture: 0,
+      ink: [10, 10, 12],
+      inkAlpha: 1,
+      inkW: 2.2,
+      smooth: true,
+      outline: 'soft',
+      outlineW: 3.4,
+      edges: true,
+      plainOnly: true,
+    }),
+    escher: Object.freeze({
+      id: 'escher', label: 'ESCHER', artist: true, ownSky: true, scene: true,
+      background: '#f7f4ea',
+      filter: 'escher',
+      solidGlass: [70, 74, 80],
+      ink: [16, 16, 18],
+      inkAlpha: 1,
+      outline: true,
+      edges: true,
+      plainOnly: true,
+    }),
   });
 
-  const ORDER = ['colour', 'lines', 'freehand', 'vangogh', 'monet', 'model', 'real'];
+  const ORDER = ['colour', 'lines', 'freehand', 'model', 'real', 'cartoon',
+    'vangogh', 'monet', 'thomson', 'seurat', 'mondrian', 'hokusai', 'hopper', 'lichtenstein', 'escher'];
+  const ARTISTS = ORDER.filter(k => STYLES[k].artist);
   const of = name => STYLES[name] || STYLES.colour;
   const read = () => { try { const v = localStorage.getItem(KEY); return STYLES[v] ? v : 'colour'; } catch (e) { return 'colour'; } };
   const write = v => { try { localStorage.setItem(KEY, v); } catch (e) { /* private window */ } };
@@ -157,5 +283,5 @@
     };
   }
 
-  window.DraftRenderStyle = Object.freeze({ KEY, STYLES, ORDER, of, read, write, edgeKey, stroke });
+  window.DraftRenderStyle = Object.freeze({ KEY, STYLES, ORDER, ARTISTS, of, read, write, edgeKey, stroke });
 })();

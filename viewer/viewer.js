@@ -36,11 +36,11 @@
     shown: [],           // the faces the painter has now (levels and cut applied)
     // WHAT IS ON SCREEN (hologram-panel.js, mirror-view.js, jb 3 Dec 2026):
     // `whole` is the house as built; `solo` one suite built on its own (SHOW
-    // ONLY) in its place; either is mirrored by FLIP / REVERSE into `faces`.
+    // ONLY) in its place; either is mirrored by REVERSE into `faces`.
     // `holoOff` holds the holograms (face.hologram ids) switched off.
     whole: null,
     solo: null,
-    mirror: { x: 1, z: 1 },
+    mirror: { z: 1 },
     holoOff: new Set(),
     // THE LENS (lens.js, jb 29 Nov 2026): how wide the camera sees, in
     // degrees top to bottom, one for turning the house round and one for
@@ -145,6 +145,7 @@
           state.settle = setTimeout(() => { state.lastAsk = 0; redraw(); }, 350);
         }
       }
+      keepAboveGround();
       state.lastDrawn = state.painter.render(state.camera, look, size);
       state.frames += 1;
       // The spot is remembered for next time (spot-memory.js).
@@ -227,17 +228,49 @@
     return g;
   }
 
+  // Grade, where SCENE cuts the house off at the ground; null otherwise.
+  // The ARTIST painters that paint the SCENE in their own style cut at
+  // grade too (render-style.js `scene`).
+  function sceneGrade() {
+    const RSg = window.DraftRenderStyle;
+    const on = LOOK.backdrop === 'scene' || !!(RSg && RSg.of(LOOK.style).scene);
+    return on && state.dirt && Number.isFinite(state.dirt.top) ? state.dirt.top - 0.01 : null;
+  }
+
+  // SCENE keeps the eye above the grass (jb: "don't allow the user to
+  // rotate under for that one"): the turn stops a foot over grade. The
+  // other backgrounds turn all the way round. WALK is left alone.
+  function keepAboveGround() {
+    const g = sceneGrade();
+    if (g == null || !state.camera || document.body.dataset.walking === '1') return;
+    const c = state.camera, minY = g + 1;
+    const eye = window.DraftViewerCamera.eyeOf(c);
+    if (eye.y >= minY) return;
+    const s = (minY - c.target.y) / c.dist;
+    if (s >= 1) return;
+    state.camera = { ...c, pitch: Math.asin(Math.max(-1, s)) * 180 / Math.PI };
+  }
+
   function applyView() {
     const plane = cutPlane();
     const off = state.holoOff;
     let list = state.faces.filter(f => (!f.group || !state.hidden.has(f.group)) && !(f.hologram && off.has(f.hologram)));
     if (plane) list = list.map(f => clipFace(f, plane)).filter(Boolean);
+    // SCENE (backdrop.js, jb 6 Dec 2026: "for the one with the trees and
+    // grass can we not show anything under the 'site' surface"): the house
+    // stands in the ground, so the dirt and all below grade are left out.
+    const buried = sceneGrade();
+    state.sceneOn = buried != null;
+    // EXPORT still writes the whole house as cut, below grade too: SCENE is
+    // only how it is shown.
+    state.exportable = list;
+    if (buried != null) list = list.filter(f => f.kind !== 'dirt').map(f => clipFace(f, { axis: 'y', value: buried, keepBelow: false })).filter(Boolean);
     // The dirt under the grass is a solid: its cut face is brown and
     // hatched, not the poché of a wall (house-mesh.js dirtCaps). It is cut
     // unmirrored and mirrored after (mirror-view.js).
-    if (plane && state.dirt && !state.hidden.has('ground')) {
-      const M = window.DraftMirrorView, c = mirrorCentre(), { x: sx, z: sz } = state.mirror;
-      list.push(...M.mirrorFaces(window.DraftHouseMesh.dirtCaps(state.dirt, M.unmirrorPlane(plane, c, sx, sz)), c, sx, sz));
+    if (plane && buried == null && state.dirt && !state.hidden.has('ground')) {
+      const M = window.DraftMirrorView, c = mirrorCentre(), sz = state.mirror.z;
+      list.push(...M.mirrorFaces(window.DraftHouseMesh.dirtCaps(state.dirt, M.unmirrorPlane(plane, c, 1, sz)), c, 1, sz));
     }
     state.shown = list;
     LOOK.section = !!plane;
@@ -251,7 +284,7 @@
     redraw();
   }
 
-  // The middle of the box the house stands in: FLIP and REVERSE mirror
+  // The middle of the box the house stands in: REVERSE mirrors
   // about it, so the box itself does not move.
   function mirrorCentre() {
     const b = state.bounds;
@@ -268,18 +301,19 @@
     // A face `off` is built but not shown: the infill a railing does not
     // have now (house-mesh.js buildRailings), there for the EXT FINISH swap.
     const shown = base.faces.some(f => f.off) ? base.faces.filter(f => !f.off) : base.faces;
-    state.faces = window.DraftMirrorView.mirrorFaces(shown, mirrorCentre(), state.mirror.x, state.mirror.z);
+    state.faces = window.DraftMirrorView.mirrorFaces(shown, mirrorCentre(), 1, state.mirror.z);
     applyView();
   }
 
   function showMirrorChips() {
-    $('mirror-flip').classList.toggle('lit', state.mirror.x < 0);
     $('mirror-reverse').classList.toggle('lit', state.mirror.z < 0);
-    document.body.dataset.mirror = `${state.mirror.x < 0 ? 'flip' : ''}${state.mirror.z < 0 ? 'reverse' : ''}`;
+    document.body.dataset.mirror = state.mirror.z < 0 ? 'reverse' : '';
   }
 
-  function mirror(axis) {
-    state.mirror[axis] = -state.mirror[axis];
+  // REVERSE: the plan front for back on the screen. The left-for-right
+  // FLIP that sat beside it was taken off (jb, 6 Dec 2026: "isn't needed").
+  function mirror() {
+    state.mirror.z = -state.mirror.z;
     showMirrorChips();
     useFaces();
   }
@@ -315,7 +349,7 @@
     state.lockedFile = pre ? pre.file || null : null;
     state.whole = { faces: built.faces, bounds: built.bounds, dirt: built.dirt || null };
     state.solo = null;
-    state.mirror = { x: 1, z: 1 };
+    state.mirror = { z: 1 };
     state.holoOff = new Set();
     state.faces = built.faces.some(f => f.off) ? built.faces.filter(f => !f.off) : built.faces;
     state.counts = built.counts;
@@ -619,7 +653,7 @@
     exporting = true;
     try {
       showExportToll(`Writing the ${format.label}...`);
-      const file = await window.DraftExportWriters.exportAs(id, state.shown, base, unit);
+      const file = await window.DraftExportWriters.exportAs(id, state.exportable || state.shown, base, unit);
       const written = await writeOut(file);
       if (!written) { showExportToll(`${format.label} not saved: the save was cancelled, no bone taken. Each file costs ${bonesWord(cost)} (you have ${held()}).`); return null; }
       W.spend(cost);
@@ -1074,8 +1108,7 @@
     $('open').addEventListener('click', () => $('file').click());
     $('file').addEventListener('change', e => { openFile(e.target.files[0]); e.target.value = ''; });
     $('fit').addEventListener('click', fit);
-    $('mirror-flip').addEventListener('click', () => mirror('x'));
-    $('mirror-reverse').addEventListener('click', () => mirror('z'));
+    $('mirror-reverse').addEventListener('click', () => mirror());
     $('edges').addEventListener('click', () => {
       LOOK.edges = !LOOK.edges;
       $('edges').classList.toggle('lit', LOOK.edges);
@@ -1088,17 +1121,83 @@
       const q = new URLSearchParams(location.search).get('style');
       // A sheet's picture (EMBED) keeps COLOUR unless the sheet asks.
       LOOK.style = RS.STYLES[q] ? q : EMBED ? 'colour' : RS.read();
-      const showStyle = () => document.querySelectorAll('[data-style]').forEach(b => b.classList.toggle('lit', b.dataset.style === LOOK.style));
+      // ARTIST (jb, 6 Dec 2026) is lit, with the artist's name on it,
+      // whenever one of its painters is the style.
+      const artistWrap = $('artist-wrap'), artistBtn = $('style-artist');
+      const showStyle = () => {
+        document.querySelectorAll('[data-style]').forEach(b => b.classList.toggle('lit', b.dataset.style === LOOK.style));
+        if (artistBtn) {
+          const st = RS.of(LOOK.style);
+          artistBtn.classList.toggle('lit', !!st.artist);
+          $('artist-pick').textContent = st.artist ? st.label : '';
+        }
+      };
       showStyle();
+      // A tap opens or closes the list (an iPad has no hover); a tap
+      // anywhere else closes it.
+      const openArtist = on => {
+        if (!artistWrap) return;
+        artistWrap.classList.toggle('open', on);
+        artistBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
+      };
+      if (artistBtn) {
+        artistBtn.addEventListener('click', e => { e.stopPropagation(); openArtist(!artistWrap.classList.contains('open')); });
+        document.addEventListener('pointerdown', e => { if (!artistWrap.contains(e.target)) openArtist(false); });
+      }
       document.querySelectorAll('[data-style]').forEach(b => b.addEventListener('click', () => {
         LOOK.style = b.dataset.style;
         RS.write(LOOK.style);
+        openArtist(false);
         showStyle();
         choosePainter();
         showPainterChips();
         redraw();
       }));
       if (RS.of(LOOK.style).plainOnly) choosePainter();
+    }
+    // THE BACKGROUND (backdrop.js, jb 6 Dec 2026): WHITE unless chosen;
+    // remembered; ?bg= picks one for a visit. A sheet's picture (EMBED)
+    // keeps its own white paper.
+    const BD = window.DraftBackdrop;
+    if (BD && $('backdrop-group') && !EMBED) {
+      const q = new URLSearchParams(location.search).get('bg');
+      const pick = id => {
+        LOOK.backdrop = BD.of(id).id;
+        LOOK.background = BD.of(id).colour;
+        document.body.dataset.backdrop = LOOK.backdrop;
+        document.querySelectorAll('button[data-backdrop]').forEach(b => b.classList.toggle('lit', b.dataset.backdrop === LOOK.backdrop));
+      };
+      // EACH STYLE HAS ITS OWN BACKGROUND (jb, 6 Dec 2026): SCENE for
+      // COLOUR, REALISTIC, CARTOON and HOPPER, SLATE for WHITE MODEL, WHITE
+      // for the rest, unless one was picked by hand while in that style.
+      const RSb = window.DraftRenderStyle;
+      const styleKey = st => BD.KEY + ':' + st;
+      const readFor = st => {
+        try { const v = localStorage.getItem(styleKey(st)); if (BD.BACKDROPS[v]) return v; } catch (e) { /* private window */ }
+        const d = RSb && RSb.of(st).bg;
+        return BD.BACKDROPS[d] ? d : BD.DEFAULT;
+      };
+      // Into or out of SCENE: what is below grade comes and goes.
+      const settle = () => { if ((sceneGrade() != null) !== !!state.sceneOn) applyView(); else redraw(); };
+      pick(BD.BACKDROPS[q] ? q : readFor(LOOK.style));
+      document.querySelectorAll('button[data-backdrop]').forEach(b => b.addEventListener('click', () => {
+        pick(b.dataset.backdrop);
+        try { localStorage.setItem(styleKey(LOOK.style), LOOK.backdrop); } catch (e) { /* private window */ }
+        settle();
+      }));
+      // A painter with his own sky and ground (the ARTIST styles) takes no
+      // BACKGROUND: its buttons rest while he paints.
+      const ownBack = () => {
+        const st = RSb ? RSb.of(LOOK.style) : {};
+        const own = !!(st.brush || st.ownSky);
+        document.querySelectorAll('button[data-backdrop]').forEach(b => { b.disabled = own; });
+      };
+      ownBack();
+      document.querySelectorAll('[data-style]').forEach(b => b.addEventListener('click', () => {
+        pick(readFor(LOOK.style));
+        ownBack();
+        settle();
+      }));
     }
     // THE FINISHES' TEXTURES (jb, 27 Nov 2026): on by default, off here for
     // the whole view (each finish can be turned off for good in its

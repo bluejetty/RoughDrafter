@@ -55,7 +55,11 @@
     deck: [176, 150, 116],
     // A window well's granular rock fill (jb, 2 Dec 2026).
     gravel: [158, 156, 148],
-    ground: [139, 156, 104],
+    // The grass: the fresh green of SCENE's near ground (backdrop.js
+    // GRASS_NEAR, jb 6 Dec 2026: "make the grass that same green as you have
+    // in the background ... closer to the front, a bit darker green"), set a
+    // little brighter here since a level face is shaded to about 0.89.
+    ground: [94, 148, 70],
     // The dirt under the grass (jb, 29 Nov 2026: "about 3 feet of brown dirt
     // under the grass layer"), its sides wearing the soil hatch.
     dirt: [176, 132, 90],
@@ -1032,7 +1036,7 @@
       const heelId = heelFinishOf(wall);
       const inHeel = y => !!heelId && top > plate + 0.01 && y >= plate - 1e-6;
       const outside = y => {
-        if (inHeel(y)) return finishColour(heelId, null);
+        if (inHeel(y)) return finishColour(heelId, wall.heelColor || null);
         const f = WT.finishAtFt(wall, y, lines); return finishColour(f.id, f.color);
       };
       const cuts = heelId && top > plate + 0.01 ? [plate] : [];
@@ -1044,7 +1048,7 @@
       // sideFinishes): `lo` is the right of the stored line, `hi` the left.
       const ownSide = side => {
         const id = WT.sideFinishOf ? WT.sideFinishOf(wall, side) : null;
-        return id ? () => finishColour(id, null) : outside;
+        return id ? () => finishColour(id, (wall.sideColors && wall.sideColors[side]) || null) : outside;
       };
       return { lo: outLo ? ownSide('right') : () => COLOURS.drywall, hi: outHi ? ownSide('left') : () => COLOURS.drywall, cuts,
         outLo, outHi, lines, carried: wall };
@@ -1107,7 +1111,7 @@
         const pts = (Array.isArray(sp && sp.pts) ? sp.pts : [])
           .map(q => ({ t: Number(q && q.s), y: floor + Number(q && q.h) }))
           .filter(q => Number.isFinite(q.t) && Number.isFinite(q.y));
-        return pts.length >= 3 && sp.finishId ? { id: sp.finishId, pts } : null;
+        return pts.length >= 3 && sp.finishId ? { id: sp.finishId, pts, color: sp.color || null } : null;
       }).filter(Boolean);
     }
     const insidePts = (pts, t, y) => {
@@ -1163,13 +1167,13 @@
           .map(v => Math.round(v * 1e4) / 1e4))].sort((a, b) => a - b);
         const Y = clean(ys, bottom, top), T = clean(ts, ta, tb);
         const baseAt = (t, y) => {
-          if (heelOn && y >= lines.plate) return { id: heelId, color: null };
+          if (heelOn && y >= lines.plate) return { id: heelId, color: wall.heelColor || null };
           for (let i = bands.length - 1; i >= 0; i -= 1) {
             const band = bands[i];
             const r = WT.bandRange ? WT.bandRange(band, lines) : null;
             const sp = WT.bandSpan ? WT.bandSpan(band, ta, tb) : { lo: ta, hi: tb };
             if (r && sp && y >= r.lo && y < r.hi && t >= sp.lo && t < sp.hi) {
-              return { id: band.finishId, color: band.color || wall.finishColor || null };
+              return { id: band.finishId, color: band.color || (band.finishNo ? null : wall.finishColor) || null };
             }
           }
           return { id: wall.finish || WT.DEFAULT_FINISH_ID, color: wall.finishColor || null };
@@ -1179,7 +1183,7 @@
           for (let i = specials.length - 1; i >= 0; i -= 1) {
             if (insidePts(specials[i].pts, t, y)) {
               const under = baseAt(t, y);
-              return { id: specials[i].id, color: null, special: true,
+              return { id: specials[i].id, color: specials[i].color || null, special: true,
                 thickIn: Number(WT.finishById(under.id).thicknessIn) || 0 };
             }
           }
@@ -1252,7 +1256,7 @@
       const lines = paint.lines;
       const heelId = heelFinishOf(worn);
       const heelOn = !!heelId && top > lines.plate + 0.01;
-      const finishAt = y => (heelOn && y >= lines.plate ? { id: heelId, color: null } : WT.finishAtFt(worn, y, lines));
+      const finishAt = y => (heelOn && y >= lines.plate ? { id: heelId, color: worn.heelColor || null } : WT.finishAtFt(worn, y, lines));
       const ys = [bottom, top];
       if (heelOn) ys.push(lines.plate);
       (Array.isArray(worn.finishBands) ? worn.finishBands : []).forEach(band => {
@@ -1561,6 +1565,8 @@
     const lowestStorey = stack.floors.slice().sort((a, b) => a.floorTop - b.floorTop)[0] || null;
     let deckSet = new Set();
     try { deckSet = new Set(G.deckFloors ? G.deckFloors(env.floors(), env.walls()) : []); } catch (e) { deckSet = new Set(); }
+    // Decks numbered in the drawing's order, as the EXT. FINISH page numbers them.
+    DECK_NO = new Map([...deckSet].map((d, i) => [String(d.id), i + 1]));
     env.floors().forEach(floor => {
       const n0 = faces.length;
       floorOne(floor);
@@ -1815,8 +1821,8 @@
         // so the gable keeps its rectangle as well as its triangle.
         away: best.off > 1,
         cut: base + Math.max(0, raise),
-        low: { id: lowId || atPlate.id, colour: lowId ? finishColour(lowId, null) : finishColour(atPlate.id, atPlate.color) },
-        high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, null) : finishColour(atPlate.id, atPlate.color) },
+        low: { id: lowId || atPlate.id, colour: lowId ? finishColour(lowId, wall.heelColor || null) : finishColour(atPlate.id, atPlate.color) },
+        high: { id: highId || atPlate.id, colour: highId ? finishColour(highId, wall.gableColor || null) : finishColour(atPlate.id, atPlate.color) },
       };
     };
     // ── WHAT THE WALLS UNDER AN EAVE BOARD WEAR (jb, 2 Dec 2026) ─────────
@@ -2951,6 +2957,7 @@
   // WHICH DECK, and which of its two surfaces (the 3D page's EXT FINISH
   // picks DECK FLOOR and DECK SIDES as pieces). `partOf(i)` null: neither
   // (the framing's underside).
+  let DECK_NO = new Map();
   function tagDeck(out, from, to, deck, partOf) {
     const DF = window.DraftDeckFinishes;
     if (!deck || !DF) return;
@@ -2961,6 +2968,7 @@
       out[i].deckId = String(deck.id);
       out[i].deckPart = part;
       out[i].deckMat = part === 'top' ? top : side;
+      if (DECK_NO.has(String(deck.id))) out[i].deckNo = DECK_NO.get(String(deck.id));
     }
   }
 
@@ -3323,6 +3331,17 @@
     let rps = [];
     try { rps = CV.railingProfiles(env, stack); } catch (e) { rps = []; }
     counts.railings = 0;
+    // THE DECK EACH RAILING STANDS ON (jb, 6 Dec 2026: "offer 'DECK 1' RAIL
+    // (to change all as once) or DECK 2 *back deck"): numbered as the EXT.
+    // FINISH page numbers its decks, in the drawing's order. A guard down a
+    // deck stair starts on its deck's edge, so it is that deck's.
+    const DF = window.DraftDeckFinishes, G = window.DraftGeometry2D;
+    let decks = [];
+    try { decks = DF && G && G.deckFloors ? G.deckFloors(env.floors() || [], env.walls() || []) : []; } catch (e) { decks = []; }
+    const deckOf = r => {
+      const i = decks.findIndex(d => DF.railingsOfDeck(d, [r]).length);
+      return i < 0 ? null : { id: String(decks[i].id), no: i + 1 };
+    };
     rps.forEach(({ railing, profile, alt }) => {
       const s = profile.spec;
       const a = railing.start, b = railing.end;
@@ -3384,7 +3403,9 @@
         if (s.infill === 'glass') balusters(alt.balusters, true);
         else panels(alt.panels, true);
       }
+      const onDeck = deckOf(railing);
       for (let i = n0; i < out.length; i += 1) {
+        if (onDeck) { out[i].railDeckId = onDeck.id; out[i].railDeckNo = onDeck.no; }
         out[i].groupHint = `L${railing.levelId}`;
         // WHICH RAILING (the 3D page's EXT FINISH picks it as one piece).
         out[i].railingId = String(railing.id);
