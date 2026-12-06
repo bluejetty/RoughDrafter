@@ -1350,6 +1350,10 @@ if (!window.DraftDrawingFormat) {
         ...(floor?.deckSkirt === true ? { deckSkirt: true } : {}),
         ...(Number.isFinite(Number(floor?.deckSkirtGradeIn)) && floor?.deckSkirtGradeIn !== null
           && floor?.deckSkirtGradeIn !== '' ? { deckSkirtGradeIn: Number(floor.deckSkirtGradeIn) } : {}),
+        // DECK FINISHES (jb, 5 Dec 2026, deck-finishes.js): what the walking
+        // surface and the sides are and their colours, kept only when picked.
+        ...['deckTop', 'deckTopColor', 'deckSide', 'deckSideColor'].reduce((o, k) => (typeof floor?.[k] === 'string'
+          && /^(#[0-9a-f]{6}|composite|vinyl|painted)$/i.test(floor[k]) ? { ...o, [k]: floor[k].toLowerCase() } : o), {}),
         assembly: { ...(env.defaultFloorAssembly || {}), ...(floor?.assembly || {}) },
       };
     }), env.drops).filter(Boolean))(Array.isArray(rawFloors) ? rawFloors : []));
@@ -3419,6 +3423,8 @@ if (!window.DraftDrawingFormat) {
         ...(Object.keys(hologram).length ? { hologram } : {}),
         ...(layersOff.length ? { layersOff } : {}),
         ...(hologramsOff.length ? { hologramsOff } : {}),
+        // THE TITLE / SCALE LINE JUSTIFIED (jb, 5 Dec 2026): absent = centred.
+        ...(viewport?.titleAlign === 'left' || viewport?.titleAlign === 'right' ? { titleAlign: viewport.titleAlign } : {}),
         ...(sourceId ? { source: sourceId } : {}) };
       if (kind === 'plan') {
         const viewportLevelId = levelId(viewport?.levelId, levelIds);
