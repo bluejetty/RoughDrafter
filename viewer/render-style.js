@@ -88,6 +88,82 @@
       edges: false,
       plainOnly: true,
     }),
+    // CLAY (jb, 6 Dec 2026: "can we make a 3D rendering style that looks
+    // like this one", a picture of a matte architect's study model; jb named
+    // it "CLAY"). Not WHITE MODEL's shiny plastic: dull card-and-clay off
+    // white, every edge in crisp dark ink with a firmer line round the
+    // house, a high soft light from the front left
+    // casting a gentle shadow on the ground, soft shade in the corners, and
+    // pale grey glass. To rename it, change `label` here (and the button
+    // text in viewer/index.html); the id 'clay' is what gets saved.
+    clay: Object.freeze({
+      id: 'clay', label: 'CLAY', bg: 'white',
+      background: '#ffffff',
+      fill: [236, 234, 229],     // matte off-white card
+      glass: [218, 224, 228],    // pale glass, a breath of grey-blue ...
+      glassShow: 0.85,           // ... nearly solid: the rooms behind only just show
+      ambient: 0.62,             // gentle light: the shady sides only a little darker
+      shadows: true,             // a soft shadow cast on the ground ...
+      sun: [-0.66, 0.6, -0.42],   // ... from a high light over the front left
+      shadeTint: [1, 1, 1.02],   // shadow as soft as a shady side (ambient)
+      texture: 0.22,             // siding and shingles a faint relief
+      ao: true,                  // soft shade in the corners
+      ink: [52, 52, 56],         // crisp dark grey edges
+      inkAlpha: 0.9,
+      outline: true,             // a firmer line round the house
+      edges: true,
+      plainOnly: true,
+    }),
+    // ANTIQUE DRAFT (jb, 6 Dec 2026: "for 3D can we do an ANTIQUE DRAFT
+    // ... maybe the background can be PNG or the same as the paper in the
+    // ANTIQUE part"): the house drawn as an old hand drafting, in the same
+    // brown-black ink as the REAL ESTATE PLAN's ANTIQUE sheet
+    // (sheet-styles.js), with ruled lines that run a little past their
+    // corners, a light pen hatching on the sides turned from the light and
+    // no colour at all. `inkOnly`: the picture is only ink -- what is behind
+    // (ANTIQUE PAPER, TRANSPARENT, any BACKGROUND) shows through every face,
+    // so the paper's stains run under the house as on a real sheet, and a
+    // TRANSPARENT photo is ink on nothing, to lay on any paper.
+    antique: Object.freeze({
+      id: 'antique', label: 'ANTIQUE DRAFT', bg: 'paper',
+      background: '#ebdfc4',
+      fill: [235, 223, 196],     // the paper's own colour: ink is measured off it
+      glass: [229, 216, 188],    // glass a breath darker: the panes just read
+      shade: 0,                  // no tone: shade is drawn as hatching ...
+      studio: true,              // ... lit from over the drafter's left shoulder, so the far side is the hatched one
+      hatch: Object.freeze({ gap: 6, light: 0.5, cross: 0, ink: 0.42 }),   // cross: crossed below this light (0: never)
+      texture: 0.32,             // siding laps and shingles as faint pen lines
+      ink: [74, 51, 34],         // the ANTIQUE sheet's ink, #4a3322
+      inkAlpha: 0.95,
+      outline: true,             // a firmer line round the house
+      edges: true,
+      freehand: true,            // ruled by hand: runs past the corners ...
+      wobble: 0.25,              // ... but only a breath of wobble
+      inkOnly: true,
+      plainOnly: true,
+    }),
+    // SANDCASTLE (jb, 6 Dec 2026: "can we make one SANDCASTLE that looks
+    // like a sandcastle on the beech - we won't have windows it will just be
+    // sand", "give it a sand shore water background", with his photos):
+    // the whole house in packed golden sand, the windows carved in as
+    // darker hollows, warm sun and soft shade, on a beach with surf and sea
+    // behind (backdrop.js paintBeach) under a bright blue sky.
+    sand: Object.freeze({
+      id: 'sand', label: 'SANDCASTLE', scene: true, ownSky: true, beach: true,
+      background: '#7cc2ec',
+      fill: [228, 198, 146],       // damp packed sand
+      solidGlass: [168, 136, 94],  // windows carved in, in shadow
+      ambient: 0.6,
+      texture: 0.3,                // siding and shingles as ridges in the sand
+      shadows: true,
+      sun: [-0.62, 0.66, 0.42],    // a bright midday sun
+      sunTint: [1.04, 1.0, 0.94],
+      shadeTint: [0.94, 0.94, 1.0],
+      ao: true,
+      grain: 0.05,
+      edges: false,
+      plainOnly: true,
+    }),
     // jb, 6 Dec 2026: "can we make one called CARTOON and make the colors a
     // little BRIGHTER and use a BLACK OUTLINE ... make it look like comic
     // inking a bit so it will look pretty similar but smoother".
@@ -260,7 +336,7 @@
     }),
   });
 
-  const ORDER = ['colour', 'lines', 'freehand', 'model', 'real', 'cartoon',
+  const ORDER = ['colour', 'lines', 'freehand', 'antique', 'model', 'clay', 'real', 'cartoon', 'sand',
     'vangogh', 'monet', 'thomson', 'seurat', 'mondrian', 'hokusai', 'hopper', 'lichtenstein', 'escher', 'picasso', 'dali'];
   const ARTISTS = ORDER.filter(k => STYLES[k].artist);
   const of = name => STYLES[name] || STYLES.colour;

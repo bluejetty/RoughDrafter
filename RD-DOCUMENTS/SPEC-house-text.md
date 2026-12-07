@@ -1,0 +1,174 @@
+# SPEC: the HOUSE TEXT
+
+A house written out as plain text on the NOTES pad, and read back in.
+**HOUSE TO TEXT** writes the open house onto a NOTES page. **BUILD FROM TEXT**
+reads the page showing and builds that house in a new drawing. **WALL
+NUMBERS** puts each wall's name on the plan, so a line of the text can be
+found on the sheet.
+
+jb, 4 Dec 2026: "a text file description of the house that we could copy and
+recreate the house". jb, 6 Dec 2026: "can we add more detail to how the house
+is described need garage for sure. kitchen cabinets and fixtures too ... decks
+also outside ... you will need to keep the info organized".
+
+The rules live in `house-text.js`, which is pure and proved in
+`proto/house-text-harness.js`. The build lives in `model/30-house-text.js`,
+tested in `tests/house-text.spec.js`.
+
+## How a text is laid out
+
+The sections always come in this order. A section left out means "the
+autohouse's own": with no DOORS section, for example, the autohouse's doors
+stay.
+
+| # | Section | What it says |
+|---|---|---|
+| - | top lines | `ROUGH-DRAFTER HOUSE`, then `NAME`, `TYPE`, `GARAGE`, `FRONT` |
+| 1 | `OUTLINE` | the house walls 1, 2, 3 ... as compass legs |
+| 2 | `HEIGHTS` | the PROJECT numbers: walls, joists, foundation, slab, footing |
+| 3 | `ROOF` | pitch, overhangs, raised heel, gables |
+| 4 | `GARAGE OUTLINE` | the garage's walls G1, G2 ..., its wall height and roof |
+| 5 | `INSIDE WALLS` | A walls: each starts on an outside wall |
+| 6 | `FREE WALLS` | B walls: each starts off a wall named above |
+| 7 | `DOORS` | EXT / INT / OVERHEAD, size, wall, distance |
+| 8 | `WINDOWS` | size, wall, distance, sill, SINGLE / DOUBLE / TRIPLE |
+| 9 | `FIXTURES` | kitchen, bath and laundry pieces, each on a named wall |
+
+The same style holds everywhere:
+
+- One thing per line. A keyword first, then its numbers.
+- Walls are named the same way in every section: `1 2 3` for the house
+  outline, `G1 G2` for the garage, `A1 B1` for inside walls (`A3.2` is A3's
+  second leg). `2ND FL` in front of a line puts it on the 2nd floor.
+- Directions are the plan's compass, N up: `N S E W`, the 16 points, or
+  bearings like `N 30 E`.
+- Lengths in feet are the drafter's: `40'-0"`, `40-0`, `8'-1 1/8"`, `12.2m`.
+  Door and window sizes are inches, width X height: `36" X 80"`.
+- `AT` is always measured from the start corner of the wall named. For a
+  door or window it runs to the middle of the opening. For an inside wall it
+  runs to the near face.
+- Anything in (brackets), and anything after a `#`, is a note to the reader.
+  The builder skips it.
+
+## The top lines
+
+```
+ROUGH-DRAFTER HOUSE
+NAME      SMITH HOUSE
+TYPE      2 STOREY            BUNGALOW or 2 STOREY (BILEVEL later)
+GARAGE    ATTACHED            NONE, ATTACHED or ATTACHED ROOM OVER (2 STOREY only)
+FRONT     E                   the way the front faces; a new drawing's is E
+```
+
+TYPE and GARAGE together pick the BUILD board's entry, for example
+`2 STOREY + GARAGE`. A GARAGE other than NONE needs a GARAGE OUTLINE section.
+
+## OUTLINE
+
+The outside face of the house walls, walked clockwise from the front right
+corner (standing in front of the house). Each row is a wall: its number, a
+direction and a length. The walk must come back to its start.
+
+```
+OUTLINE
+1   S         40'-0"
+2   W         28'-0"
+3   N         40'-0"
+4   E         28'-0"
+```
+
+## GARAGE OUTLINE
+
+The garage hangs off a house wall. `ON WALL n AT d` says where it leaves the
+house, measured from that wall's start corner along the outside face. Then
+the garage's own walls G1, G2 ... are walked as compass legs until the last
+one stops back on the house's outside face, on the same wall or round a
+corner. The run home along the house is not written, because it is the
+house's own wall.
+
+```
+GARAGE OUTLINE
+ON WALL 3  AT 4'-0"
+G1  W   24'-0"
+G2  N   24'-0"
+G3  E   24'-0"
+WALL HEIGHT    10'-0"         the garage walls (left out: lined up with the house ceiling)
+PITCH          4/12           the garage roof
+OVERHANG       1'-0"
+```
+
+WALL HEIGHT, PITCH and OVERHANG are PROJECT's ATTACHED GARAGE row. The
+garage's doors and windows go in DOORS and WINDOWS by their G wall:
+
+```
+OVERHEAD  192" X 84"  WALL G2  AT 12'-0"
+EXT        32" X 80"  WALL G1  AT 12'-0"
+```
+
+An OVERHEAD door goes only on a garage wall. With a DOORS or WINDOWS
+section, the autohouse's own garage doors come off and the text's go on.
+
+## FIXTURES
+
+Each piece stands on a wall, the same way a door does: its kind, its size
+(width along the wall X depth off it, in inches), then `WALL n AT d` to its
+middle. On an outside or garage wall it faces into the room. On an inside
+wall, `FACING` says which side of the wall it stands on.
+
+```
+FIXTURES
+SINK CABINET    36" X 24"  WALL 3  AT 6'-0"  BOWLS DOUBLE
+DW              24" X 24"  WALL 3  AT 8'-6"
+FRIDGE          36" X 30"  WALL 3  AT 18'-0"  NO UPPERS
+ISLAND          72" X 24"  WALL 3  AT 8'-0"  OFF 3'-6"
+TOILET          36" X 28"  WALL A1  AT 4'-0"  FACING N
+2ND FL  VANITY  60" X 22"  WALL A1  AT 8'-0"  FACING S
+```
+
+The kinds are the FIXTURE menu's: CABINET, SINK CABINET, DRAWERS, DOOR BASE,
+CORNER CABINET, FULL HT CAB, SINK APRON, FRIDGE, FRIDGE 30, STOVE, DW, ISLAND,
+PANTRY, TUB, TOILET, SHOWER, STALL, VANITY, VANITY DRAWERS, PEDESTAL 24,
+PEDESTAL 30, WASHER, DRYER, SINK LAUNDRY, SINK MOP, CLOSET, FIREPLACE,
+PANTRY SHELF, CLOSET SHELF, SIDE PANEL, ROD. DISHWASHER, RANGE, BATHTUB and
+WC also read.
+
+The settings that can follow the place:
+
+| Setting | For | What it does |
+|---|---|---|
+| `FACING E` | any piece on an inside wall | the side of the wall it stands on |
+| `ATTACH LEFT` / `RIGHT` | most pieces | stands on its side against the wall |
+| `NO UPPERS` | kitchen pieces | no upper cabinets over it |
+| `BOWLS SINGLE/DOUBLE/RIGHT/LEFT` | SINK CABINET, SINK APRON | the bowls |
+| `SINK 30"` | SINK CABINET | the sink size (18, 24, 30 or 33) |
+| `NO SINK` / `WITH SINK` | VANITY, VANITY DRAWERS | the vanity's sink |
+| `CORNER AT START` / `END` | CORNER CABINET | which end stands in the corner |
+| `TAP AT START` | TUB | the tap at the near end |
+| `OFF 3'-6"` | ISLAND | from the wall's face to the island |
+| `OVERHANG FRONT 12" BACK 1" ...` | ISLAND | counter overhang per side (left out: the new-island counter) |
+| `NO PONY WALL`, `DOUBLE SINK` | ISLAND | the island's pony wall and sink |
+
+The app's own placement rules still apply after a build. A toilet's box
+grows to 36" where there is room, and a piece pressed into a corner stands
+1/2" off the other wall. So HOUSE TO TEXT may write a toilet wider, or a
+cabinet 1/2" along, from the text it was built from.
+
+Not written yet: a shelf's own shelf heights and rods, and a fixture on the
+basement.
+
+## Mistakes
+
+The whole text is checked before anything is built. If there is any mistake,
+nothing is built, and each mistake is listed under the pad by its line
+number. The walls a mistake names light red on the plan.
+
+## What comes next (one section at a time, one PR each)
+
+1. GARAGE (this section).
+2. FIXTURES: kitchen cabinets, island, bath and laundry pieces (built).
+3. Decks outside, with railings and stairs.
+4. A 2nd floor with its own outline (cantilevers, over the garage).
+5. House stairs, then room tags.
+6. Later: the bilevels, with a TYPE-specific layout (entry, landing).
+
+HOUSE TO TEXT lists at the foot of its text what it could not write yet.

@@ -118,11 +118,177 @@ check('two openings on top of each other', ({ H }) => [errs(H, BUNGALOW.replace(
 check('a gable on a wall that is not there', ({ H }) => [errs(H, BUNGALOW.replace('GABLE ON 2 4', 'GABLE ON 2 7')), '20: there is no wall 7 -- the outline has 4']);
 check('a pitch it cannot read, and one too steep', ({ H }) => [[errs(H, BUNGALOW.replace('PITCH 6/12', 'PITCH steep')), errs(H, BUNGALOW.replace('PITCH 6/12', 'PITCH 30/12'))].join(' / '), '18: PITCH is rise in 12, like PITCH 6/12 / 18: a pitch runs from 0 to 24']);
 check('a type this version cannot build yet says so', ({ H }) => [errs(H, BUNGALOW.replace('TYPE     BUNGALOW', 'TYPE BILEVEL')), '3: BILEVEL is not in the house text yet -- BUNGALOW or 2 STOREY for now']);
-check('a garage is not in the text yet', ({ H }) => [errs(H, BUNGALOW.replace('GARAGE   NONE', 'GARAGE ATTACHED')), '4: a garage is not in the house text yet -- GARAGE NONE for now']);
+check('a GARAGE it cannot read', ({ H }) => [errs(H, BUNGALOW.replace('GARAGE   NONE', 'GARAGE CARPORT')), '4: GARAGE is NONE, ATTACHED or ATTACHED ROOM OVER']);
 check('a 2ND FL opening on a bungalow', ({ H }) => [errs(H, BUNGALOW.replace('48" X 48"  WALL 1', '2ND FL 48" X 48"  WALL 1')), '26: a BUNGALOW has no 2ND FL']);
 check('no TYPE line at all', ({ H }) => [errs(H, BUNGALOW.replace('TYPE     BUNGALOW\n', '')), '0: no TYPE line -- TYPE BUNGALOW or TYPE 2 STOREY']);
 check('a text that is not a house text', ({ H }) => [errs(H, 'shopping list\neggs'), '1: this page is not a house text -- the first line must say ROUGH-DRAFTER HOUSE']);
 check('a line it does not know, in a section', ({ H }) => [errs(H, BUNGALOW.replace('SLAB', 'X').replace('HEIGHTS\n', 'HEIGHTS\nBASEMENT 9\n')), '13: not a height this text knows: MAIN FL WALLS, MAIN FL JOISTS, 2ND FL WALLS, 2ND FL JOISTS, FOUNDATION WALLS, SLAB, FOOTING']);
+
+// ── THE GARAGE (jb, 6 Dec 2026: "need garage for sure") ─────────────────
+// Off the E end of the bungalow (wall 4 runs S up the x = 0 end), 4 ft back
+// from the front, 24 x 24, ending at the front right corner.
+const GARAGED = BUNGALOW.replace('GARAGE   NONE', 'GARAGE   ATTACHED').replace('\nDOORS', `
+GARAGE OUTLINE
+ON WALL 4  AT 4'-0"
+G1  E  24'-0"
+G2  S  24'-0"
+G3  W  24'-0"
+WALL HEIGHT  9'-0"
+PITCH  4/12
+OVERHANG  1'-0"
+
+DOORS`).replace('EXT 36" X 80"   WALL 1  AT 20\'-0"', 'EXT 36" X 80"   WALL 1  AT 20\'-0"\nOVERHEAD 192" X 84"  WALL G2  AT 12\'-0"');
+const ring = r => r.map(p => `${r3(p.x)},${r3(p.z)}`).join(' ');
+check('a garage reads clean: where it starts, its walls, its roof and height', ({ H }) => {
+  const p = H.parse(GARAGED);
+  if (!p.ok) return [errs(H, GARAGED), 'clean'];
+  const g = p.house.garageOutline;
+  return [`${p.house.garage} ${g.onWall} ${g.atFt} ${g.legs.map(l => `${l.dir}${l.ft}`).join(' ')} ${g.wallFt} ${g.pitch} ${g.overhangFt}`, 'attached 4 4 E24 S24 W24 9 4 1'];
+});
+check('the garage ring runs home along the house the short way', ({ H }) => [ring(H.parse(GARAGED).garage.ring), '0,-24 24,-24 24,0 0,0']);
+check('and its turtle table walks the whole ring, the run home included', ({ H }) => [H.parse(GARAGED).garage.rows.map(r => `${r.dir} ${r.dist}`).join(' | '), 'E 24\' 0" | S 24\' 0" | W 24\' 0" | N 24\' 0"']);
+check('an OVERHEAD door goes on a garage wall by its G number', ({ H }) => {
+  const d = H.parse(GARAGED).house.doors[1];
+  return [`${d.kind} ${d.widthFt} ${r3(d.heightFt)} ${d.gWall} ${d.atFt} ${d.wall}`, 'overhead 16 7 2 12 null'];
+});
+// A GARAGE ROUND A CORNER: off wall 4, out past the back (wall 3, z = -28)
+// and back onto it 2 ft round the corner.
+const WRAPPED = GARAGED.replace(/G1  E  24'-0"\nG2  S  24'-0"\nG3  W  24'-0"/, 'G1  E  24\'-0"\nG2  N  10\'-0"\nG3  W  26\'-0"\nG4  S  6\'-0"')
+  .replace('WALL G2  AT 12\'-0"', 'WALL G1  AT 12\'-0"');
+check('a garage round a house corner comes home on the next wall, the corner in its ring', ({ H }) => {
+  const p = H.parse(WRAPPED);
+  return [p.ok ? `${ring(p.garage.ring)} | ${p.garage.rows.map(r => `${r.dir} ${r.dist}`).join(', ')}` : errs(H, WRAPPED),
+    '0,-24 24,-24 24,-34 -2,-34 -2,-28 0,-28 | E 24\' 0", N 10\' 0", W 26\' 0", S 6\' 0", E 2\' 0", S 4\' 0"'];
+});
+check('GARAGE ATTACHED with no GARAGE OUTLINE', ({ H }) => [errs(H, BUNGALOW.replace('GARAGE   NONE', 'GARAGE ATTACHED')), '4: GARAGE ATTACHED needs a GARAGE OUTLINE section saying where it stands']);
+check('a GARAGE OUTLINE under GARAGE NONE', ({ H }) => [errs(H, GARAGED.replace('GARAGE   ATTACHED', 'GARAGE   NONE')).split(' | ')[0], '22: there is a GARAGE OUTLINE but the top says GARAGE NONE -- say GARAGE ATTACHED']);
+check('a garage that does not come back to the house', ({ H }) => [errs(H, GARAGED.replace('G3  W  24\'-0"', 'G3  W  20\'-0"')), '26: the garage does not end back on a house wall -- its last leg must stop on the house\'s outside face']);
+check('a garage wall run into the house', ({ H }) => [errs(H, GARAGED.replace('G3  W  24\'-0"', 'G3  W  30\'-0"\nN 24\nE 6')), '27: garage wall G4 runs inside the house']);
+check('a garage that starts past the end of its wall', ({ H }) => [errs(H, GARAGED.replace('ON WALL 4  AT 4\'-0"', 'ON WALL 4  AT 40\'-0"')), '23: the garage starts past the end of wall 4, which is 28\'-0" long']);
+check('a garage that starts on a wall the house does not have', ({ H }) => [errs(H, GARAGED.replace('ON WALL 4', 'ON WALL 6')), '23: there is no wall 6 -- the outline has 4']);
+check('an OVERHEAD door on a house wall', ({ H }) => [errs(H, GARAGED.replace('WALL G2  AT 12\'-0"', 'WALL 3  AT 30\'-0"')), '33: an OVERHEAD door goes on a garage wall, WALL G1, G2 ...']);
+check('a garage wall the garage does not have', ({ H }) => [errs(H, GARAGED.replace('WALL G2  AT 12\'-0"', 'WALL G7  AT 12\'-0"')), '33: there is no wall G7 -- the garage has 3']);
+check('a door that runs off its garage wall', ({ H }) => [errs(H, GARAGED.replace('WALL G2  AT 12\'-0"', 'WALL G2  AT 20\'-0"')), '33: that door runs off wall G2, which is 24\'-0" long (AT is to the middle of the door)']);
+check('a room over the garage on a bungalow', ({ H }) => [errs(H, GARAGED.replace('GARAGE   ATTACHED', 'GARAGE   ATTACHED ROOM OVER')), '4: a room over the garage is for a 2 STOREY -- a BUNGALOW takes GARAGE ATTACHED']);
+check('an inside wall named G is refused: G names the garage\'s walls', ({ H }) => [errs(H, GARAGED.replace('\nDOORS', '\nINSIDE WALLS\nG1  WALL 1  AT 10\'-0"  N 8\'-0"\n\nDOORS')).split(' | ')[0], '32: G1, G2 ... are the garage\'s walls -- name an inside wall A or B']);
+check('the garage\'s PROJECT row: its pitch, overhang and wall height', ({ H }) => {
+  const k = H.projectKeep(H.parse(GARAGED).house);
+  return [`${k.garagePlan} ${JSON.stringify(k.sectionTable)}`, 'attached {"rows":{"attachedGarage":{"roofPitch":4,"roofOverhangFt":1,"mainWallHeightFt":9}}}'];
+});
+check('no garage, no garage row', ({ H }) => [`${H.projectKeep(H.parse(BUNGALOW).house).garagePlan} ${H.projectKeep(H.parse(BUNGALOW).house).sectionTable}`, 'none undefined']);
+check('written out, the garage reads back the same', ({ H }) => {
+  const a = H.parse(GARAGED).house;
+  const t = H.write(a);
+  const b = H.parse(t);
+  if (!b.ok) return [errs(H, t), 'clean'];
+  const g = x => JSON.stringify({ g: x.garage, o: { ...x.garageOutline, line: 0, onLine: 0, legs: x.garageOutline.legs.map(l => [l.dir, l.ft]) }, d: x.doors.map(({ line, ...o }) => o) });
+  return [g(b.house), g(a)];
+});
+// A DRAWING WITH A GARAGE: the house ring, the garage ring against it, the
+// garage's own walls and its overhead door.
+const garageDrawing = () => {
+  const P = pts => pts.map(([x, z]) => ({ x, y: 0, z }));
+  const wall = (id, a, b, extra = {}) => ({ id, levelId: 3, view: 'plan', start: { x: a[0], y: 0, z: a[1] }, end: { x: b[0], y: 0, z: b[1] }, wallType: 'stud_2x6', refLine: 'center', ...extra });
+  return {
+    buildType: 'bungalow', garagePlan: 'attached', planTurn: 0,
+    outlines: [
+      { id: 'h', levelId: 3, points: P([[0, 0], [-40, 0], [-40, -28], [0, -28]]) },
+      { id: 'g', levelId: 3, garage: true, points: P([[0, 0], [0, -24], [24, -24], [24, 0]]) },
+    ],
+    walls: [
+      wall('w1', [0, 0], [-40, 0]), wall('w2', [-40, 0], [-40, -28]), wall('w3', [-40, -28], [0, -28]), wall('w4', [0, -28], [0, 0]),
+      wall('g1', [0, -24], [24, -24], { body: 'garage' }), wall('g2', [24, -24], [24, 0], { body: 'garage' }), wall('g3', [24, 0], [0, 0], { body: 'garage' }),
+    ],
+    fenestrations: [{ id: 'f1', wallId: 'g2', levelId: 3, type: 'door', offset: 12, width: 16, sillHeight: 0, headHeight: 7, garage: true, doorType: 'garage', doorStyle: 'overhead' }],
+    roofs: [{ id: 'r2', levelId: 7, garage: true, pitch: 4, overhang: 1, points: P([[0, -25], [25, -25], [25, 1], [0, 1]]), edgeOverhang: [1, 1, 1, 0], edges: ['eave', 'eave', 'eave', 'eave'] }],
+  };
+};
+check('HOUSE TO TEXT reads the garage off its ring: start on the house, its walls clockwise', ({ H }) => {
+  const read = H.fromDrawing(garageDrawing());
+  if (!read.ok) return [read.why, 'a house'];
+  const t = H.write(read.house);
+  const want = ['GARAGE    ATTACHED', 'ON WALL 4  AT 4\'-0"', 'G1  E         24\'-0"', 'G2  S         24\'-0"', 'G3  W         24\'-0"', 'PITCH          4/12', 'OVERHANG       1\'-0"', 'OVERHEAD  192" X 84"  WALL G2  AT 12\'-0"'];
+  return [want.filter(w => !t.includes(w)).join(' | ') || 'all there', 'all there'];
+});
+check('the garage\'s walls are not written as inside walls, and the garage is not left out', ({ H }) => {
+  const read = H.fromDrawing(garageDrawing());
+  return [`${read.house.inside.length} ${read.house.notWritten.join(', ') || 'nothing'}`, '0 nothing'];
+});
+check('and the plan tags G1, G2, G3 on the garage\'s own walls, outside it', ({ H }) => [H.fromDrawing(garageDrawing()).tags.filter(t => /^G/.test(t.name)).map(t => `${t.name}@${r3(t.at.x)},${r3(t.at.z)}>${r3(t.out.x)},${r3(t.out.z)}`).join(' '),
+  'G1@12,-24>0,-1 G2@24,-12>1,0 G3@12,0>0,1']);
+check('a garage that does not touch the house is said, not written', ({ H }) => {
+  const d = garageDrawing();
+  d.outlines[1].points = d.outlines[1].points.map(p => ({ ...p, x: p.x + 10 }));
+  return [H.fromDrawing(d).house.notWritten[0], 'the garage (it does not stand against the house)'];
+});
+
+// ── FIXTURES (jb, 6 Dec 2026: "kitchen cabinets and fixtures too") ───────
+const FIXED = BUNGALOW.replace('\nDOORS', `
+INSIDE WALLS
+A1  WALL 1  AT 16'-0"  N 12'-0"
+
+DOORS`) + `
+FIXTURES
+SINK CABINET    36" X 24"  WALL 3  AT 6'-0"  BOWLS DOUBLE  SINK 30"
+DW              24" X 24"  WALL 3  AT 8'-6"
+FRIDGE          36" X 30"  WALL 3  AT 18'-0"  NO UPPERS
+CORNER CABINET  36" X 24"  WALL 3  AT 2'-0"  CORNER AT START
+ISLAND          72" X 24"  WALL 3  AT 8'-0"  OFF 3'-6"  OVERHANG FRONT 12" BACK 1"  NO PONY WALL
+TOILET          36" X 28"  WALL A1  AT 4'-0"  FACING E
+VANITY          36" X 24"  WALL A1  AT 8'-0"  FACING W  NO SINK
+2ND FL TUB      60" X 30"  WALL 2  AT 3'-0"
+`;
+const FIXED2 = FIXED.replace('TYPE     BUNGALOW', 'TYPE     2 STOREY');
+check('fixtures read: kind, size, wall, middle, and their own settings', ({ H }) => {
+  const p = H.parse(FIXED2);
+  if (!p.ok) return [errs(H, FIXED2), 'clean'];
+  const f = p.house.fixtures;
+  return [f.map(x => `${x.kind}:${x.widthFt * 12}x${x.depthFt * 12}@${x.wall || x.inside}/${x.atFt}`).join(' ')
+    + ` | ${f[0].bowls} ${f[0].sinkSize} ${f[2].uppers} ${f[3].corner} ${f[4].offFt} ${JSON.stringify(f[4].overhang)} ${f[4].kneeWall} ${f[5].facing} ${f[6].sink} ${f[7].level}`,
+  'sinkbase:36x24@3/6 dish:24x24@3/8.5 fridge:36x30@3/18 cornerbase:36x24@3/2 island:72x24@3/8 toilet:36x28@A1/4 vanity:36x24@A1/8 tub:60x30@2/3 | double 30 false -1 3.5 {"front":1,"back":0.08333333333333333} false E false 5'];
+});
+check('a fixture on an inside wall must say which side: FACING', ({ H }) => [errs(H, FIXED2.replace('  FACING E', '')), '38: say which side of A1 it stands on, like FACING E']);
+check('FACING along the wall is no side at all', ({ H }) => [errs(H, FIXED2.replace('FACING E', 'FACING N')), '38: A1 runs N -- FACING must be across it, to one side']);
+check('a fixture past the end of its wall', ({ H }) => [errs(H, FIXED2.replace('WALL 3  AT 18\'-0"', 'WALL 3  AT 44\'-0"')), '35: its middle is past the end of wall 3, which is 40\'-0" long (AT is to the middle of the piece)']);
+check('a kind it does not know', ({ H }) => [errs(H, FIXED2.replace('DW              24"', 'HOT TUB 24"')).split(' -- ')[0], '34: not a fixture this text knows']);
+check('a setting that is not for that piece', ({ H }) => [errs(H, FIXED2.replace('NO UPPERS', 'BOWLS DOUBLE')), '35: BOWLS DOUBLE is not for a FRIDGE']);
+check('a sink size the catalogue does not have', ({ H }) => [errs(H, FIXED2.replace('SINK 30"', 'SINK 28"')), '33: a SINK is 18", 24", 30" or 33"']);
+check('a 2ND FL fixture on a bungalow', ({ H }) => [errs(H, FIXED), '40: a BUNGALOW has no 2ND FL']);
+check('other names read: DISHWASHER, RANGE, BATHTUB', ({ H }) => [H.parse(FIXED2.replace('DW   ', 'DISHWASHER').replace('2ND FL TUB', '2ND FL BATHTUB')).house.fixtures.map(f => f.kind).join(' '), 'sinkbase dish fridge cornerbase island toilet vanity tub']);
+check('written out, the fixtures read back the same', ({ H }) => {
+  const a = H.parse(FIXED2).house;
+  const t = H.write(a);
+  const b = H.parse(t);
+  if (!b.ok) return [errs(H, t), 'clean'];
+  const key = x => JSON.stringify(x.fixtures.map(({ line, ...o }) => Object.fromEntries(Object.entries(o).sort())).sort((p, q) => (p.kind > q.kind ? 1 : -1)));
+  return [key(b.house), key(a)];
+});
+// A DRAWING'S FIXTURES: on an outline wall, and on an inside wall by side.
+const fixtureDrawing = () => {
+  const P = pts => pts.map(([x, z]) => ({ x, y: 0, z }));
+  const wall = (id, a, b, extra = {}) => ({ id, levelId: 3, view: 'plan', start: { x: a[0], y: 0, z: a[1] }, end: { x: b[0], y: 0, z: b[1] }, wallType: 'stud_2x6', refLine: 'center', ...extra });
+  return {
+    buildType: 'bungalow', garagePlan: 'none', planTurn: 0,
+    outlines: [{ id: 'h', levelId: 3, points: P([[0, 0], [-40, 0], [-40, -28], [0, -28]]) }],
+    walls: [
+      wall('w1', [0, 0], [-40, 0]), wall('w2', [-40, 0], [-40, -28]), wall('w3', [-40, -28], [0, -28]), wall('w4', [0, -28], [0, 0]),
+      wall('a1', [-16, -0.4583], [-16, -12], { wallType: 'stud_2x4' }),
+    ],
+    fixtures: [
+      { id: 'f1', wallId: 'w3', levelId: 3, kind: 'sinkbase', offset: 10, width: 3, depth: 2, side: 1, bowls: 'double' },
+      { id: 'f2', wallId: 'a1', levelId: 3, kind: 'toilet', offset: 4, width: 3, depth: 28 / 12, side: -1 },
+      { id: 'f3', wallId: 'w3', levelId: 3, kind: 'island', offset: 12, width: 6, depth: 2, side: 1, standoff: 3.5, kneeWall: true },
+      { id: 'f4', wallId: 'gone', levelId: 3, kind: 'stove', offset: 1, width: 2.5, depth: 2, side: 1 },
+    ],
+  };
+};
+check('HOUSE TO TEXT writes fixtures on their walls, an inside wall\'s by the side it faces', ({ H }) => {
+  const t = H.write(H.fromDrawing(fixtureDrawing()).house);
+  const want = ['SINK CABINET   36" X 24"  WALL 3  AT 10\'-0"  BOWLS DOUBLE', 'ISLAND         72" X 24"  WALL 3  AT 12\'-0"  OFF 3\'-6"', 'TOILET         36" X 28"  WALL A1  AT'];
+  const toilet = (t.match(/TOILET.*$/m) || [''])[0];
+  return [`${want.filter(w => !t.includes(w)).join(' | ') || 'all there'} ${/FACING W$/.test(toilet) ? 'W' : toilet}`, 'all there W'];
+});
+check('a fixture on a wall that is not there is said, not dropped', ({ H }) => [H.fromDrawing(fixtureDrawing()).house.notWritten.join(', '), '1 fixture on a wall not in the text']);
 
 // ── WHAT THE BUILD IS GIVEN ──────────────────────────────────────────────
 check('the PROJECT numbers go where PROJECT writes them: the pour gets the sill on top', ({ H }) => {
@@ -164,8 +330,8 @@ check('TIMBERHOUSE, its plan turned: FRONT E, its front door on wall 1', ({ H })
   const want = ['TYPE      2 STOREY', 'FRONT     E', '1   S         13\'-0"', '2   W         41\'-6"', 'GABLE ON       1 3 5', 'EXT  36" X 80"  WALL 1  AT 6\'-6"', '2ND FL  30" X 42"  WALL 2  AT 14\'-6"  SILL 3\'-6"'];
   return [want.filter(w => !t.includes(w)).join(' | ') || 'all there', 'all there'];
 });
-check('what the text leaves out is said, not dropped quietly', ({ H }) => [H.fromDrawing(draft('repro-jb-timberhouse-6in-eave.draft')).house.notWritten.join(', '), '4 inside walls that start off no other wall, 2 stairs, 6 fixtures, 1 room tag, 4 beams, 10 columns']);
-check('and the text itself says it, at its foot', ({ H }) => [H.write(H.fromDrawing(draft('repro-jb-timberhouse-6in-eave.draft')).house).trim().split('\n').pop(), '(NOT IN THIS TEXT YET: 4 inside walls that start off no other wall, 2 stairs, 6 fixtures, 1 room tag, 4 beams, 10 columns)']);
+check('what the text leaves out is said, not dropped quietly', ({ H }) => [H.fromDrawing(draft('repro-jb-timberhouse-6in-eave.draft')).house.notWritten.join(', '), '4 inside walls that start off no other wall, 2 stairs, 1 room tag, 4 beams, 10 columns']);
+check('and the text itself says it, at its foot', ({ H }) => [H.write(H.fromDrawing(draft('repro-jb-timberhouse-6in-eave.draft')).house).trim().split('\n').pop(), '(NOT IN THIS TEXT YET: 4 inside walls that start off no other wall, 2 stairs, 1 room tag, 4 beams, 10 columns)']);
 // ── THE ROOF AS DRAWN (jb, 5 Dec 2026: "the overhang says 0, but the roofs
 // are actually 6inch") ────────────────────────────────────────────────────
 const timberWith = change => { const d = draft('repro-jb-timberhouse-6in-eave.draft'); change(d.drawing || d); return d; };
@@ -312,6 +478,17 @@ const MUTATIONS = [
   ['the front is always S', s => s.replace('front: frontOfTurn(turn),', "front: 'S',")],
   ['the front right corner is found without the turn', s => s.replace('outline.points.map(p => spin(p, 4 - turn))', 'outline.points')],
   ['the turtle gets the calculator\'s minus', s => s.replace("return m ? `${m[1]}' ${m[2]}` : s;", 'return s;')],
+  ['the garage runs home the long way round the house', s => s.replace('.sort((a, b) => Math.abs(areaOf(a)) - Math.abs(areaOf(b)))[0];', '.sort((a, b) => Math.abs(areaOf(b)) - Math.abs(areaOf(a)))[0];')],
+  ['an OVERHEAD door is written EXT', s => s.replace("k === 'overhead' ? 'OVERHEAD' : 'EXT'", "'EXT'")],
+  ['the garage\'s walls are read as inside walls', s => s.replace('&& !onLegs(w) && !hugs(w) && !garageWall(w));', '&& !onLegs(w) && !hugs(w));')],
+  ['the garage\'s PROJECT row is not kept', s => s.replace("...(Object.keys(gRow).length ? { sectionTable: { rows: { attachedGarage: gRow } } } : {}),", '')],
+  ['a garage wall into the house goes unsaid', s => s.replace('if (into >= 0) return', 'if (false) return')],
+  ['an inside wall\'s fixture is written facing the wrong side', s => s.replace('rec.facing = dirWord(-run.dz * side, run.dx * side);', 'rec.facing = dirWord(run.dz * side, -run.dx * side);')],
+  ['a fixture\'s setting for another piece goes unsaid', s => s.replace('if (o[2] && !o[2].includes(kind))', 'if (false)')],
+  ['a fixture on an inside wall needs no side', s => s.replace("if (!f.facing) { errors.push(", "if (false) { errors.push(")],
+  ['the longer kind name is not read first', s => s.replace('.sort((a, b) => b[0].length - a[0].length);', ';')],
+  ['an island\'s OFF is not written', s => s.replace("if (f.offFt != null) o.push(`OFF ${ftIn(f.offFt)}`);", '')],
+  ['the garage is read starting where it comes home', s => s.replace('const starts = shared.map((sh, i) => !sh && shared[(i + n - 1) % n])', 'const starts = shared.map((sh, i) => sh && !shared[(i + n - 1) % n])')],
 ];
 
 const runChecks = env => CHECKS.map(({ label, fn }) => {

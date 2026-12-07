@@ -58,8 +58,11 @@
     const levelId = Number(activeLevelId());
     const viewId = activeViewId() || 'plan';
     if (viewId !== 'e-power' && viewId !== 'plan') return [];
+    // AUTO ELECTRIC / HAND ELECTRIC each show or hide their own (part 32).
+    const hidden = window.ModelAutoElectric?.hidden?.() || {};
     return elDevices().filter(device => Number(device.levelId) === levelId
-      && (viewId === 'e-power' || SAFETY.has(device.kind)));
+      && (viewId === 'e-power' || SAFETY.has(device.kind))
+      && !(device.auto ? hidden.auto : hidden.hand));
   };
 
   const paintElectric = () => {
@@ -78,10 +81,14 @@
       // THE WIRES FIRST, under the marks they join.
       if ((activeViewId() || 'plan') === 'e-power') {
         const bySwitch = new Map();
+        // A light worked from two places (a three-way pair) wires to each
+        // switch of the pair drawn on this floor.
         placed.forEach(({ device, at }) => {
-          if (!device.switchId || !placed.has(device.switchId)) return;
-          if (!bySwitch.has(device.switchId)) bySwitch.set(device.switchId, []);
-          bySwitch.get(device.switchId).push(at.pt);
+          [device.switchId, ...(device.switchIds || [])].forEach(sid => {
+            if (!sid || !placed.has(sid)) return;
+            if (!bySwitch.has(sid)) bySwitch.set(sid, []);
+            bySwitch.get(sid).push(at.pt);
+          });
         });
         bySwitch.forEach((lights, switchId) => {
           const from = placed.get(switchId).at.pt;
@@ -101,10 +108,14 @@
         if (symbols.drawKind(ctx, device.kind, s.x, s.y, u, turn)) {
           marks.push({ id: device.id, kind: device.kind, x: Math.round(s.x * 10) / 10,
             y: Math.round(s.y * 10) / 10, ft: { x: at.pt.x, z: at.pt.z },
-            ...(device.switchId ? { switchId: device.switchId } : {}), ...(device.auto ? { auto: true } : {}) });
+            ...(device.switchId ? { switchId: device.switchId } : {}),
+            ...(device.switchIds ? { switchIds: device.switchIds.slice() } : {}),
+            ...(device.auto ? { auto: true } : {}) });
         }
       });
     }
+    // The picked ones ringed, and the switch WIRE is working from (part 33).
+    window.ModelElectricHand?.paintPicked();
     // What the plan drew, for a spec to read (as the other parts publish).
     if (canvas) canvas.setAttribute('data-electric-devices', JSON.stringify(marks));
   };
