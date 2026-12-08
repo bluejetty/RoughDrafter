@@ -149,6 +149,8 @@
       #extfin .seg button.on, #extfin .mat.on { background: var(--chip-lit); color: var(--chip-lit-ink); }
       #extfin .head { font-size: 12px; letter-spacing: 0.14em; opacity: 0.75; margin: 6px 0 5px; border-bottom: 1px solid rgba(255,255,255,0.18); padding-bottom: 3px; }
       #extfin-mats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 6px; }
+      #extfin-mats.boards .mat.main { grid-column: span 2; }
+      #extfin-mats .mat.more { background: #2a2f36 !important; color: #e8eaed; }
       #extfin .mat { height: 50px; border-radius: 6px; border: 2px solid rgba(255,255,255,0.2); color: #fff;
         font-size: 11px; font-weight: 800; display: flex; align-items: flex-end; justify-content: center; padding: 0 2px 3px;
         text-shadow: 0 1px 2px #000; }
@@ -346,6 +348,11 @@
       #spend.panel { top: auto; bottom: 66px; right: auto; left: 50%; transform: translateX(-50%); width: min(340px, calc(100% - 32px)); }
       #spend .choices { display: grid; gap: 6px; }
       #spend .choices button { width: 100%; text-align: left; font-size: 17px; padding: 6px 12px; }
+      #spend-mail { margin-top: 8px; }
+      #spend-mail label { display: block; font-size: 13px; letter-spacing: 0.06em; margin: 6px 0 3px; }
+      #spend-mail input { width: 100%; box-sizing: border-box; font-size: 15px; padding: 6px 8px; }
+      #spend-mail .row { display: flex; gap: 6px; margin-top: 8px; }
+      #spend-mail .row button { flex: 1; margin: 0; }
       #spend .choices button span { float: right; font-weight: 400; font-size: 14px; opacity: 0.85; padding-top: 2px; }
       #photo-size-note { font-size: 14px; opacity: 0.85; margin-left: 6px; }
       #photo-toll { margin: 8px 0 0; font-size: 15px; }
@@ -720,7 +727,7 @@
         <button type="button" data-backdrop="lightgrey" title="Light grey">LIGHT GREY</button>
         <button type="button" data-backdrop="white" class="lit" title="White">WHITE</button>
         <button type="button" data-backdrop="paper" title="The aged paper of the REAL ESTATE PLAN's ANTIQUE sheet">ANTIQUE PAPER</button>
-        <button type="button" data-backdrop="transparent" title="Nothing behind the house: TAKE PHOTO saves a see-through PNG to lay on any sheet">TRANSPARENT</button>
+        <button type="button" data-backdrop="transparent" title="Nothing behind the house: TAKE PHOTO saves a see-through PNG to lay on any sheet">PNG</button>
         <!-- GRASS (jb, 6 Dec 2026): REALISTIC's lawn, from his photos. -->
         <span class="gl" id="grass-label" hidden>GRASS</span>
         <span id="grass-group" role="group" aria-label="Grass" hidden></span>
@@ -809,8 +816,11 @@
           <div class="pick"><b id="extfin-name"></b><small id="extfin-now"></small></div>
           <div id="extfin-seg" class="seg" role="group" aria-label="How much">
             <button type="button" id="extfin-one" class="on">THIS PIECE</button>
+            <button type="button" id="extfin-rakes" hidden title="This rake and the other rake of the same gable">BOTH RAKES</button>
             <button type="button" id="extfin-deck" hidden>DECK RAILINGS</button>
+            <button type="button" id="extfin-same" hidden>ALL SAME</button>
             <button type="button" id="extfin-all">ALL</button>
+            <button type="button" id="extfin-add" hidden title="Tap more boards to add them (or hold Shift and click)">+ ADD</button>
           </div>
           <div id="extfin-split" hidden>
             <div class="seg" role="group" aria-label="Level parts or upright strips">
@@ -1061,6 +1071,18 @@
           <button type="button" data-spend="export">EXPORT 3D MODEL <span>1 bone</span></button>
           <button type="button" data-spend="print">PRINT MODEL <span>5 bones</span></button>
           <button type="button" data-spend="draft" title="Save this house, with its EXT FINISH changes, as a .draft file (free)">SAVE .draft FILE <span>free</span></button>
+          <button type="button" data-spend="email" title="Send this house, with its EXT FINISH changes, to the drafter by email (1 bone)">EMAIL TO DRAFTER <span>1 bone</span></button>
+        </div>
+        <!-- EMAIL TO DRAFTER (jb, 7 Dec 2026: "1 bone"), locked copy or not. -->
+        <div id="spend-mail" hidden>
+          <label for="spend-to">DRAFTER'S EMAIL</label>
+          <input id="spend-to" type="email" placeholder="drafter@example.com" autocomplete="email" maxlength="80">
+          <label for="spend-from">YOUR NAME (so they know who it is from)</label>
+          <input id="spend-from" type="text" maxlength="80" autocomplete="name">
+          <div class="row">
+            <button type="button" id="spend-send" class="lit">SEND</button>
+            <button type="button" id="spend-back">BACK</button>
+          </div>
         </div>
         <div class="foot"><button type="button" id="spend-close">CLOSE</button></div>
       </section>
@@ -1189,6 +1211,20 @@
           </div>
         </div>
         <aside id="rplan-panel" aria-label="Change the sheet" hidden>
+          <!-- PAGES and + ADD (jb, 7 Dec 2026: "allow a user to add pages and add
+               only the drawing set up for the REAL ESTATE plans"). Up to 4 pages;
+               only pages they added can be deleted. -->
+          <h3>PAGES</h3>
+          <div class="rp-chips">
+            <button type="button" id="rplan-page-add">+ PAGE</button>
+            <button type="button" id="rplan-page-del">DELETE PAGE</button>
+          </div>
+          <h3>+ ADD TO THIS PAGE</h3>
+          <div class="rp-chips" id="rplan-add"></div>
+          <p class="rp-note" id="rplan-add-none" hidden>This file has no drawings to add. Save the house again from the program to bring them.</p>
+          <div class="rp-chips">
+            <button type="button" id="rplan-remove" title="Take the picked drawing you added off the page (Delete)">REMOVE PICKED</button>
+          </div>
           <h3>STYLE</h3>
           <div class="rp-chips" id="rplan-styles"></div>
           <h3>TITLE BLOCK</h3>
@@ -1228,6 +1264,26 @@
             <button type="button" data-rp-outline="none">NONE</button>
             <button type="button" data-rp-outline="square">SQUARE</button>
             <button type="button" data-rp-outline="round">ROUNDED</button>
+          </div>
+          <h4>TITLE</h4>
+          <div class="rp-chips" id="rplan-3d-title">
+            <button type="button" data-rp-title="left">LEFT</button>
+            <button type="button" data-rp-title="center">CENTER</button>
+            <button type="button" data-rp-title="right">RIGHT</button>
+          </div>
+          <h3>2D PLANS</h3>
+          <p class="rp-note" id="rplan-plan-note">Tap a plan to move it; a corner sizes its box (the plan stays to scale). With no plan picked, these change every plan on the page.</p>
+          <h4>BORDER</h4>
+          <div class="rp-chips" id="rplan-plan-outline">
+            <button type="button" data-rp-plan-outline="none">NONE</button>
+            <button type="button" data-rp-plan-outline="square">SQUARE</button>
+            <button type="button" data-rp-plan-outline="round">ROUNDED</button>
+          </div>
+          <h4>TITLE</h4>
+          <div class="rp-chips" id="rplan-plan-title">
+            <button type="button" data-rp-plan-title="left">LEFT</button>
+            <button type="button" data-rp-plan-title="center">CENTER</button>
+            <button type="button" data-rp-plan-title="right">RIGHT</button>
           </div>
           <h3>AREA TAG</h3>
           <p class="rp-note">Tap it to move it; a corner sizes it.</p>

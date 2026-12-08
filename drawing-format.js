@@ -751,6 +751,13 @@ if (!window.DraftDrawingFormat) {
     }
     if (fixture?.kneeWall === true) out.kneeWall = true;
     if (fixture?.sink === 'double') out.sink = 'double';
+    // ITS SINK SLID ALONG (jb, 2 Dec 2026) and SIZED (jb, 8 Dec 2026): feet
+    // from the cabinet's middle; the rim in inches, no key AUTO.
+    const shift = Number(fixture?.sinkShift);
+    if (fixture?.sinkShift != null && fixture.sinkShift !== '' && Number.isFinite(shift) && shift !== 0) out.sinkShift = shift;
+    if (SINK_SIZES_IN.includes(Number(fixture?.sinkSize))) out.sinkSize = Number(fixture.sinkSize);
+    // A PENINSULA (jb, 8 Dec 2026): the end of its line its corner is at.
+    if (fixture?.peninsula === 1 || fixture?.peninsula === -1) out.peninsula = fixture.peninsula;
     return out;
   };
   const fixtures = (rawFixtures, levelIds, env = {}) => collectRefusals(
@@ -1666,6 +1673,28 @@ if (!window.DraftDrawingFormat) {
             return Object.keys(out).length ? out : null;
           });
           return list.some(Boolean) ? { edgeGableWall: list } : {};
+        })()),
+        // FASCIA AND SOFFIT PER BOARD (jb, 7 Dec 2026, 3D EXT FINISH), per
+        // edge: null or { fascia, fasciaColor, soffit, soffitColor } and, on
+        // a gable edge, the same for each rake (`a` start to peak, `b` peak
+        // to end). Words kept as words (as fasciaFinish), colours '#rrggbb'.
+        // Kept only when it matches the ring and sets one.
+        ...((() => {
+          if (!Array.isArray(roof?.edgeTrim) || roof.edgeTrim.length !== points.length) return {};
+          const look = e => {
+            if (!e || typeof e !== 'object') return null;
+            const out = {};
+            ['fascia', 'soffit'].forEach(k => { if (typeof e[k] === 'string' && /^[a-z0-9_-]{1,40}$/i.test(e[k])) out[k] = e[k]; });
+            ['fasciaColor', 'soffitColor'].forEach(k => { if (typeof e[k] === 'string' && /^#[0-9a-f]{6}$/i.test(e[k])) out[k] = e[k].toLowerCase(); });
+            return out;
+          };
+          const list = roof.edgeTrim.map(e => {
+            const out = look(e);
+            if (!out) return null;
+            ['a', 'b'].forEach(k => { const r = look(e[k]); if (r && Object.keys(r).length) out[k] = r; });
+            return Object.keys(out).length ? out : null;
+          });
+          return list.some(Boolean) ? { edgeTrim: list } : {};
         })()),
         // RAISE HEEL FOR THE WHOLE ROOF (jb, 28 Nov 2026), inches, + or -.
         // Kept only when it moves the roof, clamped to what the roof allows.
@@ -3495,6 +3524,8 @@ if (!window.DraftDrawingFormat) {
         ...(Object.keys(hologram).length ? { hologram } : {}),
         ...(layersOff.length ? { layersOff } : {}),
         ...(hologramsOff.length ? { hologramsOff } : {}),
+        // THE PHOTOS UNDER ITS VIEW LEFT OUT (jb, 7 Dec 2026); absent = shown.
+        ...(viewport?.photosOff === true ? { photosOff: true } : {}),
         // THE TITLE / SCALE LINE JUSTIFIED (jb, 5 Dec 2026): absent = centred.
         ...(viewport?.titleAlign === 'left' || viewport?.titleAlign === 'right' ? { titleAlign: viewport.titleAlign } : {}),
         ...(sourceId ? { source: sourceId } : {}) };

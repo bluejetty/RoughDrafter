@@ -472,6 +472,29 @@ if (!window.DraftCutView) {
   // which is the one case this misses. Three readers, one comparison.
   const skinOf = wall => (wall && wall.finish) || DEFAULT_FINISH_ID;
   const fasciaSkinOf = roof => fasciaFinishIdOf(roof);
+  // ONE BOARD'S OWN (jb, 7 Dec 2026, roof.edgeTrim from the 3D EXT FINISH):
+  // the roof edge the drawn edge a..b lies along, and for a rake its side of
+  // the peak (`a` climbs along the edge's direction), read through
+  // wall-types roofAtEdge. Any other edge: the roof's own.
+  const fasciaSkinAt = (roof, a, b, ea, eb) => {
+    const W = window.DraftWallTypes;
+    const pts = roof && roof.points;
+    if (!W.hasEdgeTrim || !W.hasEdgeTrim(roof) || !Array.isArray(pts)) return fasciaSkinOf(roof);
+    const n = pts.length;
+    for (let k = 0; k < n; k += 1) {
+      const p = pts[k], q = pts[(k + 1) % n];
+      const dx = q.x - p.x, dz = q.z - p.z, L2 = dx * dx + dz * dz;
+      if (!(L2 > 1e-9)) continue;
+      const tOf = v => ((v.x - p.x) * dx + (v.z - p.z) * dz) / L2;
+      const off = v => Math.abs((v.x - p.x) * dz - (v.z - p.z) * dx) / Math.sqrt(L2);
+      if (off(a) > 0.05 || off(b) > 0.05) continue;
+      const ta = tOf(a), tb = tOf(b);
+      if (Math.min(ta, tb) < -0.01 || Math.max(ta, tb) > 1.01) continue;
+      const side = (roof.edges && roof.edges[k]) === 'gable' && Math.abs(eb - ea) > 1e-3 ? ((eb - ea) * (tb - ta) > 0 ? 'a' : 'b') : null;
+      return fasciaFinishIdOf(W.roofAtEdge(roof, k, side));
+    }
+    return fasciaSkinOf(roof);
+  };
   // ── AND THE BANDS COUNT (jb, 26 Nov 2026) ──────────────────────────────
   //
   // jb clads with BANDS -- vinyl from the sill, 0 to whatever -- on walls
@@ -3493,6 +3516,52 @@ if (!window.DraftCutView) {
     try { opts.underlay(frame); } finally { if (ctx && clip) ctx.restore(); }
     return Boolean(opts.underlayOnly);
   };
+  // ── PHOTOS BEHIND (OR IN FRONT OF) AN ELEVATION (jb, 7 Dec 2026) ────────
+  //
+  // "can i drop 'image photos' for the 'background' into a elevation
+  // layout" -- under E1-E4 or a section in MODEL, and on the LAYOUT sheets
+  // that show that view. `opts.elevationPhotos` is the list the page hands
+  // in, each `{ cut, u, e, widthFt, heightFt, opacity, over, image }`: the
+  // picture's MIDDLE in the view's own feet (`u` along, `e` up, the numbers
+  // the drafter's lines are kept in), so it stays put at any zoom and on any
+  // sheet scale. BEHIND (the default) goes down with the hologram underlay,
+  // after the ground and before a line of the house; `over` goes on after
+  // the last face, under the drafter's own lines and notes. A hologram's own
+  // pass draws none. `opts.selectedPhoto` is the one in hand: a dashed box.
+  function paintElevationPhotos(ctx, cut, frame, opts, over, clip) {
+    if (!opts || hologramPass(opts) || !Array.isArray(opts.elevationPhotos) || !frame) return;
+    const list = opts.elevationPhotos.filter(p => p && p.cut === cut.name && Boolean(p.over) === Boolean(over)
+      && p.image && Number(p.widthFt) > 0 && Number(p.heightFt) > 0);
+    if (!list.length) return;
+    const { x0, y0, pxPerFt, uMin, yTop } = frame;
+    const wasOff = ctx.snapRecordOff;
+    ctx.snapRecordOff = true;
+    ctx.save();
+    if (clip) {
+      ctx.beginPath();
+      ctx.rect(clip.x, clip.y, Math.max(0, clip.w), Math.max(0, clip.h));
+      ctx.clip();
+    }
+    list.forEach(p => {
+      const x = x0 + (Number(p.u) - p.widthFt / 2 - uMin) * pxPerFt;
+      const y = y0 + (yTop - (Number(p.e) + p.heightFt / 2)) * pxPerFt;
+      const w = p.widthFt * pxPerFt, h = p.heightFt * pxPerFt;
+      if (!(w >= 1 && h >= 1) || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const a = Number(p.opacity);
+      ctx.globalAlpha = Number.isFinite(a) ? Math.max(0.05, Math.min(1, a)) : 1;
+      if (typeof ctx.drawImage === 'function') ctx.drawImage(p.image, x, y, w, h);
+      if (opts.selectedPhoto && p.id === opts.selectedPhoto) {
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = opts.selectColor || '#2f6fd6';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x, y, w, h);
+        ctx.setLineDash([]);
+      }
+    });
+    ctx.restore();
+    ctx.snapRecordOff = wasOff;
+  }
   // AND A HOLOGRAM STANDING IN FRONT goes on OVER the building, after its
   // last face and before the grade line and the marks (Movie, 21 Oct: the
   // PHASE 1 roof "doesn't show in the E1 top layer position" -- PHASE 1 is the
@@ -3556,8 +3625,10 @@ if (!window.DraftCutView) {
       ctx.rect(marginL, marginT, Math.max(0, w - marginL - marginR), Math.max(0, h - marginT - marginB));
       ctx.snapFrameClip = true; ctx.clip();   // the viewport, named (elev-snap.js)
     }
+    paintElevationPhotos(ctx, cut, frame, opts, false);
     if (!runUnderlay(opts, frame)) {
       runOverlay(opts, frame);
+      paintElevationPhotos(ctx, cut, frame, opts, true);
       const grade = stack?.foundation && Number.isFinite(stack.foundation.grade) ? stack.foundation.grade
         : Number.isFinite(held.grade) ? held.grade : null;
       if (grade != null) {
@@ -3708,6 +3779,7 @@ if (!window.DraftCutView) {
     const X = u => x0 + (u - uMin) * pxPerFt;
     const Y = e => y0 + (yTop - e) * pxPerFt;
     // A SECTION HAS NO OVERLAY: every hologram goes under it, as it always has.
+    paintElevationPhotos(ctx, cut, { x0, y0, pxPerFt, uMin, yTop }, opts, false);
     if (runUnderlay(opts, { x0, y0, pxPerFt, uMin, yTop, section: true, external: Boolean(fit) })) return;
 
     const INK = C.line;
@@ -4935,6 +5007,7 @@ if (!window.DraftCutView) {
       if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-chord-tops', JSON.stringify(chordTops));
     }
     if (hologramPass(opts)) return;
+    paintElevationPhotos(ctx, cut, { x0, y0, pxPerFt, uMin, yTop }, opts, true);
     paintElevationMarks(env, ctx, cut, X, Y, pxPerFt, C, opts,
       { x0, y0, pxPerFt, uMin, yTop });
   }
@@ -8084,10 +8157,29 @@ if (!window.DraftCutView) {
       //
       // which says the file's own note above -- "it is where an elevation's
       // ~28 ms goes" -- was measuring this call as much as the sampling.
+      // EVERY EAVE RAISED, THE BOARD'S FOOT GOES UP WITH THEM (jb, 7 Dec
+      // 2026, E2 of a dining shed over walls 2 ft taller: "the fascia looks
+      // extended down"). The outline drops a board's depth at a roof's end,
+      // but it dropped to the foot of the board hung at the plate -- 2 ft of
+      // fascia hanging down past a raised eave. Where every eave of the roof
+      // stands raised, the lowest of those lifts is where its board hangs.
+      // A roof with any plain eave is drawn exactly as it was.
+      const eaveLiftFloor = roof => {
+        const n = (roof.points || []).length;
+        let low = null;
+        for (let i = 0; i < n; i += 1) {
+          const kind = edgeKindOf(roof, i);
+          if (kind === 'gable' || kind === 'sloped' || kind === 'joint' || kind === 'flush') continue;
+          const lift = heelLiftAt(roof, i);
+          low = low == null ? lift : Math.min(low, lift);
+        }
+        return low || 0;
+      };
       const bearingByRoof = new Map();
       facesByRoof.forEach((roofFaces, roof) => bearingByRoof.set(roof, {
         base: roofBaseElev(roof, stack, env),
         eave: roofEaveElev(roof, stack, env),
+        lifted: eaveLiftFloor(roof),
       }));
       // THE ROOF SILHOUETTE'S RESOLUTION, and the painter's whole cost. This
       // walks the cut, and at each spot walks the viewing depth, bisecting for
@@ -8114,13 +8206,13 @@ if (!window.DraftCutView) {
           facesByRoof.forEach((faces, roof) => {
             const rise = sectionRoofHeightAt({ x: px, z: pz }, roof, faces);
             if (rise == null) return;
-            const { eave } = bearingByRoof.get(roof);
+            const { eave, lifted } = bearingByRoof.get(roof);
             const elev = eave + rise;
             // The board hangs from the eave down by this roof's own depth
             // (jb, 15 Nov 2026: a deeper fascia grows DOWN), so its foot
             // can sit under the bearing plate.
             const board = roofFasciaFt(roof);
-            if (tallest === null || elev > tallest.elev) tallest = { elev, base: eave - board, fascia: board };
+            if (tallest === null || elev > tallest.elev) tallest = { elev, base: eave + lifted - board, fascia: board };
           });
           return tallest;
         };
@@ -8269,6 +8361,7 @@ if (!window.DraftCutView) {
     // The room a zoomed elevation is clipped to (pinClip below), handed to
     // the underlay too so the holograms behind stop where the house does.
     const viewRoom = pin && !fit ? { x: marginL, y: marginT, w: w - marginL - marginR, h: h - marginT - marginB } : null;
+    paintElevationPhotos(ctx, cut, { x0, y0, pxPerFt, uMin, yTop }, opts, false, viewRoom);
     if (runUnderlay(opts, { x0, y0, pxPerFt, uMin, yTop, external: Boolean(fit) }, ctx, viewRoom)) return true;
 
     const INK = C.line;
@@ -9589,6 +9682,14 @@ if (!window.DraftCutView) {
       const shared = Math.min(Math.max(a, b), Math.max(0, own))
         - Math.max(Math.min(a, b), Math.min(0, own));
       if (shared <= STOREY_ABOVE_EPS) return false;
+      // NOT PAST THE END OF THE WALL ABOVE (jb, 7 Dec 2026, E2 of a dining
+      // bump-out whose shed runs off the 2nd floor: "the wall looks funny at
+      // the connection"). A station within a foot of the upper wall's END,
+      // out past it under the low roof, kept its plate while the next one
+      // climbed to the roof, and the top ran a slant across the wall there.
+      // The wall above carries only what it stands over.
+      const pa = along(pt);
+      if (pa < Math.min(a, b) - STOREY_ABOVE_EPS || pa > Math.max(a, b) + STOREY_ABOVE_EPS) return false;
       return distToSegment(pt, other.wall.start, other.wall.end) <= CARRIED_REACH_FT;
     });
     // Only a wall running ALONG the gable climbs; a perpendicular wall
@@ -10098,8 +10199,11 @@ if (!window.DraftCutView) {
         // so no step was looked for and the top ran a slanted chord across
         // the gap -- a short tick showing between the big rake's foot and
         // the small gable's board. Same halving, keyed on which roof clips.
-        if (prev && (prev.clipped !== here.clipped || prev.by !== here.by)) {
-          const side = probe => probe.clipped === prev.clipped && probe.by === prev.by;
+        // AND WHERE A WALL ABOVE STOPS CARRYING IT (jb, 7 Dec 2026): out
+        // past the 2nd floor's corner the wall climbs under a low roof, and
+        // the climb starts plumb at the corner, not a sample further on.
+        if (prev && (prev.clipped !== here.clipped || prev.by !== here.by || !!prev.carried !== !!here.carried)) {
+          const side = probe => probe.clipped === prev.clipped && probe.by === prev.by && !!probe.carried === !!prev.carried;
           let a = prev.u, b = u;
           for (let k = 0; k < 14; k++) {
             const m = (a + b) / 2;
@@ -10118,7 +10222,7 @@ if (!window.DraftCutView) {
           tops.push(jump ? { u: b, top: sampleTop(b).top, jump: true } : { u: b, top: sampleTop(b).top });
         }
         tops.push({ u, top: here.top });
-        prev = { u, clipped: here.clipped, by: here.by };
+        prev = { u, clipped: here.clipped, by: here.by, carried: here.carried };
       }
       return tops;
     };
@@ -10165,7 +10269,7 @@ if (!window.DraftCutView) {
         const who = { roof: null };
         const top = Math.max(floor, roofClippedTop(at, face.depth, raw, who));
         const clipped = top < raw - SAME_POINT_FT;
-        return { top, clipped, by: clipped ? who.roof : null };
+        return { top, clipped, by: clipped ? who.roof : null, carried: carriesStoreyAbove(at, level.wallTop, wall, wallDir) };
       };
       const tops = steppedTops(loU, hiU, samples, sampleTop);
       return { face, loU, hiU, floor, worldAt, wallDir, tops: peakStations(tops, u => sampleTop(u).top) };
@@ -14067,7 +14171,7 @@ if (!window.DraftCutView) {
                 // paint plain, which is what the band has always been.
                 const bandFP = opts && opts.finishes ? window.DraftFinishPatterns : null;
                 if (bandFP && finishById) {
-                  const bandFinish = (window.DraftWallTypes.fasciaFinishById || finishById)(fasciaSkinOf(roof));
+                  const bandFinish = (window.DraftWallTypes.fasciaFinishById || finishById)(fasciaSkinAt(roof, a, b, ea, eb));
                   spans.filter(sp => sp.u1 - sp.u0 > 0.2).forEach(sp => {
                     const x0 = X(sp.u0), x1 = X(sp.u1);
                     const yT = Y(boardTop), yB = Y(boardTop - roofFasciaFt(roof));
@@ -14146,7 +14250,7 @@ if (!window.DraftCutView) {
                 // overhang the fascia stands off the wall and the heavy
                 // line is the eave's shadow, whatever either wears.
                 const edgeDepth = ((a.x + b.x) / 2) * dir.x + ((a.z + b.z) / 2) * dir.z;
-                const fasciaSkin = fasciaSkinOf(roof);
+                const fasciaSkin = fasciaSkinAt(roof, a, b, ea, eb);
                 const seamlessAt = u => faceGeoms.some(g =>
                   u > g.loU - SAME_POINT_FT && u < g.hiU + SAME_POINT_FT
                   && Math.abs(g.face.depth - edgeDepth) < FLUSH_FT
@@ -14218,7 +14322,7 @@ if (!window.DraftCutView) {
                 // would still read as a different one.
                 const rakeFP = opts && opts.finishes ? window.DraftFinishPatterns : null;
                 if (rakeFP && finishById) {
-                  const rakeFinish = (window.DraftWallTypes.fasciaFinishById || finishById)(fasciaSkinOf(roof));
+                  const rakeFinish = (window.DraftWallTypes.fasciaFinishById || finishById)(fasciaSkinAt(roof, a, b, ea, eb));
                   const xa = X(r.u0), xb = X(r.u1);
                   ctx.save();
                   ctx.beginPath();
@@ -14283,7 +14387,7 @@ if (!window.DraftCutView) {
                   // surface with it -- no line. An overhang stands the board
                   // off the wall, and the line is its shadow again.
                   const rakeDepth = ((a.x + b.x) / 2) * dir.x + ((a.z + b.z) / 2) * dir.z;
-                  const rakeSkin = fasciaSkinOf(roof);
+                  const rakeSkin = fasciaSkinAt(roof, a, b, ea, eb);
                   const seamlessAt = q => faceGeoms.some(g =>
                     q.u > g.loU - SAME_POINT_FT && q.u < g.hiU + SAME_POINT_FT
                     && Math.abs(g.face.depth - rakeDepth) < FLUSH_FT
@@ -14480,7 +14584,11 @@ if (!window.DraftCutView) {
           // A corner stands at the lower of the two eaves meeting there: a
           // raised eave beside a plain one comes down to it on the plain
           // one's plane before the corner.
-          const cornerTop = eaveTop + Math.min(heelLiftAt(roof, i - 1), heelLiftAt(roof, i));
+          // Only the EAVES meeting there count (jb, 7 Dec 2026): a raised
+          // eave turning onto a rake has no plain eave to come down to, and
+          // its crease hung a tick at the old plate under it.
+          const eaveLifts = [i - 1, i].filter(k => !['gable', 'sloped', 'joint', 'flush'].includes(edgeKindOf(roof, k))).map(k => heelLiftAt(roof, k));
+          const cornerTop = eaveTop + (eaveLifts.length ? Math.min(...eaveLifts) : 0);
           if (u < uMin - SAME_POINT_FT || u > uMax + SAME_POINT_FT || hidden(pt, cornerTop, u, roof)) return;
           // ── AND NOT WHERE THE EAVE SIMPLY CARRIES ON ────────────────
           //
@@ -14742,6 +14850,7 @@ if (!window.DraftCutView) {
       return true;
     }
     runOverlay(opts, { x0, y0, pxPerFt, uMin, yTop, external: Boolean(fit) });
+    paintElevationPhotos(ctx, cut, { x0, y0, pxPerFt, uMin, yTop }, opts, true, viewRoom);
     ctx.strokeStyle = INK; ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(marginL - 18, Y(fdn.grade));

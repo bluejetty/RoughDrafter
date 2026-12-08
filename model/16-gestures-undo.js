@@ -759,7 +759,7 @@
       // longer"): the end handle beats the end post standing on it.
       const railEnd = window.ModelRailings.endGrab(at);
       if (railEnd) {
-        moveDrag = { kind: 'railend', ...railEnd, grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false };
+        moveDrag = { kind: 'railend', ...railEnd, grab: at, sx: e.clientX, sy: e.clientY, active: false, moved: false, altDown: !!e.altKey };
         canvas.setPointerCapture(e.pointerId);
         return;
       }
@@ -1006,11 +1006,38 @@
     const shapedTag = loopKind ? selection[0].item : null;
     const handle = shapedTag ? roomHandleAt(shapedTag, at) : null;
     if (handle) {
-      const pts = shapedTag.points;
-      if (loopKind === 'roomtag' && handle.kind === 'corner' && wallsOnCorner(pts[handle.index]).length) {
-        askRoomCorner(shapedTag, handle.index);
-        return;
+      const onNode = loopKind === 'roomtag' && handle.kind === 'corner'
+        ? wallsOnCorner(shapedTag.points[handle.index]) : [];
+      if (onNode.length) {
+        // ALT HELD DE-LINKS AND DRAGS AT ONCE (jb, 7 Dec 2026: "IF I PRESS
+        // And hold the ALT it will delink right?"), no card: the corner
+        // drag below carries the floor's own copy of the point.
+        if (e.altKey) {
+          delinkRoomCorner(shapedTag, handle.index);
+          sayOnStrip('ALT: the corner is free of the wall \u2014 only the floor moves. UNDO links it back.');
+        } else if (roomCornerAskOff()) {
+          // THE CARD TURNED OFF: the plain drag is MOVE WALL AND FLOOR, the
+          // wall's own corner drag on the node the floor's corner hangs on.
+          const pt = shapedTag.points[handle.index];
+          const wall = onNode[0];
+          const node = wall.start === pt || wall.end === pt ? pt : wall[pt.link?.end] || null;
+          if (node) {
+            setSelection([{ type: 'wall', item: wall }]);
+            const before = [{ vtx: node, x: node.x, z: node.z, offX: node.offX, offZ: node.offZ }];
+            moveDrag = { kind: 'corner', body: null, grab: { x: node.x, y: 0, z: node.z }, before,
+              follow: anchorFollowers(before, null).concat(assemblyRiders(node, before[0])),
+              sx: e.clientX, sy: e.clientY, active: false };
+            canvas.setPointerCapture(e.pointerId);
+            showSelectionProps();
+            paint();
+            return;
+          }
+        } else {
+          askRoomCorner(shapedTag, handle.index);
+          return;
+        }
       }
+      const pts = shapedTag.points;
       const before = { ...shapedTag, points: pts.slice() };
       let points = pts.slice();
       let index = handle.index;
@@ -1339,7 +1366,7 @@
         const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
         if (md.kind === 'groundpt') { window.ModelGround.pointDragTo(md, raw); paint(); return; }
         if (md.kind === 'railpost') { window.ModelRailings.postDragTo(md, raw); paint(); return; }
-        if (md.kind === 'railend') { window.ModelRailings.endDragTo(md, raw); cursorWorld = raw; paint(); return; }
+        if (md.kind === 'railend') { window.ModelRailings.endDragTo(md, raw, !!e.altKey || md.altDown); cursorWorld = raw; paint(); return; }
         if (md.kind === 'railslide') { window.ModelRailings.slideTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'deckstair') { window.ModelDeckStairs.dragTo(md, raw); paint(); return; }
         if (md.kind === 'windowwell') { window.ModelWindowWells.dragTo(md, raw); paint(); return; }

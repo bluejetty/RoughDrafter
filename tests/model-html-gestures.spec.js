@@ -1052,6 +1052,10 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // ARROW is SELECT as it was, RECTANGLE the existing WINDOW mode
             // (renamed), so no absence row moves.
             'ARROW', 'RECTANGLE',
+            // THE LINE AND SHAPE KEYS' POP-UP (jb, 8 Dec 2026: "scoll over
+            // buttons with circle in it also"): the right-click menu's four
+            // modes beside the key (model/19), so no absence row moves.
+            'STRAIGHT', 'ARC', '3-POINT ARC', 'CIRCLE',
             // THE SINK CHIP'S POP-UP (jb, 27 Nov 2026): "one SINK button but
             // when user scolls over offers the 4 buttons". Each arms the
             // FIXTURE tool with that sink, as the chips they replaced did, so
@@ -1269,6 +1273,9 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // kind of switch as the garage lesson's: it puts a note away and
             // authors nothing.
             'length-hint-hide',
+            // THE ROOM CORNER CARD'S "DON'T SHOW THIS AGAIN" (jb, 7 Dec 2026),
+            // the same kind of switch: a plain drag then moves wall and floor.
+            'room-corner-skip',
             // THE CALC TAB'S LINE (18 Oct): a sum typed, never a length drawn.
             'calc-line',
             // TRACE's picker and its card's three boxes: scale, width, and

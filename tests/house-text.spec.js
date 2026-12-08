@@ -568,3 +568,330 @@ test('STAIRS from text: the autohouse stair gives way to the text\'s, its top wh
   const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
   expect(back).toContain('MAIN FL  S1  STRAIGHT WIDTH 3\'-6"  TOP WALL 4 AT 14\'-0" IN 10\'-0"  DOWN S  RAIL BOTH');
 });
+
+// A ROOM OVER THE GARAGE (jb, 7 Dec 2026: "there should be 2 bedrooms over
+// the garage"): ROOM OVER says how deep it runs off the house wall, and a
+// 2ND FL inside wall starts on a garage wall by its G name.
+const ROOMED = GARAGED.replace('GARAGE   ATTACHED', 'GARAGE   ATTACHED ROOM OVER')
+  .replace('OVERHANG  1\'-0"\n\nDOORS', 'OVERHANG  1\'-0"\nROOM OVER  14\'-0"\n\nINSIDE WALLS\n2ND FL  A1  WALL G1  AT 6\'-0"  N 10\'-0"\n\nDOORS');
+
+test('a room over the garage from text: as deep as ROOM OVER says, its end wall kept, a 2ND FL wall off a garage wall, and HOUSE TO TEXT writes them back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, ROOMED);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: BROWN GARAGE built', { timeout: 10000 });
+  await expect(errors(page)).toBeHidden();
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  // THE ROOM RUNS 14 FT OFF THE HOUSE WALL (x = -28), to x = -42, and its
+  // end wall across the garage stands: the text's inside walls take the
+  // autohouse's away, never the room's own.
+  const room = d.outlines.find(o => Number(o.levelId) === 5 && o.garage !== true && o.points.some(p => p.x < -29));
+  expect(Math.min(...room.points.map(p => p.x))).toBe(-42);
+  const up = d.walls.filter(w => Number(w.levelId) === 5);
+  expect(up.some(w => round(w.start.x) === -42 && round(w.end.x) === -42)).toBe(true);
+  // A1 STANDS OFF G1 (z = 36, running W from the house), its near face 6 ft
+  // along, and runs N 10 ft into the room.
+  const a1 = up.filter(w => w.refLine === 'center' && round(w.start.x) === round(w.end.x) && w.start.x < -30);
+  expect(a1.length).toBe(1);
+  expect(round(Math.abs(a1[0].start.z - a1[0].end.z))).toBe(10);
+  expect(round(a1[0].start.x)).toBe(round(-28 - 6 - 3.5 / 24));
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  expect(back).toContain('GARAGE    ATTACHED ROOM OVER');
+  expect(back).toContain('ROOM OVER      14\'-0"');
+  expect(back).toMatch(/2ND FL {2}A1 {3}WALL G1 {2}AT 6'-0" {2}N 10'-0"/);
+});
+
+// THE WAY THE BEAMS RUN (jb, 7 Dec 2026: "the beam goes the wrong
+// direction.. doesn't need to be the same position but keep it same
+// direction"): BEAMS N-S or E-W, on the plan's compass, whatever way the
+// front faces; left out, they run the long way.
+test('BEAMS E-W turns the floor beams across the long way, the file keeps it, and HOUSE TO TEXT writes it back', async ({ page }) => {
+  const runs = d => [...new Set((d.beams || []).filter(b => b.auto && Number(b.levelId) === 1)
+    .map(b => (Math.abs(b.end.x - b.start.x) > Math.abs(b.end.z - b.start.z) ? 'E-W' : 'N-S')))];
+  await open(page);
+  await buildFromText(page, BUNGALOW);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: SMITH BUNGALOW built', { timeout: 10000 });
+  // 40 FT N-S BY 28 E-W: left to itself the beam runs the long way, N-S.
+  expect(runs(await page.evaluate(() => JSON.parse(JSON.stringify(drawing))))).toEqual(['N-S']);
+  await open(page);
+  await buildFromText(page, BUNGALOW.replace('FRONT    E\n', 'FRONT    E\nBEAMS    E-W\n'));
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: SMITH BUNGALOW built', { timeout: 10000 });
+  await page.locator('#save').click();
+  await h.waitForSaved(page);
+  const saved = await h.savedDrawing(page);
+  expect(runs(saved)).toEqual(['E-W']);
+  expect(saved.beamAxis).toBe('x');
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  expect(back).toContain('BEAMS     E-W');
+  // AND OPENED AGAIN, the drawing still knows, so a rebuild keeps the way.
+  await open(page, saved);
+  expect(await page.evaluate(() => drawing.beamAxis)).toBe('x');
+});
+
+// FLOOR BEAMS (jb, 7 Dec 2026: "the beam should go across the whole house
+// ... then those 2 other short beams ... and a really short one across the
+// hallway"): the beams holding up the 2nd floor where the text puts them.
+test('FLOOR BEAMS from text: the beams over the main floor where the text says, with their posts, in place of the build\'s rows, and HOUSE TO TEXT writes them back', async ({ page }) => {
+  await open(page);
+  // Wall 4 runs E along z = 0 from x = -28; wall 1 runs S down x = 0.
+  const text = BUNGALOW.replace('TYPE     BUNGALOW', 'TYPE     2 STOREY') + `
+FLOOR BEAMS
+MAIN FL  BM1  WALL 4  AT 14'-0"  S 40'-0"  DROPPED  POST AT 20'-0"
+MAIN FL  BM2  WALL 1  AT 10'-0"  IN 6'-0"  W 4'-0"  POST AT 0'-0"  POST AT 4'-0"
+`;
+  await buildFromText(page, text);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: SMITH BUNGALOW built', { timeout: 10000 });
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  const pt = p => `${round(p.x)},${round(p.z)}`;
+  const over = d.beams.filter(b => Number(b.levelId) === 3 && b.view === 'floor');
+  expect(over.map(b => `${pt(b.start)}>${pt(b.end)} ${b.mode} ${b.auto}`)).toEqual(['-14,0>-14,40 dropped false', '-6,10>-10,10 flush false']);
+  expect(d.columns.filter(c => Number(c.levelId) === 3 && c.view === 'floor').map(c => pt(c.point))).toEqual(['-14,20', '-6,10', '-10,10']);
+  // THE 2ND FLOOR'S OWN STAIR FRAMING GOES WITH THE ROWS: the text's beams
+  // are that floor's framing.
+  expect(d.beams.filter(b => Number(b.levelId) === 5 && b.view === 'floor' && b.stairId != null)).toEqual([]);
+  // DRAWN OVER THE MAIN FLOOR PLAN, as the plan sheet shows them.
+  await expect(page.locator('#plan')).toHaveAttribute('data-beams-above', '2');
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  expect(back).toContain('MAIN FL  BM1  WALL 4  AT 14\'-0"  S 40\'-0"  DROPPED  POST AT 20\'-0"');
+  expect(back).toContain('MAIN FL  BM2  WALL 1  AT 10\'-0"  IN 6\'-0"  W 4\'-0"  POST AT 0\'-0"  POST AT 4\'-0"');
+});
+
+// THE 2ND FLOOR'S OWN OUTLINE (jb, 7 Dec 2026): out 2 ft past both long
+// walls, and 4 ft and 6 ft short of the two ends, which stay 1 storey.
+const UPPERED = BUNGALOW.replace('NAME     SMITH BUNGALOW', 'NAME     UPPER HOUSE').replace('TYPE     BUNGALOW', 'TYPE     2 STOREY')
+  .replace('GABLE ON 2 4', 'HIP ALL').replace('\nHEIGHTS', `
+2ND FL OUTLINE
+START  WALL 1  AT 4'-0"  OUT 2'-0"
+1  S  30'-0"
+2  W  32'-0"
+3  N  30'-0"
+4  E  32'-0"
+
+HEIGHTS`).replace('36" X 48"  WALL 3  AT 12\'-0"  SILL 3\'-6"  DOUBLE', '36" X 48"  WALL 3  AT 12\'-0"  SILL 3\'-6"  DOUBLE\n2ND FL 48" X 48"  WALL 2  AT 16\'-0"  SILL 3\'-0"')
+  .replace('EXT 36" X 80"   WALL 1  AT 20\'-0"', 'EXT 72" X 80"   WALL 1  AT 20\'-0"  GARDEN');
+
+test('a 2ND FL OUTLINE from text: the 2nd floor where it says, its window on its own wall 2, one roof over it and low ones past it, a GARDEN door, and HOUSE TO TEXT writes them back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, UPPERED);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: UPPER HOUSE built', { timeout: 10000 });
+  await expect(errors(page)).toBeHidden();
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  // THE 2ND FLOOR: x -30 to 2, z 4 to 34 -- 2 ft out past the main floor's
+  // long walls (x -28 and 0), short of its ends (z 0 and 40).
+  const box = pts => [Math.min(...pts.map(p => p.x)), Math.max(...pts.map(p => p.x)), Math.min(...pts.map(p => p.z)), Math.max(...pts.map(p => p.z))].map(round);
+  const upOutline = d.outlines.filter(o => Number(o.levelId) === 5 && o.garage !== true);
+  expect(upOutline.length).toBe(1);
+  expect(box(upOutline[0].points)).toEqual([-30, 2, 4, 34]);
+  const upFloor = d.floors.filter(f => Number(f.levelId) === 5 && (f.view || 'floor') === 'floor');
+  expect(box(upFloor[0].points)).toEqual([-30, 2, 4, 34]);
+  // ITS WALLS STAND ON THAT RING, none on the main floor's.
+  const upWalls = d.walls.filter(w => Number(w.levelId) === 5 && (w.view || 'plan') === 'plan');
+  expect(box(upWalls.flatMap(w => [w.start, w.end]))).toEqual([-30, 2, 4, 34]);
+  // ITS WALL 2 (W 32 ft along z = 34) TAKES THE 2ND FL WINDOW, 16 ft along.
+  const win = d.fenestrations.find(f => f.type === 'window' && Number(f.levelId) === 5);
+  const host = d.walls.find(w => w.id === win.wallId);
+  expect([round(host.start.z), round(host.end.z)]).toEqual([34, 34]);
+  // ONE ROOF OVER THE 2ND FLOOR, and the 1 storey ends roofed low off the
+  // main floor's walls, each dying into the 2nd floor flush.
+  const roofs = d.roofs.filter(r => Number(r.levelId) === 7);
+  const low = roofs.filter(r => Number(r.sourceLevelId) === 3);
+  expect(roofs.length - low.length).toBe(1);
+  expect(low.length).toBe(2);
+  low.forEach(r => expect(r.edges.filter((e, i) => e === 'gable' && Number(r.edgeOverhang[i]) === 0).length).toBeGreaterThanOrEqual(1));
+  // THE GARDEN DOOR IS THE DOOR TOOL'S GARDEN.
+  expect(d.fenestrations.find(f => f.type === 'door' && f.doorType === 'ext').doorStyle).toBe('garden');
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  for (const line of ['2ND FL OUTLINE', 'START  WALL 1  AT 4\'-0"  OUT 2\'-0"', '2ND FL  48" X 48"  WALL 2  AT 16\'-0"', 'WALL 1  AT 20\'-0"  GARDEN']) {
+    expect(back, line).toContain(line);
+  }
+});
+
+// THE MAIN FLOOR PAST THE 2ND FLOOR, ITS OWN WAY (jb, 7 Dec 2026, a dining
+// room with no 2nd floor over it: "that back roof should drop", its walls
+// 2 ft taller): a SHED off the 2nd floor's wall at 3/12, a raised heel for
+// the taller walls, dropped onto the main floor -- and the 2nd floor's own
+// roof drawn whole on the ROOF plan ("the roof has a blank spot").
+test('a LOW ROOF from text: a 3/12 shed off the 2nd floor over walls 2 ft taller, the 2nd floor roof whole on the ROOF plan, and HOUSE TO TEXT writes it back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, UPPERED.replace('HIP ALL', 'HIP ALL\nLOW ROOF ON WALL 2  SHED  WALLS 11\'-1 1/8"  PITCH 3/12'));
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: UPPER HOUSE built', { timeout: 10000 });
+  await expect(errors(page)).toBeHidden();
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  const roofs = d.roofs.filter(r => Number(r.levelId) === 7);
+  const upper = roofs.filter(r => Number(r.sourceLevelId) === 5);
+  expect(upper.length).toBe(1);
+  // THE ROOF PLAN CUTS NOTHING OUT OF THE 2ND FLOOR'S ROOF.
+  const exclude = await page.evaluate(() => window.DraftGeometry2D.roofBearing({ roofs: drawing.roofs.filter(r => Number(r.levelId) === 7),
+    walls: drawing.walls, outlines: drawing.outlines, levels: drawing.levels }).map(b => b.exclude.length));
+  expect(exclude.every(n => n === 0)).toBe(true);
+  // THE LOW ROOFS: dropped onto the main floor; the one on wall 2's end a
+  // shed (one eave, the rest gables) at 3/12, raised 2 ft but where it
+  // dies into the 2nd floor; the other end the roof's own 6/12 hip.
+  const low = roofs.filter(r => Number(r.sourceLevelId) === 3);
+  expect(low.length).toBe(2);
+  low.forEach(r => expect(r.drawnOn).toBe(5));
+  const shed = low.find(r => Number(r.pitch) === 3);
+  expect(shed.edges.filter(e => e === 'eave').length).toBe(1);
+  expect(shed.edgeHeelIn.map((v, i) => (Number(shed.edgeOverhang[i]) === 0 ? 'flush' : v)).sort()).toEqual([24, 24, 24, 'flush']);
+  expect(low.find(r => r !== shed).pitch).toBe(6);
+  // the shed's flat side dies into the 2nd floor wall: no gable wall of its own there (3D stub)
+  const flushAt = shed.edgeOverhang.map((v, i) => (Number(v) === 0 && shed.edges[i] === 'gable' ? i : -1)).filter(i => i >= 0);
+  expect(flushAt.length).toBeGreaterThan(0);
+  expect(flushAt.some(i => shed.edgeOpen && shed.edgeOpen[i] === true)).toBe(true);
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  expect(back).toContain('LOW ROOF ON WALL 2  SHED  WALLS 11\'-1 1/8"  PITCH 3/12');
+});
+
+// A FRONT STEP (jb, 7 Dec 2026: "the front step and column aren't
+// showing"): a deck dropped 24", grey like concrete, its stair the step down,
+// and a post standing on its corner with a pile under it.
+test('a front step from text: a deck dropped 24", TOP VINYL GREY and SIDES PAINTED GREY, a POST on its edge with a pile under it, and HOUSE TO TEXT writes it back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, DECKED.replace('D1  DROP 3"', 'D1  DROP 24"\nD1  TOP VINYL GREY\nD1  SIDES PAINTED GREY\nD1  POST ON D1.1  AT 2\'-0"'));
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: PATIO HOUSE built', { timeout: 10000 });
+  await expect(errors(page)).toBeHidden();
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  const d1 = d.floors.find(f => f.deck === true && Math.max(...f.points.map(p => p.z)) > 49);
+  expect(d1.deckDropIn).toBe(24);
+  expect([d1.deckTop, d1.deckSide]).toEqual(['vinyl', 'painted']);
+  // GREY is the vinyl's first colour, kept as no key; the paint's is said.
+  expect(await page.evaluate(f => [DraftDeckFinishes.topOf(f).colour, DraftDeckFinishes.sideOf(f).colour], d1)).toEqual(['#9a9a96', '#9a9ea2']);
+  // THE POST: D1.1 runs S from (-8, 40); 2 ft along, 3" in onto the deck.
+  const posts = d.columns.filter(c => (c.view || 'plan') === 'plan' && Number(c.levelId) === 3);
+  expect(posts.length).toBe(1);
+  expect([round(posts[0].point.x), round(posts[0].point.z)]).toEqual([round(-8.25), 42]);
+  const piles = d.columns.filter(c => c.view === 'foundation' && Math.hypot(c.point.x - posts[0].point.x, c.point.z - posts[0].point.z) < 0.05);
+  expect(piles.length).toBe(1);
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  for (const line of ['D1  DROP 24"', 'D1  TOP VINYL GREY', 'D1  SIDES PAINTED GREY', 'D1  POST ON D1.1  AT 2\'-0"']) {
+    expect(back, line).toContain(line);
+  }
+  // THE POST AND ITS PILE ARE WRITTEN, not left among the columns.
+  const left = (back.match(/(\d+) columns?\b/) || [0, 0])[1];
+  expect(Number(left)).toBe(d.columns.length - 2);
+});
+
+// TWO GARAGES (jb, 8 Dec 2026: a side-by-side duplex, "the roof needs
+// work"): the second a GARAGE 2 OUTLINE, its walls H1, H2 ...; each garage
+// roofed on its own, dying into the house, gabled where its GABLE ON says.
+const TWO_GARAGED = `ROUGH-DRAFTER HOUSE
+NAME     TWIN GARAGES
+TYPE     BUNGALOW
+GARAGE   ATTACHED
+FRONT    S
+OUTLINE
+ 1  W  60'-0"
+ 2  N  30'-0"
+ 3  E  60'-0"
+ 4  S  30'-0"
+
+ROOF
+PITCH 6/12
+OVERHANG 2'-0"
+GABLE ON 2 4
+
+GARAGE OUTLINE
+ON WALL 1  AT 2'-0"
+G1  S  20'-0"
+G2  W  20'-0"
+G3  N  20'-0"
+PITCH  6/12
+OVERHANG  2'-0"
+GABLE ON  G2
+
+GARAGE 2 OUTLINE
+ON WALL 1  AT 38'-0"
+H1  S  20'-0"
+H2  W  20'-0"
+H3  N  20'-0"
+PITCH  6/12
+OVERHANG  2'-0"
+GABLE ON  H2
+
+DOORS
+EXT 36" X 80"   WALL 1  AT 30'-0"
+OVERHEAD 192" X 84"  WALL G2  AT 10'-0"
+OVERHEAD 192" X 84"  WALL H2  AT 10'-0"
+`;
+
+test('two garages from text: the second off its own wall, each its own roof gabled at the front and dying into the house, its door on H2, and HOUSE TO TEXT writes them back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, TWO_GARAGED);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: TWIN GARAGES built.', { timeout: 10000 });
+  await expect(strip(page)).not.toContainText('No ');
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  const garages = d.outlines.filter(o => Number(o.levelId) === 3 && o.garage === true);
+  expect(garages.map(o => Number(o.garageNo) || 1).sort()).toEqual([1, 2]);
+  // EACH GARAGE ITS OWN ROOF: its front a gable with an overhang, its back
+  // on the house wall a gable with none, its sides eaves.
+  const groofs = d.roofs.filter(r => Number(r.levelId) === 7 && r.garage === true);
+  expect(groofs.length).toBe(2);
+  groofs.forEach(roof => {
+    const n = roof.points.length;
+    const zs = roof.points.map(p => p.z);
+    const front = Math.max(...zs);
+    const edges = roof.points.map((p, i) => ({ p, q: roof.points[(i + 1) % n], kind: roof.edges[i], over: roof.edgeOverhang[i] }));
+    const across = edges.filter(e => Math.abs(e.p.z - e.q.z) < 1e-6);
+    expect(across.find(e => Math.abs(e.p.z - front) < 1e-6).kind).toBe('gable');
+    expect(across.filter(e => e.kind === 'gable' && Number(e.over) === 0).length).toBe(1);
+    expect(edges.filter(e => Math.abs(e.p.x - e.q.x) < 1e-6).every(e => e.kind === 'eave')).toBe(true);
+  });
+  // THE HOUSE ROOF IS THE HOUSE ALONE: no union with either garage.
+  const house = d.roofs.filter(r => Number(r.levelId) === 7 && r.garage !== true);
+  expect(house.length).toBe(1);
+  expect(Math.max(...house[0].points.map(p => p.z))).toBeLessThan(5);
+  // THE SECOND GARAGE'S OVERHEAD DOOR is on its own wall H2.
+  const g2 = new Set(d.walls.filter(w => w.body === 'garage').map(w => w.id));
+  expect(d.fenestrations.filter(f => f.garage === true && g2.has(f.wallId)).length).toBe(2);
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  for (const line of ['GARAGE 2 OUTLINE', 'H1  S         20\'-0"', 'GABLE ON       G2', 'GABLE ON       H2',
+    'OVERHEAD  192" X 84"  WALL H2  AT 10\'-0"', 'OVERHEAD  192" X 84"  WALL G2  AT 10\'-0"']) {
+    expect(back, line).toContain(line);
+  }
+  const again = await page.evaluate(t => DraftHouseText.parse(t), back);
+  expect(again.ok).toBe(true);
+});
+
+// A GABLE ON PART OF A STRAIGHT SIDE (the duplex's side gable running on
+// into its back wing's eave): two walls in one line, one named.
+const WINGED = `ROUGH-DRAFTER HOUSE
+NAME     WING HOUSE
+TYPE     BUNGALOW
+GARAGE   NONE
+FRONT    S
+OUTLINE
+ 1  W  40'-0"
+ 2  N  20'-0"
+ 3  N  8'-0"
+ 4  E  12'-0"
+ 5  S  8'-0"
+ 6  E  28'-0"
+ 7  S  20'-0"
+
+ROOF
+PITCH 6/12
+OVERHANG 2'-0"
+GABLE ON 2 4 7
+
+WINDOWS
+36" X 48"  WALL 3  AT 4'-0"  SILL 3'-6"
+`;
+
+test('a gable on part of a straight side: the roof edge is cut where the two walls meet, the wing\'s side stays an eave, its window stays on wall 3, and HOUSE TO TEXT writes the two walls back', async ({ page }) => {
+  await open(page);
+  await buildFromText(page, WINGED);
+  await expect(strip(page)).toContainText('BUILD FROM TEXT: WING HOUSE built.', { timeout: 10000 });
+  await expect(strip(page)).not.toContainText('No roof edge');
+  const d = await page.evaluate(() => JSON.parse(JSON.stringify(drawing)));
+  const roof = d.roofs.find(r => Number(r.levelId) === 7);
+  const n = roof.points.length;
+  const leftX = Math.min(...roof.points.map(p => p.x));
+  const left = roof.points.map((p, i) => ({ p, q: roof.points[(i + 1) % n], kind: roof.edges[i] }))
+    .filter(e => Math.abs(e.p.x - leftX) < 1e-6 && Math.abs(e.q.x - leftX) < 1e-6)
+    .map(e => [round(Math.max(e.p.z, e.q.z) - Math.min(e.p.z, e.q.z)) > 20 ? 'main' : 'wing', e.kind]);
+  expect(left.sort()).toEqual([['main', 'gable'], ['wing', 'eave']]);
+  const back = await page.evaluate(() => DraftHouseText.write(DraftHouseText.fromDrawing(drawing).house));
+  for (const line of ['2   N         20\'-0"', '3   N         8\'-0"', 'GABLE ON       2 4 7', '36" X 48"  WALL 3  AT 4\'-0"']) {
+    expect(back, line).toContain(line);
+  }
+  expect(back).not.toContain('drawn along an outside wall');
+});

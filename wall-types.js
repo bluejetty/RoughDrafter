@@ -511,7 +511,10 @@ if (!window.DraftWallTypes) {
   // add a colour to a material by adding a row here -- and are WHITE until
   // a colour is picked; a board in a wall finish (stucco, siding...) wears
   // that finish's own colour until one is picked.
-  const PAINTED_COLOURS = Object.freeze([['white', '#ffffff'], ['black', '#1f2022']]);
+  // jb, 7 Dec 2026 (3D EXT FINISH, fascia per board): PFM gets the eight
+  // pre-finished metal colours, white first (the default) and black second.
+  const PAINTED_COLOURS = Object.freeze([['white', '#ffffff'], ['black', '#1f2022'], ['charcoal', '#3c4046'],
+    ['slate', '#4a5058'], ['grey', '#8d9196'], ['bronze', '#5b4a3a'], ['beige', '#d8ccb4'], ['dark green', '#2f4a3c']]);
   const PFM_FINISH = Object.freeze({ id: 'pfm', label: 'Pre-Finished Metal (PFM)',
     pattern: 'none', thicknessIn: 0, params: Object.freeze([]), painted: true, colours: PAINTED_COLOURS });
   const WOOD_FASCIA = Object.freeze({ id: 'wood', label: 'Wood (painted)',
@@ -520,13 +523,21 @@ if (!window.DraftWallTypes) {
     pattern: 'none', thicknessIn: 0, params: Object.freeze([]), painted: true, colours: PAINTED_COLOURS });
   const FASCIA_FINISHES = Object.freeze([PFM_FINISH, WOOD_FASCIA, FIBRE_FASCIA, ...EXTERIOR_FINISHES]);
   const DEFAULT_FASCIA_FINISH_ID = PFM_FINISH.id;
-  const fasciaFinishById = id => FASCIA_FINISHES.find(f => f.id === id)
+  // A PANEL FASCIA IS SOLID (jb, 7 Dec 2026: "if its used in the FASCIA
+  // don't put any panels .. only use solid for FASCIA"). A 5 1/2" board has
+  // no room for a panel joint, so a PANEL or BATTEN pick wears the same
+  // material's SOLID row -- on the elevations, in 3D and in the seam rule.
+  const fasciaSolidOf = id => {
+    const m = /^panel_(pfm|wood)(_batten)?$/.exec(String(id || ''));
+    return m ? `panel_${m[1]}_solid` : id;
+  };
+  const fasciaFinishById = id => FASCIA_FINISHES.find(f => f.id === fasciaSolidOf(id))
     || PFM_FINISH;
   // THE WORD A ROOF'S FASCIA WEARS, and the word a wall's base finish wears,
   // from the records -- so "same finish" is one comparison everywhere.
   const fasciaFinishIdOf = roof => (typeof roof?.fasciaFinish === 'string'
     && FASCIA_FINISHES.some(f => f.id === roof.fasciaFinish))
-    ? roof.fasciaFinish : DEFAULT_FASCIA_FINISH_ID;
+    ? fasciaSolidOf(roof.fasciaFinish) : DEFAULT_FASCIA_FINISH_ID;
   // THE FASCIA'S COLOUR (jb, 29 Nov 2026): "the fascia of the roofs should
   // be solid based on what the user selects for the 5.5" fascia
   // material/color ... Make default color white and lets allow black and
@@ -554,6 +565,58 @@ if (!window.DraftWallTypes) {
   const DEFAULT_SOFFIT_FINISH_ID = PFM_FINISH.id;
   const soffitFinishIdOf = roof => (typeof roof?.soffitFinish === 'string'
     && SOFFIT_FINISHES.some(f => f.id === roof.soffitFinish)) ? roof.soffitFinish : DEFAULT_SOFFIT_FINISH_ID;
+  // ── FASCIA AND SOFFIT PER BOARD (jb, 7 Dec 2026) ───────────────────
+  //
+  // jb on the 3D EXT FINISH: pick one fascia board (or a couple) and give it
+  // its own material and colour, "make it PFM default", soffits the same.
+  // A roof carries `edgeTrim`, one entry per edge (as edgeGableWall): null,
+  // or the departures for that edge's board and the soffit under it --
+  // { fascia, fasciaColor, soffit, soffitColor } -- and for a gable edge,
+  // whose board is two rakes meeting at the peak, `a` (the rake climbing
+  // along the edge's direction, start to peak) and `b` (peak to end) on top
+  // of the edge's own. Absent, a board wears the roof's own fascia.
+  const HEX = /^#[0-9a-f]{6}$/i;
+  const trimLookRecord = raw => {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    if (typeof raw.fascia === 'string' && FASCIA_FINISHES.some(f => f.id === raw.fascia)) out.fascia = raw.fascia;
+    if (typeof raw.fasciaColor === 'string' && HEX.test(raw.fasciaColor)) out.fasciaColor = raw.fasciaColor.toLowerCase();
+    if (typeof raw.soffit === 'string' && SOFFIT_FINISHES.some(f => f.id === raw.soffit)) out.soffit = raw.soffit;
+    if (typeof raw.soffitColor === 'string' && HEX.test(raw.soffitColor)) out.soffitColor = raw.soffitColor.toLowerCase();
+    return Object.keys(out).length ? out : null;
+  };
+  const edgeTrimRecord = raw => {
+    const out = { ...(trimLookRecord(raw) || {}) };
+    ['a', 'b'].forEach(k => { const r = raw && trimLookRecord(raw[k]); if (r) out[k] = r; });
+    return Object.keys(out).length ? out : null;
+  };
+  // The list kept for a roof with `n` edges, or null (a list that no longer
+  // fits the outline is dropped, as edgeGableWall is).
+  const normalizeEdgeTrim = (list, n) => {
+    if (!Array.isArray(list) || list.length !== n) return null;
+    const out = list.map(edgeTrimRecord);
+    return out.some(Boolean) ? out : null;
+  };
+  // What one board (edge, side 'a' | 'b' | null) wears over the roof's own.
+  const trimLookOf = (roof, edge, side) => {
+    const list = roof && Array.isArray(roof.edgeTrim) && Array.isArray(roof.points) && roof.edgeTrim.length === roof.points.length
+      ? roof.edgeTrim : null;
+    const e = list ? edgeTrimRecord(list[edge]) : null;
+    if (!e) return {};
+    const { a, b, ...own } = e;
+    return { ...own, ...((side === 'a' ? a : side === 'b' ? b : null) || {}) };
+  };
+  // The roof as one board sees it: its fascia / soffit words replaced by the
+  // board's own, so every reader of the roof's words reads the board's.
+  const roofAtEdge = (roof, edge, side) => {
+    const t = trimLookOf(roof, edge, side);
+    if (!Object.keys(t).length) return roof;
+    return { ...roof,
+      ...(t.fascia ? { fasciaFinish: t.fascia } : {}), ...(t.fasciaColor ? { fasciaColor: t.fasciaColor } : {}),
+      ...(t.soffit ? { soffitFinish: t.soffit } : {}), ...(t.soffitColor ? { soffitColor: t.soffitColor } : {}) };
+  };
+  const hasEdgeTrim = roof => !!(roof && Array.isArray(roof.edgeTrim) && roof.edgeTrim.some(Boolean));
+
   const stockFinishById = id => EXTERIOR_FINISHES.find(f => f.id === id)
     || EXTERIOR_FINISHES.find(f => f.id === LEGACY_FINISH_IDS[id])
     || EXTERIOR_FINISHES.find(f => f.id === DEFAULT_FINISH_ID);
@@ -1131,6 +1194,12 @@ if (!window.DraftWallTypes) {
     SOFFIT_FINISHES,
     DEFAULT_SOFFIT_FINISH_ID,
     soffitFinishIdOf,
+    trimLookRecord,
+    edgeTrimRecord,
+    normalizeEdgeTrim,
+    trimLookOf,
+    roofAtEdge,
+    hasEdgeTrim,
     FINISH_ANCHORS,
     DEFAULT_FINISH_ANCHOR,
     FINISH_NUDGE_FT,

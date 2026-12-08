@@ -25,16 +25,19 @@ stay.
 |---|---|---|
 | - | top lines | `ROUGH-DRAFTER HOUSE`, then `NAME`, `TYPE`, `GARAGE`, `FRONT` |
 | 1 | `OUTLINE` | the house walls 1, 2, 3 ... as compass legs |
+| 1a | `2ND FL OUTLINE` | the 2nd floor's own walls, when it is not the main floor's |
 | 2 | `HEIGHTS` | the PROJECT numbers: walls, joists, foundation, slab, footing |
 | 3 | `ROOF` | pitch, overhangs, raised heel, gables |
 | 4 | `GARAGE OUTLINE` | the garage's walls G1, G2 ..., its wall height and roof |
+| 4a | `GARAGE 2 OUTLINE` | a second garage (a duplex's), its walls H1, H2 ... |
 | 5 | `INSIDE WALLS` | A walls: each starts on an outside wall |
 | 6 | `FREE WALLS` | B walls: each starts off a wall named above |
-| 7 | `DOORS` | EXT / INT / OVERHEAD, size, wall, distance |
+| 7 | `DOORS` | EXT / INT / OVERHEAD, size, wall, distance, style (FRENCH, GARDEN ...) |
 | 8 | `WINDOWS` | size, wall, distance, sill, SINGLE / DOUBLE / TRIPLE |
 | 9 | `FIXTURES` | kitchen, bath and laundry pieces, each on a named wall |
 | 10 | `DECKS` | decks off a house wall, their stairs and railings |
 | 11 | `STAIRS` | the house's stairs, each down from its floor, placed by its top |
+| 12 | `FLOOR BEAMS` | the beams over the main floor that hold up the 2nd floor, with their posts |
 
 The same style holds everywhere:
 
@@ -60,7 +63,13 @@ NAME      SMITH HOUSE
 TYPE      2 STOREY            BUNGALOW or 2 STOREY (BILEVEL later)
 GARAGE    ATTACHED            NONE, ATTACHED or ATTACHED ROOM OVER (2 STOREY only)
 FRONT     E                   the way the front faces; a new drawing's is E
+BEAMS     N-S                 the way the floor beams run on the plan (left out: the long way)
 ```
+
+BEAMS keeps the way the floor beams run, not where they land: the autohouse
+still spaces them by the joist span. It is kept on the drawing, so a rebuild
+of the beams and a turn of the plan keep it too. The garage's dropped beam
+keeps its own rule (side wall to side wall).
 
 TYPE and GARAGE together pick the BUILD board's entry, for example
 `2 STOREY + GARAGE`. A GARAGE other than NONE needs a GARAGE OUTLINE section.
@@ -78,6 +87,49 @@ OUTLINE
 3   N         40'-0"
 4   E         28'-0"
 ```
+
+## 2ND FL OUTLINE
+
+When the 2nd floor is not the main floor's shape -- out over the garage,
+cantilevered past a wall, short of a 1-storey part -- it gets its own
+outline. START hangs its first corner off a main floor wall: AT along that
+wall from its start corner, then OUT past its outside face (or IN). Then
+its own walls, clockwise, back to the start.
+
+```
+2ND FL OUTLINE
+START  WALL 1  AT 4'-0"  OUT 2'-0"
+1  S  30'-0"
+2  W  32'-0"
+3  N  30'-0"
+4  E  32'-0"
+```
+
+With a 2ND FL OUTLINE, `WALL n` on a `2ND FL` line (a window, an inside
+wall, a fixture, a stair's top) is the 2nd floor's own wall n. The roof
+goes over the 2nd floor as one, and what of the main floor and the garage
+stands past it is roofed low, each piece dying flush into the 2nd floor's
+wall. A house with a 2ND FL OUTLINE says `GARAGE ATTACHED`, not ATTACHED
+ROOM OVER: the outline says what stands over the garage.
+
+### LOW ROOF
+
+A low piece of the main floor past the 2nd floor can be described its own
+way, in the ROOF section, named by a main floor wall standing under it:
+
+```
+LOW ROOF ON WALL 2  SHED  WALLS 11'-1 1/8"  PITCH 3/12
+```
+
+`SHED` slopes it away from the 2nd floor's wall (that side flush and
+high, the far side the eave, the two between rakes); `HIP` (the default)
+hips it with the side against the 2nd floor flush. `WALLS` is its walls'
+height when they stand taller than the storey's, built as a raised heel
+on every edge but the one against the 2nd floor, so elevations and 3D
+climb the wall finish up to it. `PITCH` is its own pitch; left out, the
+roof's. Each low piece is dropped onto the main floor (drawn on the 2nd,
+bearing on MAIN FL, red on the ROOF plan), and HOUSE TO TEXT writes one
+LOW ROOF line for each.
 
 ## GARAGE OUTLINE
 
@@ -109,6 +161,69 @@ EXT        32" X 80"  WALL G1  AT 12'-0"
 
 An OVERHEAD door goes only on a garage wall. With a DOORS or WINDOWS
 section, the autohouse's own garage doors come off and the text's go on.
+
+### Garage gables
+
+`GABLE ON` in a garage section gables the garage roof over the walls it
+names (G walls; H walls in the GARAGE 2 OUTLINE). The garage is then
+roofed on its own, square over its walls, its end against the house
+dying flush into the house roof; every edge not named is a hip. A roof
+edge standing over two garage walls (a stepped front) is a gable when
+either is named.
+
+```
+GABLE ON       G2 G4
+```
+
+On a 2 STOREY, whose garage already has a roof of its own, the gables are
+set on that roof as it stands.
+
+### A second garage
+
+A side-by-side duplex has a garage for each unit. `GARAGE 2 OUTLINE`
+comes after the first and reads the same way: `ON WALL n AT d`, then its
+own walls H1, H2 ... back onto the house, then PITCH, OVERHANG and
+GABLE ON (WALL HEIGHT is the first garage's). Its doors go in DOORS by
+their H wall: `OVERHEAD  108" X 96"  WALL H2  AT 6'-0"`. It needs the
+first GARAGE OUTLINE and GARAGE ATTACHED, may not overlap the first, and
+takes no ROOM OVER, inside walls or fixtures yet. With a second garage,
+each garage and the house are roofed apart (the house roof is the house
+alone, its wings in it), the garages each square, dying into the house.
+
+### A gable on part of a straight side
+
+Two outline walls may run on in one line (`2  N  20'-0"` then
+`3  N  8'-0"`). The plan joins them into one wall, but the roof edge over
+them is cut where they meet, so `GABLE ON 2` gables only wall 2's stretch
+and wall 3's stays an eave (a duplex's side gable running on into its back
+wing's eave). HOUSE TO TEXT writes the two walls back where the roof's
+edge is cut.
+
+### The room over the garage
+
+With `GARAGE ATTACHED ROOM OVER` (2 STOREY only), `ROOM OVER` in the
+GARAGE OUTLINE says how deep the room runs off the house wall the garage
+stands against (whole feet, as the drag on the plan does; left out, the
+autohouse's 18 ft or the whole garage when it is shallower):
+
+```
+ROOM OVER      14'-0"
+```
+
+An inside wall can start on a garage wall by its G name, on either floor:
+`2ND FL  A1  WALL G1  AT 6'-0"  N 10'-0"`. AT runs from G1's start to the
+inside wall's near face, as on a house wall.
+
+## Door styles
+
+A door takes the DOOR tool's style after its place: `SINGLE` (left out),
+`FRENCH` (or `DOUBLE`), `GARDEN`, `SLIDE`, `POCKET`, `BARN`, `BYPASS`,
+`SIDELIGHT`.
+
+```
+EXT  72" X 80"  WALL 4  AT 4'-6"  GARDEN
+INT  60" X 80"  WALL A2  AT 3'-0"  FRENCH
+```
 
 ## FIXTURES
 
@@ -182,7 +297,10 @@ D2  RAILING ON D2.2  FROM 0'-0"  TO 4'-0"  GLASS  HEIGHT 36"
 
 | Line | What it sets |
 |---|---|
-| `DROP 3"` | the deck top below the floor inside (2" unless it says) |
+| `DROP 3"` | the deck top below the floor inside (2" unless it says; up to 24") |
+| `TOP VINYL GREY` | its walking surface: WOOD, COMPOSITE or VINYL, then a colour from that material's list (deck-finishes.js) |
+| `SIDES PAINTED GREY` | its rim and skirt: WOOD, COMPOSITE or PAINTED, then a colour |
+| `POST ON D1.1 AT d` | a post standing on the deck, `AT` from that edge's start corner, 3" in from the edge; it rises to the storey over it, with an AUTO footing under it (a front step's decorative post) |
 | `SKIRT` | the deck skirt on |
 | `STAIR ON D1.2 AT d` | a deck stair off that edge, square out from the deck; `AT` from the edge's start corner to the middle of the stair |
 | `WIDTH 48"` | the stair's width (42" unless it says) |
@@ -200,7 +318,10 @@ HOUSE TO TEXT writes `RAILING ON OPEN EDGES` when the railings are just
 that: one kind, covering every open edge except at the stairs. Otherwise it
 writes each edge, or `FROM .. TO ..` for part of one.
 
-Not written yet: deck posts and beams, a deck that does not touch the
+A concrete front step is a deck dropped near grade, `TOP VINYL GREY` and
+`SIDES PAINTED GREY` with a `SKIRT`, its stair the step down.
+
+Not written yet: the framing posts and beams under a deck, a deck that does not touch the
 house, and a railing that is not on a deck edge (a stairwell guard).
 
 ## STAIRS
@@ -233,6 +354,37 @@ without one keeps the autobuilder's stairs.
 Not written yet: a stair's own landing sizes, each flight's own width, and
 a stair from a split-level entry landing.
 
+## FLOOR BEAMS
+
+The beams on the main floor plan that hold up the 2nd floor, with the posts
+under them, as a plan sheet shows them (jb, 7 Dec 2026). Each beam starts
+off an outside wall the way a stair's top does: `WALL n AT d` along from the
+wall's start corner to the beam's middle line, and `IN e` in from the wall's
+outside face (left out, it is 0: the beam starts at the outside face, as a
+wall-to-wall beam does). Then comes the way it runs (`N S E W`) and its
+length. Beams are named `BM1`, `BM2` ...
+
+```
+FLOOR BEAMS
+MAIN FL  BM1  WALL 2  AT 14'-0"  S 12'-0"  DROPPED  POST AT 12'-0"
+MAIN FL  BM2  WALL 2  AT 14'-0"  IN 12'-0"  S 16'-0"  POST AT 6'-0"
+MAIN FL  BM3  WALL 6  AT 20'-0"  N 9'-0"  POST AT 9'-0"
+```
+
+| Word | What it sets |
+|---|---|
+| `FLUSH` / `DROPPED` | in the joists, or hung under them (FLUSH unless it says) |
+| `POST AT d` | a post under the beam, `d` along from its start; one line per post, and two beams meeting share one |
+
+A text with a FLOOR BEAMS section builds its beams in place of the
+autobuilder's rows over the main floor and the 2nd floor stair's side
+framing. The beams under the main floor (the basement beam) still come from
+the `BEAMS N-S` / `E-W` top line. On the plan they are drawn dash-dot as
+beams ABOVE, with their posts.
+
+Not written yet: beams under the main floor, beams that do not run square
+to the plan, and beam sizes.
+
 ## Mistakes
 
 The whole text is checked before anything is built. If there is any mistake,
@@ -244,8 +396,8 @@ number. The walls a mistake names light red on the plan.
 1. GARAGE (built).
 2. FIXTURES: kitchen cabinets, island, bath and laundry pieces (built).
 3. DECKS outside, with railings and stairs (built).
-4. A 2nd floor with its own outline (cantilevers, over the garage).
-5. STAIRS (built), then room tags.
+4. A 2nd floor with its own outline (cantilevers, over the garage) (built).
+5. STAIRS (built), FLOOR BEAMS (built), then room tags.
 6. Later: the bilevels, with a TYPE-specific layout (entry, landing).
 
 HOUSE TO TEXT lists at the foot of its text what it could not write yet.
