@@ -1629,6 +1629,8 @@
         const kind = opening => (next.type === 'garage'
           ? { garage: true, doorType: 'garage', doorStyle: 'overhead' }
           : { garage: false, doorType: next.type, doorStyle: next.style, doorLeaf: next.leaf || null,
+            // An OPENING keeps its head; any other door has none.
+            archHead: next.style === 'opening' && opening.archHead === 'round' ? 'round' : undefined,
             // A door that comes in its own colours (the SLATE HALF GLASS) wears
             // them; picked away to one that does not, an untouched copy goes.
             ...lookFor(opening, next),
@@ -1684,7 +1686,16 @@
           return resizeOpenings(p.doorFt + count(p.sides) * feet, () => ({ sidelightWidth: feet, sidelightSides: p.sides }));
         }, refreshOpeningProps, { inches: true }));
       }
-      if (openings.every(o => o.garage !== true)) {
+      // AN OPENING'S HEAD (jb, 8 Dec 2026: "SQUARE arch, rounded arch").
+      // ROUNDED is a half round, flatter on a wide opening (geometry-2d
+      // openingArchRiseFt); the HEIGHT is its crown either way.
+      if (openings.every(o => o.garage !== true && o.doorStyle === 'opening')) {
+        box.append(propRow('ARCH', [['square', 'SQUARE'], ['round', 'ROUNDED']],
+          agreedOn(openings, o => (o.archHead === 'round' ? 'round' : 'square')),
+          id => applyToOpenings(openings, () => ({ archHead: id === 'round' ? 'round' : undefined }))));
+      }
+      // An OPENING has no leaf to hinge or swing.
+      if (openings.every(o => o.garage !== true) && !openings.every(o => o.doorStyle === 'opening')) {
         box.append(doorHandRow(
           openings.every(o => o.hingeFlip === true),
           openings.every(o => o.swingFlip === true),
@@ -7700,7 +7711,7 @@
   // THE LISTS A REF CAN NAME, by kind, over the whole drawing: a dimension
   // follows its corner wherever the level switch is.
   const DIM_LINK_LISTS = { line: 'lines', outline: 'outlines', floor: 'floors', roof: 'roofs',
-    shape: 'shapes', beam: 'beams', column: 'columns', hole: 'surfaceOpenings' };
+    shape: 'shapes', beam: 'beams', column: 'columns', hole: 'surfaceOpenings', fixture: 'fixtures' };
   // THE CORNERS ON THE LEVEL a point can take hold of, each with the ref
   // that names it -- only the level's own, as the snap offers them.
   const dimLinkTargets = () => {
@@ -7725,12 +7736,25 @@
     shapes().forEach(s => loop('shape', s));
     // A FLOOR OPENING'S CORNERS (jb, 2 Dec 2026), the ones this layout picks.
     pickHolesShown().forEach(h => loop('hole', h));
+    // A CABINET'S CORNERS AND ITS COUNTER'S (jb, 8 Dec 2026), so the
+    // dimension follows the piece when it is slid along its wall.
+    if (activeTool === 'dimension') fixtureDimCorners().forEach(c => {
+      if (c.fixture && String(c.fixture.id || '') && Number.isInteger(c.end)) {
+        out.push({ v: c, ref: { kind: 'fixture', id: String(c.fixture.id), end: c.end, x: c.x, z: c.z } });
+      }
+    });
     return out;
   };
+  // A CABINET'S CORNER IS TAKEN ONLY WHERE THE POINT IS ON IT (jb, 8 Dec
+  // 2026: "when i move the cabinet the dimension didn't move can we make it
+  // locked on"): a point on the side wall's face, a foot from the counter's
+  // end, took hold of the counter and would have been dragged by it.
+  const DIM_LINK_ON_FT = 1 / 192;
   const dimLinkAt = (p, within = DIM_LINK_FT) => {
     let best = null;
     dimLinkTargets().forEach(({ v, ref }) => {
       const d = Math.hypot(v.x - p.x, v.z - p.z);
+      if (ref.kind === 'fixture' && d > DIM_LINK_ON_FT) return;
       if (d <= within && (!best || d < best.d)) best = { d, ref };
     });
     return best ? { ref: best.ref } : {};
@@ -7748,6 +7772,10 @@
     if (!key) return null;
     const item = (drawing[key] || []).find(it => String(it.id) === String(ref.id));
     if (!item) return null;
+    // A PIECE'S CORNER is worked out, not stored. A corner the piece no
+    // longer has (its counter cut by a stove set in) holds where it was:
+    // only the piece gone takes the dimension with it.
+    if (ref.kind === 'fixture') return fixtureCornerAt(item, ref.end) || { x: ref.x, z: ref.z };
     if (ref.end === 'point') return item.point || null;
     if (Number.isInteger(ref.end)) return (item.points || [])[ref.end] || null;
     return item[ref.end] || null;
@@ -7862,6 +7890,12 @@
         targets.push({ v: c.point, ref: { kind: 'column', id: String(c.id), end: 'point', x: c.point.x, z: c.point.z } }));
       [['floor', 'floors'], ['roof', 'roofs'], ['outline', 'outlines'], ['shape', 'shapes']].forEach(([kind, lk]) =>
         (drawing[lk] || []).filter(it => same(it) === levelId && String(it.id || '')).forEach(it => loop(kind, it)));
+      // AND THE CABINETS' CORNERS (jb, 8 Dec 2026): a dimension drawn to a
+      // cabinet before it could hold one takes hold when the file opens.
+      if ((key.split('|')[1] || 'plan') === 'plan') {
+        fixtureCornersOnLevel(levelId).forEach(c => targets.push({ v: c,
+          ref: { kind: 'fixture', id: String(c.fixture.id), end: c.end, x: c.x, z: c.z } }));
+      }
       dims.forEach(dim => {
         [['startRef', 'start'], ['endRef', 'end']].forEach(([rk, at]) => {
           if (dim[rk] || !dim[at]) return;

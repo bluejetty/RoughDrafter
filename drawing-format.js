@@ -333,7 +333,7 @@ if (!window.DraftDrawingFormat) {
       // names a line's, beam's, lot's, floor's, roof's or shape's corner, or
       // a column's point -- `end` is 'start' or 'end' for a run, 'point' for
       // a column, and the corner's index for a loop.
-      const REF_KINDS = ['line', 'outline', 'floor', 'roof', 'shape', 'beam', 'column', 'hole'];
+      const REF_KINDS = ['line', 'outline', 'floor', 'roof', 'shape', 'beam', 'column', 'hole', 'fixture'];
       const ref = r => {
         if (!r || !Number.isFinite(Number(r.x)) || !Number.isFinite(Number(r.z))) return null;
         // A JAMB of it (jb, 3 Dec 2026): `jamb` 0-3, the corner where one
@@ -568,7 +568,9 @@ if (!window.DraftDrawingFormat) {
     if (raw == null || raw === '' || !Number.isFinite(n)) return DOOR_OPEN_ANGLE_DEFAULT;
     return Math.min(DOOR_OPEN_ANGLE_MAX, Math.max(0, n));
   };
-  const DOOR_STYLES = Object.freeze(['single', 'french', 'pocket', 'barn', 'slide', 'bypass', 'garden', 'sidelight', 'overhead']);
+  // OPENING (jb, 8 Dec 2026): a doorway with no door in it, its head SQUARE
+  // or ROUNDED (`archHead`).
+  const DOOR_STYLES = Object.freeze(['single', 'french', 'pocket', 'barn', 'slide', 'bypass', 'garden', 'sidelight', 'opening', 'overhead']);
   // A GARDEN DOOR IS ONE UNIT, a leaf beside a fixed window, and `width` is
   // the whole unit; this is the window's share. One missing, or one that
   // leaves the leaf no room, reads as half the unit -- a 60" GARDEN is a
@@ -658,6 +660,9 @@ if (!window.DraftDrawingFormat) {
         ...(isDoor && !isGarage && (doorStyle === 'single' || doorStyle === 'sidelight')
           && DOOR_LEAF_DESIGNS.includes(opening?.doorLeaf) && opening.doorLeaf !== 'panel'
           ? { doorLeaf: opening.doorLeaf } : {}),
+        // AN OPENING'S HEAD (jb, 8 Dec 2026: "SQUARE arch, rounded arch"):
+        // only a ROUNDED one carries the key; absent is SQUARE.
+        ...(doorStyle === 'opening' && opening?.archHead === 'round' ? { archHead: 'round' } : {}),
         hingeFlip: isDoor ? opening?.hingeFlip === true : null,
         swingFlip: isDoor ? opening?.swingFlip === true : null,
         // 2D OPEN ANGLE (jb, 1 Dec 2026: "default 90 as they are" ... "down
@@ -3638,6 +3643,10 @@ if (!window.DraftDrawingFormat) {
         })(),
       } } : {}),
       auto: raw?.auto === true,
+      // DEALT OVER A SUITE STOOD ON ITS FLOOR (LAYOUT.html, shelfOnFloor):
+      // the set dealt before that was laid over nothing, and is dealt again
+      // once; this says it has been.
+      ...(raw?.suiteStood === true ? { suiteStood: true } : {}),
       viewports,
       // Only the files a window still shows: one whose last window was
       // deleted goes with the next save rather than riding in every save.
@@ -3794,6 +3803,52 @@ if (!window.DraftDrawingFormat) {
     return `${stamp}.${drawingFileExtension(extension)}`;
   };
 
+  // ── A SUITE OPENED BY ITSELF (jb, 8 Dec 2026: "i'm trying to save just a
+  // suite online so i can look at it in 3D by itself but it isn't showing
+  // anything"). A suite drawn on a BONEYARD shelf keeps every wall, door,
+  // fixture and room tag on the shelf -- a negative level id, which no floor
+  // of the house carries -- so a file whose walls are ALL on shelves (SAVE
+  // SHELF's suite file, or a drawing with nothing drawn but the shelf, sent
+  // to 3D with SAVE ONLINE or OPEN IN 3D) built nothing at all, and the
+  // REAL ESTATE PLAN had no floor plan to place. It stands
+  // on the drawing's lowest floor instead (MAIN FL in the usual template),
+  // the rule MODEL's suiteOnFloor already follows when a suite is brought
+  // in. Only one shelf: the one the drafter stood on when it was saved, or
+  // else the first that has walls; any other shelf stays parked. Null when
+  // the drawing has walls on a floor of its own (nothing to do). The 3D
+  // page (viewer/house-mesh.js build), REALESTATEPLAN.html and LAYOUT.html
+  // read it; the file itself is never changed.
+  // `opts.keep` (CONSTRUCTION LAYOUT): the shelf keeps its own drawing too,
+  // and the floor gets a copy, so a viewport placed on the shelf still draws.
+  function shelfOnFloor(saved, opts = {}) {
+    const walls = saved && Array.isArray(saved.walls) ? saved.walls.filter(w => w && w.start && w.end) : [];
+    if (!walls.length || walls.some(w => !(Number(w.levelId) < 0))) return null;
+    const onShelf = new Set(walls.map(w => Number(w.levelId)));
+    const active = -Number(saved.activeBoneyardShelfId);
+    const shelf = onShelf.has(active) ? active : [...onShelf].sort((a, b) => b - a)[0];
+    const list = Array.isArray(saved.levels) ? saved.levels : [];
+    // MODEL's floorsOf: whole storeys only, not the FOUNDATION (1), half
+    // levels (2, 4), the CEILING plan (6), the ROOF (7) or the SITE (8).
+    const NOT_FLOORS = new Set([1, 2, 4, 6, 7, 8]);
+    const floors = levels(list)
+      .filter(l => l && !NOT_FLOORS.has(Number(l.id)))
+      .slice().sort((a, b) => (Number(a.elev) || 0) - (Number(b.elev) || 0));
+    const target = floors.length ? Number(floors[0].id) : 3;
+    const out = { ...saved, levels: floors.length ? list : [...list, { id: 3, name: 'MAIN FL', elev: 0, visible: true }] };
+    const KEEP = new Set(['levels', 'holograms', 'boneyardOutlines', 'boneyardShelves']);
+    Object.keys(saved).forEach(key => {
+      const items = saved[key];
+      if (KEEP.has(key) || !Array.isArray(items)) return;
+      if (!items.some(item => item && typeof item === 'object' && Number(item.levelId) < 0)) return;
+      const mine = item => item && typeof item === 'object' && Number(item.levelId) === shelf;
+      out[key] = opts.keep
+        ? [...items, ...items.filter(mine).map(item => ({ ...item, levelId: target }))]
+        : items.filter(item => !(item && typeof item === 'object' && Number(item.levelId) < 0 && Number(item.levelId) !== shelf))
+          .map(item => (mine(item) ? { ...item, levelId: target } : item));
+    });
+    return out;
+  }
+
   window.DraftDrawingFormat = {
     VERSION,
     drawingFileExtension,
@@ -3875,6 +3930,7 @@ if (!window.DraftDrawingFormat) {
     SHELF_KINDS,
     shelfKind,
     isGenericHologramFile,
+    shelfOnFloor,
     STANDALONE_KINDS,
     standalone,
     DETAIL_CATEGORIES,
