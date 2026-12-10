@@ -1795,7 +1795,13 @@
   const hostCopy = h => ({ ...h, start: { ...h.start }, end: { ...h.end } });
   const fixtureMoveBegin = (fixture, at) => {
     const FG = window.DraftFixtureGeometry;
-    if (fixture.wallId == null && fixture.host) {
+    // A PIECE A FREE ISLAND HOLDS (a DW in a peninsula) slides along the
+    // island's line like one on a wall, inside the island and off its sink
+    // (jb, 9 Dec 2026: it used to move its own copy of the line, so the
+    // sink no longer knew where it stood and stopped 5" short of it).
+    const heldFree = fixture.wallId == null && fixture.host && fixture.kind !== 'island'
+      && FG.islandHolding(fixtures(), fixture);
+    if (fixture.wallId == null && fixture.host && !heldFree) {
       const all = fixtures();
       const riders = fixture.kind === 'island' ? FG.islandPieces(all, fixture) : [];
       const moving = [fixture, ...riders];
@@ -1807,7 +1813,7 @@
         moved: false,
       };
     }
-    const host = fixtureWallsHere().find(wall => String(wall.id) === String(fixture.wallId));
+    const host = heldFree ? heldFree.host : fixtureWallsHere().find(wall => String(wall.id) === String(fixture.wallId));
     const frame = host && FG?.wallFrame(host);
     if (!frame) return null;
     const local = p => ({
@@ -2796,6 +2802,17 @@
       sayOnStrip(`${fixtureLabel(md.fixture)} would cover the ${openingWords(covered[0])} -- put back where it was.`);
       return;
     }
+    // LET GO BY THE OTHER LAUNDRY PIECE, it goes beside it, its back on the
+    // same wall (laundryLand), from a free drag or a slide along another wall.
+    const laundry = md.moved && !md.endDrag ? laundryLand(md.fixture, md) : null;
+    if (laundry) {
+      gapIn();
+      undoStack.push(withLinks({ kind: 'props', edits: [...md.edits] }));
+      markDirty();
+      sayOnStrip(`${fixtureLabel(md.fixture)} moved beside the ${fixtureLabel(laundry.mate)}, its back on the same wall`
+        + `${laundry.mateOffset != null ? ` -- the ${fixtureLabel(laundry.mate)} slid over to make room` : ''}. UNDO puts it back.`);
+      return;
+    }
     if (md.moved && !md.free) { gapIn(); carryFixtureLinks(md); }
     if (md.moved && md.free) {
       const onto = freeFixtureLand(md);
@@ -2851,7 +2868,7 @@
     const o = f.at(0, 0);
     const along = p => (p.x - o.x) * f.ux + (p.z - o.z) * f.uz;
     return {
-      kind: 'islandsink', island: grab.island, along, grabAlong: along(at),
+      kind: 'islandsink', island: grab.island, geo: grab.geo, along, grabAlong: along(at),
       was: window.DraftFixtureGeometry.islandSinkShift(grab.island),
       before: { ...grab.island }, caught: null, moved: false,
     };
@@ -2866,6 +2883,11 @@
     else delete md.island.sinkShift;
     md.caught = got.caught;
     md.moved = Math.abs(got.shift - md.was) > 1e-6;
+    // THE DISTANCE AS IT GOES (jb, 9 Dec 2026: "HAVING HARD TIME
+    // REPOSITIONING the sink"), the same figure OBJ / PROP's typed box takes.
+    const end = FG.islandSinkEnd(md.island, md.geo);
+    sayOnStrip(`SINK centre ${sizeText(Math.max(0, (got.shift - end.base) * end.sign))} from the ${end.word}`
+      + ` -- type it in OBJ / PROP (SINK CENTRE FROM ${end.word}) for an exact spot.`);
   };
   const islandSinkRelease = md => {
     if (!md.moved) return;
@@ -2956,6 +2978,74 @@
       closeAttach('back');
     }, true);
   }
+  // ── A DRYER BESIDE THE WASHER (jb, 10 Dec 2026) ─────────────────────
+  //
+  // "if a user places a dryer right beside a washer can the program position
+  // them same direction beside each other and lock the back to same wall".
+  // A washer or dryer pressed, or let go, by the other stands tight beside
+  // it on its wall and face (fixture-geometry laundryPairFor), not on the
+  // nearer side wall of a tight closet turned a quarter over it.
+  const laundryPairAt = (piece, at) => {
+    const FG = window.DraftFixtureGeometry;
+    if (!FG?.laundryPairFor || !FG.LAUNDRY_KINDS.has(piece.kind)) return null;
+    return FG.laundryPairFor(fixtureWallsHere(), fixtures(), piece, at);
+  };
+  const laundryPairWords = (label, pair) => `${label} placed beside the ${fixtureLabel(pair.mate)}, its back on the same wall`
+    + `${pair.mateOffset != null ? ` -- the ${fixtureLabel(pair.mate)} slid over to make room` : ''}. UNDO takes it out.`;
+  const laundryPress = (kind, pair) => {
+    const mark = undoStack.length;
+    if (pair.mateOffset != null) {
+      const before = { ...pair.mate };
+      pair.mate.offset = pair.mateOffset;
+      undoStack.push({ kind: 'props', edits: [{ item: pair.mate, before }] });
+    }
+    const placed = addFixture(kind, pair.wall, {
+      offset: pair.offset, width: kind.widthFt, side: pair.side,
+      ...(pair.standoff > 0 ? { standoff: pair.standoff } : {}),
+    });
+    if (undoStack.length - mark > 1) undoStack.push({ kind: 'batch', steps: undoStack.splice(mark) });
+    sayOnStrip(laundryPairWords(kind.label, pair));
+    return placed;
+  };
+  // LET GO BY THE OTHER ONE, from a drag: true when it went beside it. The
+  // record is changed in place; the caller's 'props' step holds its before.
+  const laundryLand = (fixture, md) => {
+    const FG = window.DraftFixtureGeometry;
+    if (!FG?.laundryPairFor || !FG.LAUNDRY_KINDS.has(fixture.kind) || md.riders?.length) return null;
+    const geo = FG.fixtureGeometry(fixtureWallsHere(), fixture);
+    if (!geo?.center) return null;
+    const pair = laundryPairAt({ kind: fixture.kind, width: FG.alongWidth(fixture), self: fixture }, geo.center);
+    if (!pair) return null;
+    // ALREADY BESIDE IT on its wall: nothing to do.
+    if (String(fixture.wallId) === String(pair.mate.wallId) && (fixture.side === -1 ? -1 : 1) === pair.side
+      && FG.attachOf(fixture) === 'back' && pair.mateOffset == null
+      && Math.abs((Number(fixture.offset) || 0) - pair.offset) < 1e-6) return null;
+    // SLID ALONG A WALL, it only goes over when it came down ON the other
+    // one: a dryer slid along the side wall of an L clear of the washer is
+    // where it was meant to be.
+    if (!md.free) {
+      const box = g => {
+        const xs = g.corners.map(p => p.x), zs = g.corners.map(p => p.z);
+        return [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+      };
+      const mg = FG.fixtureGeometry(fixtureWallsHere(), pair.mate);
+      if (!mg?.corners) return null;
+      const [ax0, ax1, az0, az1] = box(geo), [bx0, bx1, bz0, bz1] = box(mg);
+      const over = Math.min(ax1, bx1) - Math.max(ax0, bx0) > 1e-3 && Math.min(az1, bz1) - Math.max(az0, bz0) > 1e-3;
+      if (!over) return null;
+    }
+    if (pair.mateOffset != null && !md.edits.some(e => e.item === pair.mate)) md.edits.push({ item: pair.mate, before: { ...pair.mate } });
+    if (pair.mateOffset != null) pair.mate.offset = pair.mateOffset;
+    fixture.wallId = pair.wall.id;
+    fixture.levelId = pair.wall.levelId;
+    fixture.view = pair.wall.view || 'plan';
+    fixture.side = pair.side;
+    fixture.offset = pair.offset;
+    delete fixture.host;
+    delete fixture.attach;
+    if (pair.standoff > 0) fixture.standoff = pair.standoff; else delete fixture.standoff;
+    return pair;
+  };
   const fixturePress = at => {
     if (washroomPreset) return dropWashroom(at);
     if (kitchenPreset) return dropKitchen(at);
@@ -2992,6 +3082,9 @@
       fixtureRunStart = runBoth.start;
       return fixtureRunPress(kind, runBoth.placement);
     }
+    // BY A WASHER OR DRYER, beside it on its wall (laundryPairAt).
+    const pair = laundryPairAt({ kind: kind.id, width: Number(kind.widthFt) || 0 }, at);
+    if (pair) return laundryPress(kind, pair);
     if (!placement) return freeFixturePress(kind, at);
     if (kind.run) return fixtureRunPress(kind, placement, at);
     // CLAMPED, NOT REFUSED, when the press lands near a corner. Null means the
