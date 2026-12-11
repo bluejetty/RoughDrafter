@@ -571,6 +571,19 @@ if (!window.DraftDrawingFormat) {
   // OPENING (jb, 8 Dec 2026): a doorway with no door in it, its head SQUARE
   // or ROUNDED (`archHead`).
   const DOOR_STYLES = Object.freeze(['single', 'french', 'pocket', 'barn', 'slide', 'bypass', 'garden', 'sidelight', 'opening', 'overhead']);
+  // A WINDOW'S SLOPED TOP (jb, 11 Dec 2026; geometry-2d windowRakeOf). Only
+  // a SLOPED window carries the keys.
+  const windowRakeRecord = (opening, headHeight, sillHeight, shiftFt = 0) => {
+    const raw = opening?.rakeLow;
+    if (raw == null || raw === '' || !Number.isFinite(Number(raw))) return {};
+    const low = Math.min(Number(raw) + (Number(shiftFt) || 0), headHeight);
+    if (!(low > sillHeight + 1e-6)) return {};
+    return {
+      rakeLow: Number(low.toFixed(4)),
+      rakeLowEnd: opening?.rakeLowEnd === 'end' ? 'end' : 'start',
+      ...(opening?.rakeLock === true ? { rakeLock: true } : {}),
+    };
+  };
   // A GARDEN DOOR IS ONE UNIT, a leaf beside a fixed window, and `width` is
   // the whole unit; this is the window's share. One missing, or one that
   // leaves the leaf no room, reads as half the unit -- a 60" GARDEN is a
@@ -641,6 +654,11 @@ if (!window.DraftDrawingFormat) {
         // reader of an older file falls here.
         casement: type === 'window'
           ? oneOf(opening?.casement, CASEMENT_TYPES, 'single') : null,
+        // A SLOPED TOP (jb, 11 Dec 2026): the LOW shoulder `rakeLow` (feet
+        // off the floor; headHeight is the high one), which jamb is low along
+        // the wall, and LOCK. Moved with the head when an old head was
+        // superseded; dropped when it would not stand above the sill.
+        ...(type === 'window' ? windowRakeRecord(opening, headHeight, sillHeight, headHeight - storedHead) : {}),
         doorType: !isDoor ? null : (isGarage ? 'garage' : oneOf(opening?.doorType, ['ext', 'int'], null)),
         doorStyle,
         gardenWindowWidth: doorStyle === 'garden' ? gardenWindowWidthFt(opening?.gardenWindowWidth, width) : null,
@@ -1769,6 +1787,25 @@ if (!window.DraftDrawingFormat) {
         // read as a plate height of ZERO bears a garage roof at the main
         // floor line instead of on its wall stack.
         plateHeightFt: num(roof?.plateHeightFt),
+        // A ROOF HUNG AT ITS OWN HEIGHT over the floor it is raised from (a
+        // house text CANOPY), and what the house text said of a PORCH ROOF or
+        // CANOPY, so HOUSE TO TEXT can write the line back.
+        ...(Number.isFinite(num(roof?.bearAtFt)) ? { bearAtFt: num(roof.bearAtFt) } : {}),
+        ...(() => {
+          const said = (o, keys) => {
+            if (!o || typeof o !== 'object') return null;
+            const out = {};
+            keys.forEach(k => {
+              const v = o[k];
+              if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+              else if (typeof v === 'string' && /^[A-Za-z0-9 ._-]{1,20}$/.test(v)) out[k] = v;
+            });
+            return Object.keys(out).length ? out : null;
+          };
+          const porch = said(roof?.porch, ['deck', 'edge', 'kind', 'pitch', 'overhangFt', 'fromFt', 'toFt']);
+          const canopy = said(roof?.canopy, ['level', 'wall', 'atFt', 'wideFt', 'deepFt', 'heightFt', 'pitch', 'kind', 'overhangFt']);
+          return { ...(porch ? { porch } : {}), ...(canopy ? { canopy } : {}) };
+        })(),
         // WHICH PROJECT ROW THE BUILD CUT IT FROM, so a changed overhang or
         // pitch on the PROJECT page reshapes it (level-assembly.js
         // roofsFollowingProject). Absent on a roof the drafter cut by hand.

@@ -33,7 +33,7 @@ stay.
 | 5 | `INSIDE WALLS` | A walls: each starts on an outside wall |
 | 6 | `FREE WALLS` | B walls: each starts off a wall named above |
 | 7 | `DOORS` | EXT / INT / OVERHEAD, size, wall, distance, style (FRENCH, GARDEN ...) |
-| 8 | `WINDOWS` | size, wall, distance, sill, SINGLE / DOUBLE / TRIPLE |
+| 8 | `WINDOWS` | size, wall, distance, sill, SINGLE / DOUBLE / TRIPLE, SLOPED low-height LEFT / RIGHT (seen from outside; the size's height is the tall side) |
 | 9 | `FIXTURES` | kitchen, bath and laundry pieces, each on a named wall |
 | 10 | `DECKS` | decks off a house wall, their stairs and railings |
 | 11 | `STAIRS` | the house's stairs, each down from its floor, placed by its top |
@@ -130,6 +130,52 @@ climb the wall finish up to it. `PITCH` is its own pitch; left out, the
 roof's. Each low piece is dropped onto the main floor (drawn on the 2nd,
 bearing on MAIN FL, red on the ROOF plan), and HOUSE TO TEXT writes one
 LOW ROOF line for each.
+
+### PORCH ROOF
+
+A roof over a deck (jb, 11 Dec 2026: "the lower roofs ... should go out and
+rest on the columns"), in the ROOF section, named by the deck edge it runs
+out to:
+
+```
+PORCH ROOF ON D1.2  HIP  PITCH 2/12  OVERHANG 1'-0"
+PORCH ROOF ON D1.3  SHED  FROM 2'-0" TO 14'-0"
+```
+
+It covers the ground from the deck edge named back to the house wall it
+dies into (the 2nd floor's wall on a 2 STOREY, the main floor's on a
+BUNGALOW), flush there and bearing on the main floor walls. `SHED` (the
+default) slopes it away from the house, its two ends rakes; `HIP` hips its
+ends; `GABLE` runs a ridge out to a gable over the deck edge. Its ends are
+left open (GABLE WALL OFF), standing on the deck's posts: give the deck
+`POST ON` lines where the columns are. `PITCH` and `OVERHANG` are its own
+(left out, the roof's). `FROM d TO d` roofs only part of the edge, measured
+from the edge's start. A deck running a sliver (1'-6" or less) past a
+corner in the wall behind stops its roof at that corner; the overhang
+covers the rest. Two porch roofs side by side: the smaller dies flush into
+the bigger. The main floor under a porch roof takes no LOW ROOF of its own.
+HOUSE TO TEXT writes each back.
+
+### CANOPY
+
+A little roof hung off a wall over a door, no deck or posts under it (jb,
+11 Dec 2026: "the little low slope roof missing over that bottom middle
+door"):
+
+```
+CANOPY ON WALL 1  AT 20'-0"  WIDE 6'-0"  DEEP 4'-0"  HEIGHT 8'-6"  PITCH 1/12
+BASEMENT CANOPY ON WALL 3  AT 5'-0"  WIDE 10'-0"  DEEP 6'-0"
+```
+
+`WALL n` is a wall of the floor named in front (MAIN FL when none,
+`BASEMENT` or `2ND FL`). `AT` is to its middle along the wall, like a door;
+`WIDE` along the wall, `DEEP` out from the wall's outside face, and it must
+stay off the house (in a recess it fits between the recess walls).
+`HEIGHT` is its low edge over that floor; left out, 8'-0" or 6" over the
+tallest door under it. `SHED` (the default), `HIP` or `GABLE`; `PITCH`
+its own; no overhang unless `OVERHANG` says (DEEP is the whole roof). It
+bears at its HEIGHT (roof.bearAtFt, cut-view roofBaseElev), not on a
+storey's walls, and its ends are open.
 
 ## GARAGE OUTLINE
 
@@ -385,6 +431,52 @@ beams ABOVE, with their posts.
 Not written yet: beams under the main floor, beams that do not run square
 to the plan, and beam sizes.
 
+## The BASEMENT as a ground floor
+
+A house standing up on its ground floor, with parking underneath (jb, 11
+Dec 2026). `BASEMENT` in front of a line puts it on the FOUNDATION level's
+BASEMENT (WALLS) plan, the way `2ND FL` puts a line on the 2nd floor. It
+works on INSIDE WALLS, FREE WALLS, DOORS, WINDOWS and FIXTURES. On the
+basement, `WALL n` is the foundation wall under main floor wall `n`, and an
+inside wall's `AT` and first leg are measured from that concrete's inside
+face.
+
+```
+GARAGE    BASEMENT
+
+HEIGHTS
+FOUNDATION WALLS   10'-0"
+
+GROUND
+ALL WALLS  DOWN TO SLAB
+
+BASEMENT GARAGE
+BG1  ON WALL 1  AT 0'-0"  WIDE 20'-0"  DEEP 24'-0"
+
+INSIDE WALLS
+BASEMENT A1  WALL 1  AT 20'-0"  N 24'-0"
+
+DOORS
+BASEMENT OVERHEAD  192" X 96"  WALL 1  AT 10'-0"
+BASEMENT INT  32" X 80"  WALL A1  AT 12'-0"
+```
+
+| Line | What it does |
+|---|---|
+| `GARAGE BASEMENT` | no garage on the main floor; the bays are in BASEMENT GARAGE |
+| `GROUND` / `ALL WALLS DOWN TO SLAB` | grade is the top of the basement slab, so the elevations and sections show the house standing up out of the ground (`ALL WALLS NORMAL` is the usual grade) |
+| `BASEMENT GARAGE` / `BGn ON WALL n AT d WIDE w DEEP e` | a bay: a box off that wall's face, `AT` along the wall to its near side, `WIDE` along it, `DEEP` into the house. It is a GARAGE room tag with its area |
+| `BASEMENT OVERHEAD ...` | a garage door in a foundation wall (on the main floor an OVERHEAD door still goes only on a garage wall) |
+
+`FOUNDATION WALLS` is the height of the concrete: the built foundation walls
+take it, and so do the BASEMENT inside walls. Basement doors stand on the
+slab and are drawn on the elevations, garage doors with their panels.
+
+Not written yet: a walkout on some walls only (the ground sloping down one
+side), breakaway or slatted walls as their own type, piers instead of
+concrete walls, and HOUSE TO TEXT writing the BASEMENT lines back (it writes
+GROUND).
+
 ## Mistakes
 
 The whole text is checked before anything is built. If there is any mistake,
@@ -398,6 +490,7 @@ number. The walls a mistake names light red on the plan.
 3. DECKS outside, with railings and stairs (built).
 4. A 2nd floor with its own outline (cantilevers, over the garage) (built).
 5. STAIRS (built), FLOOR BEAMS (built), then room tags.
+6. The BASEMENT as a ground floor: walls, doors, garage bays, GROUND DOWN TO SLAB (built). Next: a walkout on some walls.
 6. Later: the bilevels, with a TYPE-specific layout (entry, landing).
 
 HOUSE TO TEXT lists at the foot of its text what it could not write yet.
