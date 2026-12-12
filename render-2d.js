@@ -4571,6 +4571,39 @@ if (!window.DraftRender2D) {
     return marks;
   }
 
+  // THE DECK HATCH: thin 45 degree lines one foot apart on the drawing
+  // (doubled until they sit at least 5 px apart, so a zoomed-out plan does not
+  // go grey), in the floor's edge ink at low strength, clipped to the deck
+  // with its holes. Called with the deck's outline as the current path; it
+  // leaves that path in place for the edge stroke that follows.
+  function drawDeckHatch2D(ctx, toS, screenPoints, env) {
+    const o = toS({ x: 0, y: 0, z: 0 }), e = toS({ x: 1, y: 0, z: 0 });
+    const pxPerFt = Math.hypot(e.x - o.x, e.y - o.y);
+    if (!(pxPerFt > 0)) return;
+    let gap = pxPerFt;
+    while (gap < 5) gap *= 2;
+    const xs = screenPoints.map(p => p.x), ys = screenPoints.map(p => p.y);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    ctx.save();
+    ctx.clip('evenodd');
+    ctx.strokeStyle = env.colors.stroke;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = Math.max(0.5, Math.min(1, pxPerFt / 40));
+    ctx.setLineDash([]);
+    const hatch = new (typeof Path2D !== 'undefined' ? Path2D : Object)();
+    const usePath = typeof hatch.moveTo === 'function';
+    if (!usePath) ctx.beginPath();
+    const target = usePath ? hatch : ctx;
+    // Lines x - y = c, stepped along c from the box's low corner to its high.
+    const start = Math.floor((minX - maxY) / gap) * gap;
+    for (let c = start; c <= maxX - minY + gap; c += gap) {
+      target.moveTo(c + minY, minY);
+      target.lineTo(c + maxY, maxY);
+    }
+    if (usePath) ctx.stroke(hatch); else ctx.stroke();
+    ctx.restore();
+  }
+
   // ─── The floor slab in plan ───────────────────────────────────────────────
   // Outline, fill, corner handles, and — for a garage slab — the dashed
   // thickened-edge ring and the pour/slope note. Openings cut from the floor
@@ -4623,6 +4656,14 @@ if (!window.DraftRender2D) {
       return;
     }
 
+    // A DECK IS NOT THE HOUSE'S FLOOR (jb, 11 Dec 2026: "for the DECK
+    // floors can we not show the inner shading or maybe just show some diag
+    // hatch but really light so we can distinguish easy between the floor
+    // and decks"). The house floor keeps its wash; a deck gets no wash, only
+    // a faint 45 degree hatch (env.deckLook 'hatch', the default) or nothing
+    // at all ('none'). Whether a floor is a deck is the caller's to say
+    // (env.isDeck, geometry-2d's deckFloors rule), since only it has the walls.
+    const deck = !preview && points.length >= 3 && typeof env.isDeck === 'function' && env.isDeck(floor);
     if (points.length >= 3) {
       ctx.closePath();
       holes.forEach(hole => {
@@ -4630,8 +4671,12 @@ if (!window.DraftRender2D) {
         hole.slice(1).forEach(point => ctx.lineTo(point.x, point.y));
         ctx.closePath();
       });
-      ctx.fillStyle = preview ? env.colors.fillPreview : env.colors.fill;
-      ctx.fill('evenodd');
+      if (!deck) {
+        ctx.fillStyle = preview ? env.colors.fillPreview : env.colors.fill;
+        ctx.fill('evenodd');
+      } else if (env.deckLook !== 'none') {
+        drawDeckHatch2D(ctx, toS, screenPoints, env);
+      }
     }
     ctx.strokeStyle = selected ? env.colors.selected : (preview ? env.colors.strokePreview : env.colors.stroke);
     ctx.lineWidth = selected ? 3 : 1.5;
@@ -5823,13 +5868,34 @@ if (!window.DraftRender2D) {
       return { ...a, x: a.x + (b.x - a.x) / run * across, z: a.z + (b.z - a.z) / run * across };
     };
     const glazing = [mid(geoInfo.jambs[0]), mid(geoInfo.jambs[1])];
+    // The faces of the slices this plan shows, pad left off.
+    const faceAt = d => geoInfo.jambs.map(([a, b]) => {
+      const run = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const pad = Math.max(0, (run - total) / 2);
+      return { ...a, x: a.x + (b.x - a.x) / run * (pad + d), z: a.z + (b.z - a.z) / run * (pad + d) };
+    });
     return {
       ...geoInfo,
+      faces: [faceAt(lo), faceAt(hi)],
       corners: [jambs[0][0], jambs[1][0], jambs[1][1], jambs[0][1]],
       jambs,
       glazing,
       center: { ...geoInfo.center, x: (glazing[0].x + glazing[1].x) / 2, z: (glazing[0].z + glazing[1].z) / 2 },
     };
+  };
+
+  // A window always; a door only when it is an outside one -- typed EXT,
+  // or, for a door drawn before doors had a type, hung in an outside wall
+  // (one whose drawn line is a face, refLine left / right).
+  const showsWallBelow = (opening, geoInfo) => {
+    if (!opening) return false;
+    if (opening.type === 'window') return true;
+    if (opening.type !== 'door' || opening.garage === true || opening.doorType === 'garage') return false;
+    if (opening.doorStyle === 'opening') return false;
+    if (opening.doorType === 'ext') return true;
+    if (opening.doorType === 'int') return false;
+    const ref = geoInfo && geoInfo.wall && geoInfo.wall.refLine;
+    return ref === 'left' || ref === 'right';
   };
 
   function drawOpening2D(ctx, toS, opening, options = {}, env = {}) {
@@ -5858,6 +5924,30 @@ if (!window.DraftRender2D) {
       const sa = toS(a), sb = toS(b);
       ctx.beginPath(); ctx.moveTo(sa.x, sa.y); ctx.lineTo(sb.x, sb.y); ctx.stroke();
     });
+    // ── THE WALL BELOW, SEEN ACROSS THE OPENING (jb, 12 Dec 2026) ────────
+    //
+    // "on the windows and ext doors can we show the wall lines below (the
+    // ext and int lines, can make them gray or lighterweight" -- "about
+    // 5.5" apart parallel", "more in the basement". The plan is cut above
+    // the sill, so the wall under a window is seen, not cut: its two faces
+    // run across the hole at the wall's own thickness, in a thin grey line
+    // that reads as BELOW and never fights the window. An outside door's
+    // threshold is drawn the same. An inside door is a gap to the floor and
+    // gets none; a garage door neither (the slab runs through). A cased
+    // OPENING keeps its own dashed header lines instead.
+    if (showsWallBelow(opening, geoInfo)) {
+      const faces = geoInfo.faces || [[geoInfo.corners[0], geoInfo.corners[1]],
+        [geoInfo.corners[3], geoInfo.corners[2]]];
+      ctx.save();
+      ctx.strokeStyle = ink;
+      ctx.globalAlpha *= 0.55;   // grey on any skin, whatever form its ink takes
+      ctx.lineWidth = 0.75;
+      faces.forEach(([a, b]) => {
+        const sa = toS(a), sb = toS(b);
+        ctx.beginPath(); ctx.moveTo(sa.x, sa.y); ctx.lineTo(sb.x, sb.y); ctx.stroke();
+      });
+      ctx.restore();
+    }
     // A basement window set to the depth of the wall over it (jb, 3 Dec
     // 2026): its panes and frame blocks in that wall's plane, the rest of
     // the concrete the open return round it.
