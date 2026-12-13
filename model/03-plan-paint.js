@@ -2558,6 +2558,9 @@
             // The window and door size tags: their boxes come back for a
             // press to pick, and the held one draws picked.
             tagPlates: (elevTagPlates = []),
+            // POINTS THE INK DOES NOT MAKE, handed out as snap nodes: the
+            // top of each roof heel on a section (jb, 12 Dec 2026).
+            snapNodes: (elevSnapNodes = []),
             selectedTag: elevTagSelected,
             selectColor: skin['draw-selected'],
             markScreen: true,
@@ -2566,7 +2569,7 @@
               : (activeTool === 'annotation' && elevPointerTip && elevCursor)
                 ? { kind: 'note', at: elevCursor, tip: elevPointerTip, text: '', end: noteEnd }
                 : typeof elevPreview === 'function' ? elevPreview() : null });
-        elevInk = inkRec && elevFrame ? { segs: inkRec.segments(), frame: { ...elevFrame }, feet: null } : null;
+        elevInk = inkRec && elevFrame ? { segs: inkRec.segments(), nodes: elevSnapNodes.slice(), frame: { ...elevFrame }, feet: null } : null;
         // THE CATCH, the plan's orange ring (a crossing yellow, a point on a
         // line neon), over everything the view drew.
         if (typeof paintElevSnap === 'function') paintElevSnap();
@@ -2666,6 +2669,8 @@
         // THE WINDOW WELLS (jb, 2 Dec 2026), model/28: outside the basement
         // windows on BASEMENT and FOUNDATION; the footing drain tile too.
         window.ModelWindowWells?.paint(ctx);
+        // THE ROOF VENTS (jb, 12 Dec 2026), model/34: on the ROOF plan.
+        window.ModelRoofVents?.paint(ctx);
         // ── BEAMS AND COLUMNS ON TOP (jb, 28 Nov 2026: "can you bring the
         // BEAM and columns to the top layer") ─────────────────────────────
         // A beam running along a stairwell was buried under the stair's

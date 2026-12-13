@@ -282,7 +282,8 @@
   const elevCatch = (raw, square) => {
     if (!raw || !window.DraftElevSnap) return null;
     const own = elevMarkPieces();
-    return window.DraftElevSnap.catchAt(elevInkFeet().concat(own.segs), own.nodes, raw,
+    const nodes = elevInk && elevInk.nodes ? own.nodes.concat(elevInk.nodes) : own.nodes;
+    return window.DraftElevSnap.catchAt(elevInkFeet().concat(own.segs), nodes, raw,
       { node: elevReachFt('node'), corner: elevReachFt('corner'), line: square ? -1 : elevReachFt('line') });
   };
   // THE POINT A PRESS TAKES: what the hand has caught, else the square.
@@ -1477,6 +1478,8 @@
     || activeTool === 'deckstair'
     // A WINDOW WELL's ghost by the wall under the hand (model/28).
     || activeTool === 'windowwell'
+    // A ROOF VENT lights the ridge under the hand (model/34).
+    || activeTool === 'roofvent'
     // A POINTER's leader, from the thing tapped to wherever the text will go.
     || planNoteInHand()
     // OFFSET, MIRROR, ROTATE, FILLET from their first press (model/18): the

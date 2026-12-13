@@ -426,6 +426,10 @@ if (!window.DraftLayoutPlan) {
   const ROOF_PLATE_INK = '#1d1f20';
 
   const LOWER_ROOF_PRINT = '#9a9a9a';
+  // The ROOF level's sheet, and the grey of MODEL's gable wall band
+  // (model/01 paintGableWallBands).
+  const ROOF_SHEET_LEVEL_ID = 7;
+  const GABLE_WALL_FILL = 'rgba(120,126,134,0.55)';
   // ── THE COMPANY'S LAYER TABLE, read once per paint ──────────────────────
   // STANDARDS.html writes visible / printable / weight / linetype into the
   // active standards profile; this is the one place a sheet reads them back.
@@ -520,6 +524,31 @@ if (!window.DraftLayoutPlan) {
         walls: of('walls'), outlines: of('outlines'), floors: of('floors'), levels: of('levels'),
       }), { thicknessFt, color: env.wallTopInk || ROOF_PLATE_INK },
       { wallFaceOffsets: geo.wallFaceOffsets });
+    }
+    // THE GREY GABLE WALLS, AS MODEL SHOWS THEM (jb, 12 Dec 2026: "the
+    // 'grey gable walls' aren't showing the same way on the construction
+    // layout can we show those grey ones"). The same bands MODEL's ROOF plan
+    // paints (geometry-2d roofGableWallBands): the 3D's gable slab seen from
+    // above, filled grey and outlined. A wall switched OFF stays a
+    // MODEL-only dotted mark (jb, 4 Dec 2026) and is left off the sheet.
+    if (geo.roofGableWallBands && Number(levelId) === ROOF_SHEET_LEVEL_ID
+      && env.siteFootprint !== true && env.shell !== true && env.listing !== true) {
+      const bands = roofs.flatMap(roof => geo.roofGableWallBands(roof)).filter(band => !band.open);
+      if (bands.length) {
+        if ('dxfLayer' in ctx) ctx.dxfLayer = 'A-ROOF';
+        ctx.save();
+        ctx.fillStyle = GABLE_WALL_FILL;
+        ctx.strokeStyle = env.wallTopInk || ROOF_PLATE_INK;
+        ctx.lineWidth = 1.25 * (env.inkScale || 1);
+        bands.forEach(band => {
+          ctx.beginPath();
+          band.quad.forEach((pt, i) => { const q = toS(pt); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
     }
     // AND ITS DIMENSIONS (Movie, 11 Oct: "can we add the dimensions to the
     // roof plan"). The roof level's strings -- overhang and wall faces, roof
@@ -1997,15 +2026,12 @@ if (!window.DraftLayoutPlan) {
     devices.forEach(d => { const at = placeOf(d); if (at) placed.set(d.id, { d, at }); });
     ctx.save();
     if (every) {
-      const bySwitch = new Map();
-      placed.forEach(({ d, at }) => [d.switchId, ...(d.switchIds || [])].forEach(sid => {
-        if (!sid || !placed.has(sid)) return;
-        if (!bySwitch.has(sid)) bySwitch.set(sid, []);
-        bySwitch.get(sid).push(at.pt);
-      }));
-      bySwitch.forEach((lights, sid) => ES.wireChain(ES.wireStart ? ES.wireStart(placed.get(sid).at) : placed.get(sid).at.pt, lights).forEach(([a, b], i) => {
-        ES.drawWire(ctx, toS(a), toS(b), u, { bow: i % 2 ? -1 : 1, ink, weight });
-      }));
+      // A wire pulled into a shape of its own in MODEL (jb, 12 Dec 2026)
+      // keeps that shape on the sheet.
+      ES.wires(placed).forEach(w => {
+        const ctrl = w.bend ? toS(ES.wireCtrl(w.a, w.b, w.bend)) : null;
+        ES.drawWire(ctx, toS(w.a), toS(w.b), u, { bow: w.bow, ink, weight, ...(ctrl ? { ctrl } : {}) });
+      });
     }
     let drawn = 0;
     placed.forEach(({ d, at }) => {
