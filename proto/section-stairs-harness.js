@@ -22,7 +22,7 @@ const ROOT = path.join(__dirname, '..');
 
 const MUTATIONS = [
   ['the section never draws its stairs', 'cut-view.js',
-    c => c.replace('    drawSectionStairs(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, ptAtU, cutSolids);\n', '')],
+    c => c.replace('    const stairPlates = drawSectionStairs(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, ptAtU, cutSolids);\n', '    const stairPlates = [];\n')],
   ['a cut along the run is read as one across it', 'cut-view.js',
     c => c.replace('if (Math.abs(c) > Math.SQRT1_2) {', 'if (Math.abs(c) > 2) {')],
   // RE-AIMED 13 OCT, when a flight over a garage learned to land on the slab
@@ -57,8 +57,8 @@ const MUTATIONS = [
   ['the turned stair\'s landing is not drawn', 'cut-view.js',
     c => c.replace('        if (!band) return;\n        const eL = band.e;', '        if (true) return;\n        const eL = band.e;')],
   ['the stringer throat is measured off the nosings again', 'stair-section.js',
-    c => c.replace('- (layout.riserIn / treadRunIn()) * (u - flight.u0 + STAIR_RISER_FACE_IN / 12);',
-      '- (layout.riserIn / treadRunIn()) * (u - flight.u0);')],
+    c => c.replace('- (flightRiseFt(flight, layout) * 12 / treadRunIn()) * (u - flight.u0 + STAIR_RISER_FACE_IN / 12);',
+      '- (flightRiseFt(flight, layout) * 12 / treadRunIn()) * (u - flight.u0);')],
   ['a flight draws one tread short', 'stair-section.js',
     c => c.replace('    for (let k = 1; k < flight.risers; k++) {', '    for (let k = 2; k < flight.risers; k++) {')],
   // jb, 22 Nov 2026: "the stairs on the section seem to not position

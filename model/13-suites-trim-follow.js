@@ -165,6 +165,18 @@
     }
     return null;
   };
+  // The stair under a point on a section: the boxes the last paint handed
+  // back (one per flight or landing), 2 px of slack; the last drawn wins.
+  const elevStairAt = (cx, cy) => {
+    for (let i = elevStairPlates.length - 1; i >= 0; i -= 1) {
+      const p = elevStairPlates[i];
+      if (cx >= p.x - 2 && cx <= p.x + p.w + 2 && cy >= p.y - 2 && cy <= p.y + p.h + 2) {
+        const stair = (drawing?.stairs || []).find(st => String(st.id) === p.id);
+        if (stair) return stair;
+      }
+    }
+    return null;
+  };
   // THE DRAG OF A HELD SIZE TAG: 3 px before it moves, so a click only
   // picks; one 'props' undo step for the whole drag.
   window.addEventListener('pointermove', e => {
@@ -194,6 +206,176 @@
   };
   window.addEventListener('pointerup', elevTagDragEnd);
   window.addEventListener('pointercancel', elevTagDragEnd);
+  // ── SLIDING A DIMENSION ROW ON THE VIEW (jb, 12 Dec 2026) ────────────
+  //
+  // "can we allow to MOVE the dims on the elevations/sections". The plan's
+  // rule (model/16 'dimrow'): a held dimension drags its whole row -- every
+  // piece of the string standing on the same line -- square to the line, in
+  // 3" steps, so the string stays straight and the extension lines still run
+  // to the points it measures. Never along itself: what it measures stays.
+  // 3 px before it moves, so a click only picks; one 'props' undo step.
+  const elevDimNormal = m => {
+    const du = m.lb.u - m.la.u, de = m.lb.e - m.la.e;
+    const len = Math.hypot(du, de) || 1;
+    return { u: -de / len, e: du / len };
+  };
+  const elevDimRow = grabbed => {
+    const n = elevDimNormal(grabbed);
+    const at = p => p.u * n.u + p.e * n.e;
+    const line = at(grabbed.la);
+    return (drawing.elevationMarks || []).filter(m => m.kind === 'dim' && m.cut === grabbed.cut
+      && m.la && m.lb && (m === grabbed || (() => {
+        const k = elevDimNormal(m);
+        return Math.abs(k.u * n.e - k.e * n.u) < 1e-6
+          && Math.abs(at(m.la) - line) < 0.01 && Math.abs(at(m.lb) - line) < 0.01;
+      })()));
+  };
+  const elevDimDragStart = (m, e) => {
+    const rect = canvas.getBoundingClientRect();
+    const grab = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!grab) return;
+    elevDimDrag = { grab, normal: elevDimNormal(m), sx: e.clientX, sy: e.clientY, moved: false, by: 0,
+      row: elevDimRow(m).map(item => ({ item, before: { ...item }, la: { ...item.la }, lb: { ...item.lb } })) };
+  };
+  window.addEventListener('pointermove', e => {
+    const d = elevDimDrag;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) return;
+    const rect = canvas.getBoundingClientRect();
+    const raw = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!raw) return;
+    d.moved = true;
+    const n = d.normal;
+    const by = Math.round(((raw.u - d.grab.u) * n.u + (raw.e - d.grab.e) * n.e) * 4) / 4;
+    const clean = v => Math.round(v * 1e6) / 1e6;
+    const off = p => ({ u: clean(p.u + n.u * by), e: clean(p.e + n.e * by) });
+    d.row.forEach(({ item, la, lb }) => { item.la = off(la); item.lb = off(lb); });
+    d.by = by;
+    paint();
+  });
+  const elevDimDragEnd = () => {
+    const d = elevDimDrag;
+    elevDimDrag = null;
+    if (!d || !d.moved || !d.by) return;
+    undoStack.push({ kind: 'props', edits: d.row.map(({ item, before }) => ({ item, before })) });
+    markDirty();
+    sayOnStrip(d.row.length > 1 ? `Dimension row moved (${d.row.length} pieces) \u2014 UNDO puts it back.`
+      : 'Dimension moved \u2014 UNDO puts it back.');
+    paint();
+  };
+  window.addEventListener('pointerup', elevDimDragEnd);
+  window.addEventListener('pointercancel', elevDimDragEnd);
+  // ── CARRYING A DIMENSION'S FIGURE ON THE VIEW (jb, 12 Dec 2026) ───────
+  //
+  // "i meant able to move the NUMBER for the dimension (the 1 1/2" sill
+  // dimension gets covered by the other dimension i want to move it over".
+  // A press on a figure holds that one dimension and drags its number alone;
+  // its line and what it measures stay. `textAt` is feet along the line (la
+  // to lb) and square to it from the line's middle, so LAYOUT and prints put
+  // it in the same spot. 3 px before it moves; one 'props' undo step.
+  const elevDimFigureAt = (cx, cy) => {
+    for (let i = elevDimPlates.length - 1; i >= 0; i -= 1) {
+      const p = elevDimPlates[i];
+      if (cx >= p.x - 2 && cx <= p.x + p.w + 2 && cy >= p.y - 2 && cy <= p.y + p.h + 2) return p;
+    }
+    return null;
+  };
+  const elevDimTextDragStart = (m, e) => {
+    const rect = canvas.getBoundingClientRect();
+    const grab = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!grab) return;
+    elevDimTextDrag = { m, grab, sx: e.clientX, sy: e.clientY, moved: false,
+      along: Number(m.textAt?.along) || 0, off: Number(m.textAt?.off) || 0,
+      before: { ...m, ...(m.textAt ? { textAt: { ...m.textAt } } : {}) } };
+  };
+  window.addEventListener('pointermove', e => {
+    const d = elevDimTextDrag;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) return;
+    const rect = canvas.getBoundingClientRect();
+    const raw = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!raw) return;
+    d.moved = true;
+    const m = d.m;
+    const fl = Math.hypot(m.lb.u - m.la.u, m.lb.e - m.la.e) || 1;
+    const du = (m.lb.u - m.la.u) / fl, de = (m.lb.e - m.la.e) / fl;
+    const vu = raw.u - d.grab.u, ve = raw.e - d.grab.e;
+    const clean = v => Math.round(v * 1e4) / 1e4;
+    m.textAt = { along: clean(d.along + vu * du + ve * de), off: clean(d.off - vu * de + ve * du) };
+    paint();
+  });
+  const elevDimTextDragEnd = () => {
+    const d = elevDimTextDrag;
+    elevDimTextDrag = null;
+    if (!d || !d.moved) return;
+    if (!(Math.abs(d.m.textAt?.along || 0) > 1e-6 || Math.abs(d.m.textAt?.off || 0) > 1e-6)) delete d.m.textAt;
+    undoStack.push({ kind: 'props', edits: [{ item: d.m, before: d.before }] });
+    markDirty();
+    sayOnStrip('Dimension number moved \u2014 TEXT BACK in OBJ / PROP puts it on its line again; UNDO puts it back.');
+    showElevMarkProps();
+    paint();
+  };
+  window.addEventListener('pointerup', elevDimTextDragEnd);
+  window.addEventListener('pointercancel', elevDimTextDragEnd);
+  // ── TAKING OUT THE POINT BETWEEN TWO DIMENSIONS (jb, 13 Dec 2026) ─────
+  //
+  // "remove that node between then so the dim will be 8-1.5" total". As on
+  // a plan: a press right on the tick where two pieces of one row meet holds
+  // that point; DELETE takes it out and the two pieces become one, measuring
+  // from the far end of one to the far end of the other. One UNDO.
+  const ELEV_DIM_NODE_PX = 6;
+  const elevDimNodeAt = (cx, cy) => {
+    const cut = activeCut();
+    if (!cut || !elevFrame) return null;
+    const dims = (drawing.elevationMarks || []).filter(m => m.kind === 'dim' && m.cut === cut.name && m.la && m.lb);
+    const same = (p, q) => Math.hypot(p.u - q.u, p.e - q.e) < 0.01;
+    let best = null, bestD = ELEV_DIM_NODE_PX;
+    dims.forEach((m, i) => {
+      const row = elevDimRow(m);
+      dims.slice(i + 1).filter(o => row.includes(o)).forEach(o => {
+        [m.la, m.lb].forEach(p => {
+          if (!same(p, o.la) && !same(p, o.lb)) return;
+          const s = elevPx(p);
+          const d = Math.hypot(s.x - cx, s.y - cy);
+          if (d < bestD) { bestD = d; best = { ids: [m.id, o.id], at: { u: p.u, e: p.e } }; }
+        });
+      });
+    });
+    return best;
+  };
+  const paintElevDimNode = () => {
+    if (!elevDimNode || !elevFrame || !activeCut()) return;
+    const p = elevPx(elevDimNode.at);
+    ctx.save();
+    ctx.strokeStyle = skin['draw-selected'] || '#2f6fd6';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  };
+  const joinElevDims = () => {
+    const node = elevDimNode;
+    elevDimNode = null;
+    const list = elevMarks();
+    const pair = node && node.ids.map(id => list.find(m => m.id === id));
+    if (!pair || !pair[0] || !pair[1]) { paint(); return false; }
+    const same = (p, q) => Math.hypot(p.u - q.u, p.e - q.e) < 0.01;
+    // Each piece's FAR end: its line end away from the point, and the point
+    // that end measures (la goes with a, lb with b).
+    const far = m => (same(m.la, node.at) ? { l: m.lb, p: m.b } : { l: m.la, p: m.a });
+    const one = far(pair[0]), two = far(pair[1]);
+    const joined = { id: newMarkId(), cut: pair[0].cut, kind: 'dim',
+      a: { ...one.p }, b: { ...two.p }, la: { ...one.l }, lb: { ...two.l } };
+    const removed = pair.map(item => ({ item, index: list.indexOf(item) }));
+    removed.slice().sort((p, q) => q.index - p.index).forEach(({ index }) => list.splice(index, 1));
+    list.splice(Math.min(...removed.map(r => r.index)), 0, joined);
+    undoStack.push({ kind: 'replace-items', list, added: [joined], removed });
+    elevSelected = joined.id;
+    markDirty();
+    sayOnStrip('Point taken out \u2014 the two dimensions are one now. UNDO puts the point back.');
+    showElevMarkProps();
+    paint();
+    return true;
+  };
   // The mark under a point on screen, nearest first, within 8 px.
   const elevMarkAt = (cx, cy) => {
     const cut = activeCut();
@@ -582,6 +764,7 @@
         const f = (drawing.fenestrations || []).find(x => String(x.id) === plate.id);
         if (f) {
           elevSelected = null;
+          if (selection.length) setSelection([]);
           const already = elevTagSelected === plate.id;
           elevTagSelected = plate.id;
           elevTagDrag = { f, sx: e.clientX, sy: e.clientY, along: Number(f.elevTag?.along) || 0,
@@ -597,14 +780,58 @@
         }
       }
       if (elevTagSelected) { elevTagSelected = null; showElevMarkProps(); paint(); }
+      // THE POINT WHERE TWO DIMENSIONS MEET, right on its tick (jb, 13 Dec
+      // 2026): held for DELETE to take out.
+      const node = elevDimNodeAt(cx, cy);
+      const hadNode = elevDimNode;
+      elevDimNode = node;
+      if (hadNode && !node) paint();
+      if (node) {
+        elevSelected = null;
+        sayOnStrip('Dimension point held \u2014 DELETE takes it out and joins the two dimensions into one.');
+        showElevMarkProps();
+        paint();
+        return true;
+      }
+      // A DIMENSION'S NUMBER NEXT: pressed, it holds that dimension and a
+      // drag carries the number alone (jb, 12 Dec 2026).
+      const figure = elevDimFigureAt(cx, cy);
+      const figMark = figure && (drawing.elevationMarks || []).find(x => String(x.id) === figure.id);
+      if (figMark && figMark.kind === 'dim') {
+        elevSelected = figMark.id;
+        elevDimTextDragStart(figMark, e);
+        sayOnStrip('Dimension number held \u2014 drag it to move the number; drag the line to slide the row; Delete removes it.');
+        showElevMarkProps();
+        paint();
+        return true;
+      }
       const hit = elevMarkAt(cx, cy);
+      // A STAIR ON A SECTION (jb, 13 Dec 2026: "can we select the stairs in
+      // the elevation/sections and then press the OBJ PROP and change
+      // stuff"). A hand mark drawn over it still wins; under that, a press
+      // on a flight or landing holds that stair just as a click on the plan
+      // does, so OBJ / PROP and the PROPERTIES box show its own panel and
+      // every change there redraws the section.
+      const stairHit = !hit ? elevStairAt(cx, cy) : null;
+      if (stairHit) {
+        if (elevSelected) elevSelected = null;
+        if (!(selection.length === 1 && selection[0].item === stairHit)) {
+          setSelection([{ type: 'stair', item: stairHit }]);
+          sayOnStrip('Stair held \u2014 change it in OBJ / PROP; the section redraws as you go.');
+        }
+        paint();
+        return true;
+      }
+      if (selection.length && !hit) { setSelection([]); paint(); }
       if (!hit) {
         if (elevSelected) { elevSelected = null; showElevMarkProps(); paint(); }
         return false;
       }
+      if (selection.length) setSelection([]);
       elevSelected = hit.id;
-      sayOnStrip({ line: 'Line', note: 'Note', shape: 'Shape', dim: 'Dimension' }[hit.kind]
-        + ' held — Delete removes it.');
+      if (hit.kind === 'dim') elevDimDragStart(hit, e);
+      sayOnStrip(hit.kind === 'dim' ? 'Dimension held — drag it to slide its row in or out; Delete removes it.'
+        : { line: 'Line', note: 'Note', shape: 'Shape' }[hit.kind] + ' held — Delete removes it.');
       showElevMarkProps();
       paint();
       return true;
@@ -637,6 +864,13 @@
     const m = elevSelected && (drawing?.elevationMarks || []).find(x => x.id === elevSelected);
     if (m && m.kind === 'shape' && typeof elevShapePropsNode === 'function' && window.ModelProps) {
       window.ModelProps.set('SHAPE', elevShapePropsNode(m));
+      selectionPanelUp = true;
+      if (typeof renderObjProp === 'function') renderObjProp();
+      return;
+    }
+    // A HELD DIMENSION: TEXT BACK puts a moved number on its line again.
+    if (m && m.kind === 'dim' && typeof elevDimPropsNode === 'function' && window.ModelProps) {
+      window.ModelProps.set('DIMENSION', elevDimPropsNode(m));
       selectionPanelUp = true;
       if (typeof renderObjProp === 'function') renderObjProp();
       return;
@@ -742,6 +976,7 @@
     elevShapePts = [];
     elevDimPts = [];
     elevDimPlacing = false;
+    elevDimNode = null;
     elevSnapLit = null;
     if (drawing && activeCut()) {
       if (next === 'line') sayOnStrip('LINE on the elevation — press where it starts.');
