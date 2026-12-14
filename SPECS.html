@@ -48,6 +48,12 @@
   </script>
   <script src="./shared-file-store.js"></script>
   <script src="./drawing-format.js"></script>
+  <!-- THE FILE ROW (jb, 13 Dec 2026): SAVE AS costs what it costs on MODEL,
+       so the wallet comes too; the backup-email offer follows a SAVE AS here
+       as it does there. -->
+  <script src="./bone-wallet.js"></script>
+  <script src="./backup-email.js"></script>
+  <script src="./file-row.js"></script>
   <script src="./spec-master.js"></script>
   <script src="./spec-pages.js"></script>
   <script src="./electric-symbols.js"></script>
@@ -124,6 +130,13 @@
     .flag { margin-top:10px; padding:8px 10px; font-size:11px; line-height:1.45; border-left:3px solid var(--ink-warn); background:color-mix(in srgb, var(--ink-warn) 8%, transparent); color:var(--ink-secondary); }
     .flag.master { border-left-color:var(--accent-mark); background:color-mix(in srgb, var(--accent-mark) 8%, transparent); }
     .empty { color:var(--ink-quiet); font-size:12px; line-height:1.5; }
+    .hint { margin-top:8px; color:var(--ink-quiet); font-size:11px; line-height:1.4; }
+    /* Typing on the paper: the sheet's own type, on white, ringed in the
+       pick colour so it reads as the section being worked on. */
+    .in-place { position:absolute; z-index:5; box-sizing:border-box; margin:0; padding:2px 3px; resize:none; overflow:auto;
+      border:1.5px solid rgb(89,128,166); border-radius:2px; background:#fff; color:#1d1f20; outline:none;
+      box-shadow:0 2px 10px rgba(29,31,32,.18);
+      font-family:'Barlow Condensed',system-ui,sans-serif; font-size:9.5px; line-height:1.32; letter-spacing:.01em; white-space:pre-wrap; }
 
     /* ── The paper ─────────────────────────────────────────────────────── */
     /* 11 x 8.5 landscape at 96 dpi, the size the office spec pages are. */
@@ -168,8 +181,37 @@
     .zoom-row { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
     .zoom-row .spacer { flex:1; }
 
-    @media (max-width:1500px) { .columns { grid-template-columns:230px minmax(0,1fr); } .editor-card { grid-column:1 / -1; } }
-    @media (max-width:980px) { .columns { grid-template-columns:1fr; } }
+    /* ── THE EDITOR STAYS IN SIGHT ─────────────────────────────────────
+       jb, 13 Dec: "i can't edit the specs". Under 1500px wide the editor
+       used to drop to a row of its own UNDER ALL FOUR SHEETS -- 2900px down
+       the page -- so on a 1366 laptop (and on any screen zoomed in) picking a
+       section lit it on the paper and nothing else happened that he could
+       see. Now the contents and the editor share the left column as one
+       sticky stack between the two fixed bars: the contents shrink and
+       scroll, the editor keeps its size. On wide screens the wrapper is
+       display:contents, so the three columns are as they were, with the
+       editor held in sight while the sheets scroll. */
+    .side { display:contents; }
+    .toc-card { grid-column:1; grid-row:1; }
+    .pages-col { grid-column:2; grid-row:1; min-width:0; overflow-x:clip; }
+    .editor-card { grid-column:3; grid-row:1; position:sticky; top:calc(var(--strip-h) + 12px); }
+    @media (max-width:1500px) {
+      .columns { grid-template-columns:290px minmax(0,1fr); }
+      .side { grid-column:1; grid-row:1; display:flex; flex-direction:column; gap:12px; position:sticky; top:calc(var(--strip-h) + 12px);
+        max-height:calc(100vh - var(--strip-h) - var(--house-h) - var(--browser-lane, 0px) - 24px); }
+      .side .toc-card { flex:1 1 140px; min-height:80px; display:flex; flex-direction:column; }
+      .side .toc-card .card-body { flex:1; min-height:0; overflow:auto; }
+      .side .toc { max-height:none; overflow:visible; }
+      /* The editor keeps its buttons in sight; on a short window the text
+         box gives up height first, then the contents. */
+      .side .editor-card { position:static; flex:0 0 auto; }
+      .side textarea.field { min-height:clamp(80px, calc(100vh - 460px), 200px); height:clamp(80px, calc(100vh - 460px), 200px); }
+    }
+    @media (max-width:980px) {
+      .columns { grid-template-columns:1fr; }
+      .side { position:static; max-height:none; }
+      .pages-col { grid-column:1; grid-row:2; }
+    }
 
     /* Printing: the sheets alone, at their true size, one per page. */
     @page { size:11in 8.5in; margin:0; }
@@ -182,6 +224,11 @@
       .sheet { width:11in; height:8.5in; border:0; box-shadow:none; transform:none !important; break-after:page; }
       .sheet:last-child { break-after:auto; }
       .spec-item[data-selected="true"] { background:none; }
+      .in-place { display:none !important; }
+      /* Only the paper prints: the shell's fixed bars and any card are
+         screen furniture, all of it outside <main>. Said without naming
+         the bars, whose rules are the shared sheet's alone. */
+      body > :not(main) { display:none !important; }
     }
   </style>
 </head>
@@ -198,12 +245,21 @@
     <div class="notice" id="no-drawing-notice">Browser storage is unavailable &mdash; showing the office master, read-only.</div>
 
     <div class="columns">
+      <div class="side">
       <section class="card toc-card" aria-label="Contents">
         <div class="card-title">Contents <span class="count" data-toc-count></span></div>
         <div class="card-body tight"><div class="toc" data-toc></div></div>
       </section>
 
-      <section aria-label="Specification pages">
+      <section class="card editor-card" aria-label="Section editor">
+        <div class="card-title">Section</div>
+        <div class="card-body" data-editor>
+          <p class="empty">Pick a section from the contents, or click one on the page.</p>
+        </div>
+      </section>
+      </div>
+
+      <section class="pages-col" aria-label="Specification pages">
         <div class="zoom-row">
           <button class="btn" data-zoom-out title="Smaller">&minus;</button>
           <button class="btn" data-zoom-in title="Bigger">+</button>
@@ -212,13 +268,6 @@
           <button class="btn" data-print>Print</button>
         </div>
         <div class="sheets" data-sheets></div>
-      </section>
-
-      <section class="card editor-card" aria-label="Section editor">
-        <div class="card-title">Section</div>
-        <div class="card-body" data-editor>
-          <p class="empty">Pick a section from the contents, or click one on the page.</p>
-        </div>
       </section>
     </div>
     <div id="status" role="status"></div>
@@ -519,9 +568,14 @@
       };
 
       sheetsEl.addEventListener('click', event => {
+        if (event.target.closest('.in-place')) return;
         const hit = event.target.closest('[data-hit]');
         if (!hit) return;
         select(hit.dataset.hit);
+        // A double-click on the paper types right there on the sheet. Read off
+        // the click's own count rather than a dblclick listener, so a repaint
+        // between the two clicks cannot lose it.
+        if (event.detail === 2) openInPlace(hit.dataset.hit);
       });
 
       // ── Contents ─────────────────────────────────────────────────────────
@@ -581,6 +635,9 @@
         body.value = section.body || '';
         body.disabled = readOnly;
         editorEl.appendChild(body);
+        const buttonsSlot = el('btn-slot');
+        editorEl.appendChild(buttonsSlot);
+        if (!readOnly) editorEl.appendChild(el('hint', 'Or double-click the section on the page and type there.'));
 
         if (section.verify) {
           editorEl.appendChild(el('flag',
@@ -600,20 +657,7 @@
           buttons.appendChild(node);
           return node;
         };
-        button('Save text', 'saveBody', () => {
-          if (section.added) {
-            setOverride(section.id, { added: true, div: section.div, title: title.value, kind: section.kind, body: body.value });
-          } else if (body.value === master.sections().find(entry => entry.id === section.id).body) {
-            // Typed back to the master word for word: carry nothing.
-            const over = overrideFor(section.id);
-            if (over?.off) setOverride(section.id, { body: undefined, off: true });
-            else dropOverride(section.id);
-          } else {
-            setOverride(section.id, { body: body.value });
-          }
-          save('Section saved with the drawing.');
-          refresh();
-        });
+        button('Save text', 'saveBody', () => saveBody(section, body.value, title.value));
         if (!section.added) {
           button(section.off ? 'Use this section' : 'Not on this job', 'toggleOff', () => {
             setOverride(section.id, { off: !section.off });
@@ -633,10 +677,106 @@
             refresh();
           });
         }
-        editorEl.appendChild(buttons);
+        buttonsSlot.replaceWith(buttons);
       };
 
-      const select = id => { selectedId = id; refresh(); };
+      // ONE WAY TO SAVE A SECTION'S TEXT, for SAVE TEXT on the side and for
+      // typing on the paper: this job's difference from the master, nothing
+      // more. Typed back to the master word for word, it carries nothing.
+      const saveBody = (section, text, titleText) => {
+        if (section.added) {
+          setOverride(section.id, { added: true, div: section.div, title: titleText ?? section.title, kind: section.kind, body: text });
+        } else if (text === master.sections().find(entry => entry.id === section.id).body) {
+          const over = overrideFor(section.id);
+          if (over?.off) setOverride(section.id, { body: undefined, off: true });
+          else dropOverride(section.id);
+        } else {
+          setOverride(section.id, { body: text });
+        }
+        save('Section saved with the drawing.');
+        refresh();
+      };
+
+      // ── TYPING ON THE PAPER ──────────────────────────────────────────────
+      // jb, 13 Dec 2026: "can we also edit right in the document?" A
+      // double-click on a section opens its text in place, on the sheet, in
+      // the sheet's own type: a box laid over the section's lines that grows
+      // as it is typed into. The side editor's TEXT follows every key. Click
+      // away (or Ctrl+Enter) saves exactly as SAVE TEXT does; Esc puts it back.
+      //
+      // ONE BOX, NOT EDITABLE LINES. The sheets are a flow: every line is its
+      // own measured item, and a section can break across columns and pages.
+      // Making the lines themselves editable would reflow the page under the
+      // cursor on every Enter. The box holds still while you type and the
+      // page reflows once, on save.
+      let inPlace = null;
+      const closeInPlace = keep => {
+        if (!inPlace) return;
+        const { box, section, original } = inPlace;
+        inPlace = null;
+        box.remove();
+        if (keep && box.value !== original) saveBody(section, box.value);
+        else {
+          const side = editorEl.querySelector('[data-section-body]');
+          if (side) side.value = original;
+        }
+      };
+      const openInPlace = id => {
+        if (readOnly) return;
+        const section = resolved().find(entry => entry.id === id);
+        if (!section || section.off) return;
+        const parts = [...sheetsEl.querySelectorAll(`[data-hit="${CSS.escape(id)}"]`)];
+        if (!parts.length) return;
+        // The heading is the first part; the text starts under it. A section
+        // with no text yet opens a box right under its heading.
+        const head = parts[0];
+        const body = parts.slice(1);
+        const first = body[0] || head;
+        const col = first.closest('.sheet-col');
+        const sheet = first.closest('.sheet');
+        const inCol = (body.length ? body : [head]).filter(node => node.closest('.sheet-col') === col);
+        const last = inCol[inCol.length - 1];
+        const top = body.length ? first.offsetTop : head.offsetTop + head.offsetHeight;
+        const spanned = body.length ? last.offsetTop + last.offsetHeight - top : 0;
+        const box = document.createElement('textarea');
+        box.className = 'in-place';
+        box.dataset.inPlace = id;
+        box.spellcheck = false;
+        box.value = section.body || '';
+        box.style.left = `${col.offsetLeft - 4}px`;
+        box.style.top = `${top - 3}px`;
+        box.style.width = `${col.offsetWidth + 8}px`;
+        box.style.maxHeight = `${816 - top - 30}px`;
+        sheet.appendChild(box);
+        const grow = () => {
+          box.style.height = 'auto';
+          box.style.height = `${Math.max(spanned + 6, box.scrollHeight + 2)}px`;
+        };
+        grow();
+        inPlace = { box, section, original: box.value };
+        box.addEventListener('input', () => {
+          grow();
+          const side = editorEl.querySelector('[data-section-body]');
+          if (side) side.value = box.value;
+        });
+        box.addEventListener('keydown', event => {
+          event.stopPropagation();
+          if (event.key === 'Escape') { event.preventDefault(); closeInPlace(false); }
+          else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); closeInPlace(true); }
+        });
+        box.addEventListener('blur', () => { if (inPlace?.box === box) closeInPlace(true); });
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(box.value.length, box.value.length);
+      };
+
+      // Picking the section already picked repaints nothing: the second click
+      // of a double-click must land on the same sheet it started on.
+      const select = id => {
+        if (id === selectedId && sheetsEl.querySelector(`[data-hit="${CSS.escape(id)}"]`)) return;
+        closeInPlace(true);
+        selectedId = id;
+        refresh();
+      };
       const refresh = () => { renderToc(); renderEditor(); repaint(); trio.sync(); };
 
       // ── THE TWO ARROWS, DOWN THE CONTENTS ────────────────────────────────
@@ -701,6 +841,37 @@
       document.querySelector('[data-zoom-out]').addEventListener('click', () => setZoom(zoom - 0.1));
       document.querySelector('[data-print]').addEventListener('click', () => window.print());
 
+      // ── THE TOP BAR'S FILE ROW (jb, 13 Dec 2026: "can you make the SAVE AS
+      // (and other buttons up there) work on the SPECIFICATIONS page too") ──
+      // The spec edits live in the drawing (`specs`), so the drawing's own
+      // file carries them: SAVE AS downloads it, OPEN brings one back and
+      // this page re-reads its specs. FLUSH FIRST: text typed on the paper
+      // or in the side box and not yet saved is saved before any of these
+      // reads the store, so a SAVE AS never leaves the last edit behind.
+      const flush = async () => {
+        if (inPlace) closeInPlace(true);
+        const section = resolved().find(entry => entry.id === selectedId);
+        const side = editorEl.querySelector('[data-section-body]');
+        const sideTitle = editorEl.querySelector('[data-section-title]');
+        if (section && side && !readOnly
+          && (side.value !== (section.body || '') || (section.added && sideTitle && sideTitle.value !== section.title))) {
+          saveBody(section, side.value, sideTitle ? sideTitle.value : undefined);
+        }
+        await saveQueue;
+      };
+      if (!readOnly) {
+        window.DraftFileRow.wire({
+          page: 'specs',
+          what: 'The drawing with this job\u2019s specifications, as MODEL\u2019s SAVE AS writes it.',
+          settle: flush,
+          status: showStatus,
+          // PRINTSCREEN HERE PRINTS THE SPEC SHEETS, the same as PRINT over
+          // the paper: on this page the pages to hand someone ARE the sheets.
+          printscreen: () => { flush().finally(() => window.print()); },
+          printscreenTitle: 'PRINTSCREEN — print the specification sheets (same as PRINT over the paper)',
+        });
+      }
+
       // MEASURE AFTER THE TYPE ARRIVES, or the page breaks in the wrong places.
       //
       // The flow is driven by measured heights, and a height is only true for
@@ -718,6 +889,14 @@
       // the standard, and a page that will not paint at all is a worse
       // failure than one that paginates loosely.
       try { await document.fonts.ready; } catch {}
+      // START AT A SIZE THAT FITS. The sheets are drawn 1056px wide and
+      // shrunk with a transform, so the column never narrows them itself: on
+      // a laptop, or a zoomed-in browser, 0.8 ran the paper out of its column
+      // and over the contents. The +/- buttons still go either way from here.
+      {
+        const room = document.querySelector('.pages-col').clientWidth;
+        if (room > 0) zoom = Math.max(0.5, Math.min(zoom, Math.floor((room / 1056) * 20) / 20));
+      }
       refresh();
       document.body.dataset.specsReady = '1';
 

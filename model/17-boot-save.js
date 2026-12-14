@@ -318,6 +318,9 @@
     // model/08 settleGarageTags): written on the next save, not marked
     // unsaved, since opening a file is not an edit.
     if (typeof settleGarageTags === 'function') settleGarageTags();
+    // AND A LEVEL WHOSE LAYOUT SCALE CHANGED FOLLOWS THE SHEET (jb, 13 Dec
+    // 2026; model/03 settleDimScalesOnOpen), the same unsaved-free way.
+    if (typeof settleDimScalesOnOpen === 'function') settleDimScalesOnOpen();
     // AND A SITE-PLAN-ONLY FILE OPENS ON SITE PLAN (jb, 11 Nov), whatever
     // `?level=` the house file he came from left in the URL. Here, before
     // the fit and the first paint that every door runs next, so the frame
@@ -357,14 +360,18 @@
     // CURRENT or DISCARD, then opens a blank file "but stay in layout area").
     // LAYOUT asks its own question, so `asked=1` means it is not asked again.
     const thenPage = new URLSearchParams(location.search).get('then');
-    const newForProject = wantsBlank && (thenPage === 'project' || thenPage === 'layout');
+    // AND FROM SPECS (jb, 13 Dec 2026: "make the SAVE AS (and other buttons
+    // up there) work on the SPECIFICATIONS page too"), asked there likewise.
+    const newForProject = wantsBlank
+      && (thenPage === 'project' || thenPage === 'layout' || thenPage === 'specs');
     const alreadyAsked = newForProject
       && new URLSearchParams(location.search).get('asked') === '1';
     // KEEP THE NUMBERS, when PROJECT's NEW was answered KEEP (option C).
     const keepProjectNumbers = newForProject
       && new URLSearchParams(location.search).get('keep') === '1';
     const backToProject = () => {
-      window.location.href = thenPage === 'layout' ? './LAYOUT.html' : './PROJECT.html';
+      window.location.href = thenPage === 'layout' ? './LAYOUT.html'
+        : thenPage === 'specs' ? './SPECS.html' : './PROJECT.html';
     };
     if (wantsBlank) {
       const spent = new URL(location.href);

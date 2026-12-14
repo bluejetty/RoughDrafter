@@ -3756,8 +3756,10 @@ if (!window.DraftCutView) {
     arrow(db, ang);
     const feet = Math.hypot(m.lb.u - m.la.u, m.lb.e - m.la.e);
     const F = typeof window !== 'undefined' ? window.DraftFormatters : null;
-    const label = env && env.units === 'metric' && F && F.formatMetres
+    const figure = env && env.units === 'metric' && F && F.formatMetres
       ? F.formatMetres(feet) : (env && env.ftIn ? env.ftIn(feet) : feet.toFixed(2));
+    // WORDS ON IT (jb, 13 Dec 2026): `text`, `<>` the measured figure.
+    const label = typeof m.text === 'string' && m.text.trim() ? m.text.split('<>').join(figure) : figure;
     const midX = (da.x + db.x) / 2, midY = (da.y + db.y) / 2;
     let tx = midX, ty = midY;
     const at = m.textAt;
@@ -3788,7 +3790,7 @@ if (!window.DraftCutView) {
     if (opts && Array.isArray(opts.dimPlates) && m.id) {
       const c = Math.abs(Math.cos(turn)), s = Math.abs(Math.sin(turn));
       const w = (tw + 4) * c + (th + 2) * s, h = (tw + 4) * s + (th + 2) * c;
-      opts.dimPlates.push({ id: String(m.id), x: tx - w / 2, y: ty - h / 2, w, h });
+      opts.dimPlates.push({ id: String(m.id), figure, x: tx - w / 2, y: ty - h / 2, w, h });
     }
     ctx.fillStyle = C.ground;
     ctx.fillRect(-tw / 2 - 2, -th / 2 - 1, tw + 4, th + 2);
@@ -3986,7 +3988,9 @@ if (!window.DraftCutView) {
     const header = (label) => {
       if (fit || hologramPass(opts)) return;   // the sheet captions its viewports itself
       ctx.fillStyle = ink(0.55);
-      ctx.font = `600 ${textPx(10)}px 'Barlow Condensed', system-ui, sans-serif`;
+      // THE SCREEN'S TITLE (MODEL hands titleAt) stays screen-size when the
+      // view's words are at their printed size (TEXT LOCKED, jb 13 Dec 2026).
+      ctx.font = `600 ${opts && opts.titleAt ? 10 : textPx(10)}px 'Barlow Condensed', system-ui, sans-serif`;
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       // WHERE THE CALLER SAYS THE OPEN CORNER IS (MODEL.html hands its top
       // bar and left rail over as opts.titleAt), else 10,8 from the corner.
@@ -4006,7 +4010,7 @@ if (!window.DraftCutView) {
       if (drawHologramsAlone(env, ctx, w, h, cut, stack, opts)) return;
       header(cut.name);
       ctx.fillStyle = ink(0.55);
-      ctx.font = `600 ${textPx(13)}px 'Barlow Condensed', system-ui, sans-serif`;
+      ctx.font = `600 ${opts && opts.titleAt ? 13 : textPx(13)}px 'Barlow Condensed', system-ui, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText('The cut line crosses no walls — draw it through the plan.', w / 2, h / 2);
       return;
@@ -8065,7 +8069,7 @@ if (!window.DraftCutView) {
           };
           if (seen) beyond(profile); else profile();
           plateAt(X(station(flight.u0)), X(station(flight.u0 + flight.risers * runStep)),
-            yOf(flight.e0 + (railSides.length ? RAIL_FT : 0)), yOf(flight.e0 - flight.risers * riseStep) + (10 / 12) * pxPerFt);
+            yOf(flight.e0 + (railSides.length ? RAIL_FT : 0)), yOf(flight.e0 - flight.risers * SS.flightRiseFt(flight, layout)) + (10 / 12) * pxPerFt);
           if (railSides.length) {
             const railPts = flight.ontoLanding
               ? [{ u: flight.u0, e: flight.e0 }, { u: flight.u0 + flight.risers * runStep, e: flight.e0 - flight.risers * SS.flightRiseFt(flight, layout) }]
@@ -8079,7 +8083,7 @@ if (!window.DraftCutView) {
         // The sliced case below is the same picture with one tread cut
         // through it; this one has no cut tread because nothing was cut.
         if (seen) {
-          plateAt(X(seen.min), X(seen.max), yOf(flight.e0 + RAIL_FT), yOf(flight.e0 - flight.risers * riseStep));
+          plateAt(X(seen.min), X(seen.max), yOf(flight.e0 + RAIL_FT), yOf(flight.e0 - flight.risers * SS.flightRiseFt(flight, layout)));
           beyond(() => {
           const xa = X(seen.min), xb = X(seen.max);
           const eEnd = flight.e0 - flight.risers * SS.flightRiseFt(flight, layout);
@@ -8126,7 +8130,7 @@ if (!window.DraftCutView) {
         const strW = 1.5 / 12;
         const nosingE = u => flight.e0 - u * (SS.flightRiseFt(flight, layout) / runStep);
         const xa = X(span.min), xb = X(span.max);
-        plateAt(xa, xb, yOf(flight.e0 + RAIL_FT), yOf(flight.e0 - flight.risers * riseStep));
+        plateAt(xa, xb, yOf(flight.e0 + RAIL_FT), yOf(flight.e0 - flight.risers * SS.flightRiseFt(flight, layout)));
         // Beyond: every other tread on the far side, a light nosing line
         // across the width, with the stringers' outline down (or up) to it.
         const far = (depthOf(at(lenFt, 0)) > depthOf(at(0, 0))) ? 1 : -1;

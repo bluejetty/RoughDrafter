@@ -147,7 +147,14 @@ if (!window.DraftRender2D) {
         const hostAcross = stemSide >= 0 ? hostMetric.shownLast : hostMetric.shownFirst;
         const hostOrigin = pointOnWall(host.seg, host.at, hostAcross);
         const ix = hostOrigin && lineIntersection(currentOrigin, dxOut, dzOut, hostOrigin, hdx, hdz);
-        return ix ? { point: ix, resolved: true } : { point: fallback, resolved: false };
+        // A STEM A HAIR OFF ITS HOST (jb, 14 Dec 2026: two dark lines right
+        // across every plan that nothing picks): a wall ending on another at
+        // a fraction of a degree met the host's face hundreds of feet away,
+        // and its faces were drawn all the way there. Held to the miter's
+        // own limit: past it the stem keeps its square end.
+        const teeLimit = Math.max(totalFt, hostMetric.total) * 8;
+        return ix && Math.hypot(ix.x - pt.x, ix.z - pt.z) <= teeLimit
+          ? { point: ix, resolved: true } : { point: fallback, resolved: false };
       }
       if (join.type === 'continuation' || join.type === 'multi') {
         // Continuous hosts and cross intersections do not have an exposed
@@ -881,6 +888,17 @@ if (!window.DraftRender2D) {
       return { x: p.x + d.x * t, z: p.z + d.z * t };
     };
     const parallel = (p, q) => Math.abs(p.d.x * q.d.z - p.d.z * q.d.x) <= 1e-3;
+    // A JOIN STAYS AT THE JOINT (jb, 14 Dec 2026: "these 2 dark lines
+    // appeared on the site plan and i can't delete it"). Two walls a hair off
+    // parallel -- one drawn over or into another at a fraction of a degree --
+    // are not "parallel" above, so their faces were run on to where they
+    // cross, which can be hundreds of feet away: two long dark lines right
+    // across the plan, belonging to no wall that can be picked. A face only
+    // runs on as far as a real corner could carry it, a few wall thicknesses
+    // from the joint; past that it ends square at its own end.
+    const reach = line => Math.max(2, 4 * line.faces.reduce((m, f) => Math.max(m, Math.hypot(f.v.x, f.v.z)), 0));
+    const nearJoint = (hit, at, a, b) => hit
+      && Math.hypot(hit.x - at.x, hit.z - at.z) <= Math.max(reach(a), reach(b));
     const onSeg = (p, l) => {
       const ax = l.wall.start.x, az = l.wall.start.z;
       const len = Math.hypot(l.wall.end.x - ax, l.wall.end.z - az);
@@ -893,9 +911,10 @@ if (!window.DraftRender2D) {
     const butt = (line, endKey, host, away) => {
       const face = host.faces.slice().sort((f, g) =>
         (g.v.x * away.x + g.v.z * away.z) - (f.v.x * away.x + f.v.z * away.z))[0];
+      const at = line.wall[endKey];
       line.faces.forEach(f => {
         const hit = meet(f.a, line.d, face.a, host.d);
-        if (hit) f[endKey === 'start' ? 'a' : 'b'] = hit;
+        if (nearJoint(hit, at, line, host)) f[endKey === 'start' ? 'a' : 'b'] = hit;
       });
     };
     lines.forEach(line => {
@@ -930,7 +949,7 @@ if (!window.DraftRender2D) {
         mineSorted.forEach((face, i) => {
           const twin = theirSorted[i];
           const hit = meet(face.a, line.d, twin.a, other.d);
-          if (hit) face[endKey === 'start' ? 'a' : 'b'] = hit;
+          if (nearJoint(hit, at, line, other)) face[endKey === 'start' ? 'a' : 'b'] = hit;
         });
       });
     });
@@ -4843,7 +4862,10 @@ if (!window.DraftRender2D) {
     // THE RECORD GOES WITH THE FIGURE (jb, 10 Nov): a dimension may read in
     // its own units, and the label function is the page's -- it gets the
     // record to read `units` off. Envs that take one argument are unchanged.
-    const label = env.label(value, dimension);
+    // WORDS ON IT (jb, 13 Dec 2026): `text`, `<>` the measured figure.
+    const figure = env.label(value, dimension);
+    const words = typeof dimension.text === 'string' && dimension.text.trim() ? dimension.text : '';
+    const label = words ? words.split('<>').join(figure) : figure;
     const color = options.preview ? env.colors.preview : options.selected ? env.colors.selected : env.colors.stroke;
     const arrow = (point, angle) => {
       const size = 5 * k;
@@ -5086,7 +5108,7 @@ if (!window.DraftRender2D) {
     // hands a fresh array per paint): its middle, its slant and half its
     // plate along and across the text.
     if (env && Array.isArray(env.textPlates)) {
-      env.textPlates.push({ dimension, cx: centre.x, cy: centre.y, angle: angleT,
+      env.textPlates.push({ dimension, figure, cx: centre.x, cy: centre.y, angle: angleT,
         hw: plateW / 2, hh: plateH / 2, lineMid: midS });
     }
     // A LEADER BACK TO ITS LINE when the figure no longer sits on it: from
@@ -5428,6 +5450,54 @@ if (!window.DraftRender2D) {
     const body = String(note?.body || '');
     return (note?.caps === true ? body.toUpperCase() : body).split('\n');
   };
+  // BOLD, ITALIC AND UNDERLINE ON PART OF A NOTE (jb, 14 Dec 2026: "i'd like
+  // to underline titles in the text boxes annotations can we allow CTL-U to
+  // work, might as well get CTL-B for bold and CTL I for italic too").
+  // `fmt` is a list of [start, end, flags] over the body as stored, flags a
+  // string of b / i / u. A note with none draws exactly as it always did.
+  // noteRuns gives each line as its runs: { text, b, i, u }.
+  const noteHasFmt = note => Array.isArray(note?.fmt) && note.fmt.length > 0;
+  function noteRuns(note) {
+    const body = String(note?.body || '');
+    const shown = note?.caps === true ? body.toUpperCase() : body;
+    // Capitals that change a word's length (rare) lose the marks, not the words.
+    const marks = noteHasFmt(note) && shown.length === body.length ? note.fmt : [];
+    const flags = new Array(shown.length).fill('');
+    marks.forEach(mark => {
+      if (!Array.isArray(mark)) return;
+      const [s, e, f] = mark;
+      const s0 = Math.max(0, Math.floor(Number(s) || 0)), e0 = Math.min(shown.length, Math.floor(Number(e) || 0));
+      const want = String(f || '');
+      for (let i = s0; i < e0; i += 1) {
+        flags[i] = ['b', 'i', 'u'].filter(k => flags[i].includes(k) || want.includes(k)).join('');
+      }
+    });
+    const lines = [];
+    let line = [], run = null;
+    for (let i = 0; i <= shown.length; i += 1) {
+      if (i === shown.length || shown[i] === '\n') {
+        if (run) line.push(run);
+        lines.push(line);
+        line = []; run = null;
+        continue;
+      }
+      if (!run || run.flags !== flags[i]) {
+        if (run) line.push(run);
+        run = { text: '', flags: flags[i], b: flags[i].includes('b'), i: flags[i].includes('i'), u: flags[i].includes('u') };
+      }
+      run.text += shown[i];
+    }
+    return lines;
+  }
+  const noteRunFontCss = (note, px, run) => {
+    const f = noteFontOf(note?.font);
+    const weight = run && run.b ? Math.max(700, f.weight + 200) : f.weight;
+    return `${run && run.i ? 'italic ' : ''}${weight} ${px}px ${f.family}`;
+  };
+  const noteRunsWidth = (ctx, note, px, runs) => runs.reduce((sum, run) => {
+    ctx.font = noteRunFontCss(note, px, run);
+    return sum + ctx.measureText(run.text).width;
+  }, 0);
   // Where the block's top-left sits from the text point, by node.
   const noteNodeOffset = (node, width, height, anchor, text) => {
     const col = { l: 0, c: -width / 2, r: -width };
@@ -5456,9 +5526,11 @@ if (!window.DraftRender2D) {
     const padX = dxf ? 0 : world ? fontPx * 0.4 : NOTE_PAD_X * k;
     const padY = dxf ? 0 : world ? fontPx * 0.25 : 4 * k;
     const lines = noteLines(note);
+    const runs = noteHasFmt(note) ? noteRuns(note) : null;
     ctx.save();
     ctx.font = noteFontCss(note, fontPx);
-    const widths = lines.map(line => ctx.measureText(line).width);
+    const widths = runs ? runs.map(line => noteRunsWidth(ctx, note, fontPx, line))
+      : lines.map(line => ctx.measureText(line).width);
     ctx.restore();
     const width = Math.max(world ? 0 : 24 * k, ...widths) + padX * 2;
     const height = lines.length * lineH + padY * 2;
@@ -5479,9 +5551,29 @@ if (!window.DraftRender2D) {
       .map(([x, y]) => ({ x: text.x + x * cos - y * sin, y: text.y + x * sin + y * cos }));
     const xs = quad.map(p => p.x), ys = quad.map(p => p.y);
     const left = Math.min(...xs), top = Math.min(...ys);
+    // WHERE THE POINTER JOINS THE BLOCK (jb, 13 Dec 2026: "the justification
+    // for the text placement also located the pointer end near the text. can
+    // we have a seperate justification for where the pointer is attached").
+    // A note with no `tie` keeps the leader on its text point, as before; a
+    // tie names a point of the block (or AUTO, the middle of the side that
+    // faces the tip), and the block itself stays where its NODE put it.
+    let leaderFrom = { x: text.x, y: text.y };
+    if (!dxf && NOTE_NODES.includes(note.tie)) {
+      let tie = note.tie;
+      if (tie === 'auto') {
+        // The tip in the block's own (unturned) frame.
+        const vx = anchor.x - text.x, vy = anchor.y - text.y;
+        const ax = vx * cos + vy * sin, ay = -vx * sin + vy * cos;
+        tie = ax < x0 ? 'l' : ax > x0 + width ? 'r' : ay < y0 ? 't' : 'b';
+      }
+      const lx = /l$/.test(tie) ? x0 : /r$/.test(tie) ? x0 + width : x0 + width / 2;
+      const ly = /^t/.test(tie) ? y0 : /^b/.test(tie) ? y0 + height : y0 + height / 2;
+      leaderFrom = { x: text.x + lx * cos - ly * sin, y: text.y + lx * sin + ly * cos };
+    }
     return { ...(world ? { world: true } : {}), dxf, left, top, right: Math.max(...xs), bottom: Math.max(...ys),
       width: Math.max(...xs) - left, height: Math.max(...ys) - top,
-      boxW: width, boxH: height, lines, fontPx, lineH, padX, padY, align, x0, y0, angle, quad };
+      boxW: width, boxH: height, lines, ...(runs ? { runs, widths } : {}),
+      fontPx, lineH, padX, padY, align, x0, y0, angle, quad, leaderFrom };
   }
   // THE LEADER'S INK: a note may carry a LINE's weight and style (line-
   // styles.js); one without draws the hairline it always did.
@@ -5506,17 +5598,19 @@ if (!window.DraftRender2D) {
     const ink = noteLeaderInk(note, env);
     ctx.lineWidth = ink.lineWidth;
     const head = box.world ? Math.max(6, box.fontPx * 0.75) : 9 * k;
-    // THE LEADER, from the text point (the node) to the anchor.
+    // THE LEADER, from the text point (the node) -- or the point of the
+    // block its POINTER JOINS names -- to the anchor.
+    const from = box.leaderFrom;
     if (note.end !== 'none') {
       ctx.setLineDash(preview ? [5, 4] : ink.dash);
       ctx.beginPath();
-      ctx.moveTo(text.x, text.y);
+      ctx.moveTo(from.x, from.y);
       ctx.lineTo(anchor.x, anchor.y);
       ctx.stroke();
       ctx.setLineDash([]);
     }
     if (note.end === 'arrow') {
-      const angle = Math.atan2(anchor.y - text.y, anchor.x - text.x);
+      const angle = Math.atan2(anchor.y - from.y, anchor.x - from.x);
       ctx.beginPath();
       ctx.moveTo(anchor.x, anchor.y);
       ctx.lineTo(anchor.x - head * Math.cos(angle - 0.3), anchor.y - head * Math.sin(angle - 0.3));
@@ -5555,7 +5649,31 @@ if (!window.DraftRender2D) {
       ctx.font = noteFontCss(note, box.fontPx);
       ctx.textAlign = box.align;
       const x = box.align === 'left' ? x0 + padX : box.align === 'right' ? x0 + boxW - padX : x0 + boxW / 2;
-      if (box.dxf) {
+      if (box.runs) {
+        // Run by run, each in its own face, set from the line's own start.
+        ctx.textAlign = 'left';
+        ctx.textBaseline = box.dxf ? 'top' : 'middle';
+        ctx.lineWidth = Math.max(0.75 * k, box.fontPx * 0.07);
+        box.runs.forEach((runs, i) => {
+          const w = box.widths[i] || 0;
+          let rx = box.align === 'left' ? x : box.align === 'right' ? x - w : x - w / 2;
+          const ry = box.dxf ? y0 + i * lineH : y0 + padY + lineH * i + lineH / 2;
+          // The underline sits just under the letters' foot.
+          const uy = box.dxf ? ry + box.fontPx * 0.86 : ry + box.fontPx * 0.4;
+          runs.forEach(run => {
+            ctx.font = noteRunFontCss(note, box.fontPx, run);
+            const rw = ctx.measureText(run.text).width;
+            ctx.fillText(run.text, rx, ry);
+            if (run.u && run.text.trim()) {
+              ctx.beginPath();
+              ctx.moveTo(rx, uy);
+              ctx.lineTo(rx + rw, uy);
+              ctx.stroke();
+            }
+            rx += rw;
+          });
+        });
+      } else if (box.dxf) {
         ctx.textBaseline = 'top';
         lines.forEach((line, i) => ctx.fillText(line, x, y0 + i * lineH));
       } else {
@@ -6365,7 +6483,7 @@ if (!window.DraftRender2D) {
     counterSpans2D,
     drawNoteScreen2D,
     noteBoxScreen2D,
-    noteFonts, noteNodes, noteEnds, noteFontOf,
+    noteFonts, noteNodes, noteEnds, noteFontOf, noteRuns,
     drawStairNotes2D,
     drawCutMarks2D,
     drawCutPreview2D,

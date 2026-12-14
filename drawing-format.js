@@ -361,6 +361,8 @@ if (!window.DraftDrawingFormat) {
         ? { along: Number(ta.along), off: Number(ta.off) } : null;
       const ts = Number(dimension?.textSize);
       const textSize = Number.isFinite(ts) && ts >= 0.25 && ts <= 4 && ts !== 1 ? ts : null;
+      // ITS WORDS (jb, 13 Dec 2026): `<>` the measured figure. Kept when set.
+      const words = typeof dimension?.text === 'string' ? dimension.text.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
       return {
         id, start, end, levelId: dimensionLevelId, view,
         ...(layer ? { layer } : {}),
@@ -372,6 +374,7 @@ if (!window.DraftDrawingFormat) {
         ...(endRef ? { endRef } : {}),
         ...(textAt ? { textAt } : {}),
         ...(textSize ? { textSize } : {}),
+        ...(words ? { text: words } : {}),
       };
     }), env.drops).filter(Boolean);
   };
@@ -2248,6 +2251,21 @@ if (!window.DraftDrawingFormat) {
   // BULLNOSE radius — so later styles extend without a format bump. Notes in
   // the STAIR workspace ('stair' view) store pane-local coordinates: x is
   // feet of run and z is feet of drop (section) or feet across (plan).
+  // BOLD / ITALIC / UNDERLINE ON PART OF A NOTE (jb, 14 Dec 2026): `fmt` is
+  // [start, end, flags] over the body, flags made of b, i, u. Kept only
+  // when it fits the body; written only when there is any, so a plain note
+  // saves exactly as it did.
+  const noteFmtField = (raw, length) => {
+    if (!Array.isArray(raw)) return {};
+    const fmt = raw.map(mark => {
+      if (!Array.isArray(mark)) return null;
+      const s = Number(mark[0]), e = Number(mark[1]);
+      const flags = ['b', 'i', 'u'].filter(k => String(mark[2] || '').includes(k)).join('');
+      if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e > length || e <= s || !flags) return null;
+      return [s, e, flags];
+    }).filter(Boolean).sort((a, b) => a[0] - b[0]).slice(0, 2000);
+    return fmt.length ? { fmt } : {};
+  };
   const notes = (rawNotes, levelIds) => {
     const seen = new Set();
     return (Array.isArray(rawNotes) ? rawNotes : []).map(note => {
@@ -2270,10 +2288,14 @@ if (!window.DraftDrawingFormat) {
       const look = {
         ...(['hand', 'plain', 'serif', 'mono'].includes(note?.font) ? { font: note.font } : {}),
         ...(['auto', 'tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'].includes(note?.node) ? { node: note.node } : {}),
+        // POINTER JOINS (jb, 13 Dec 2026): where the leader meets the block,
+        // apart from the NODE that places it. Absent = at the node, as before.
+        ...(['auto', 'tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'].includes(note?.tie) ? { tie: note.tie } : {}),
         ...(['left', 'center', 'right'].includes(note?.align) ? { align: note.align } : {}),
         ...(Number.isFinite(rot) && rot !== 0 ? { rot } : {}),
         ...(typeof note?.caps === 'boolean' ? { caps: note.caps } : {}),
         ...lineStyleFields({ weight: note?.weight, style: note?.style }),
+        ...noteFmtField(note?.fmt, body.length),
       };
       return {
         id,
@@ -2463,7 +2485,8 @@ if (!window.DraftDrawingFormat) {
         const along = Number(ta?.along), off = Number(ta?.off);
         const textAt = Number.isFinite(along) && Number.isFinite(off) && (along || off)
           ? { textAt: { along, off } } : {};
-        return { id, cut, kind: 'dim', a, b, la, lb, ...textAt };
+        const words = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+        return { id, cut, kind: 'dim', a, b, la, lb, ...textAt, ...(words ? { text: words } : {}) };
       }
       return null;
     }).filter(Boolean);

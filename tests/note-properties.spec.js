@@ -136,10 +136,10 @@ test('CAPS off shows the words as typed; EDIT TEXT retypes them', async ({ page 
   await panel(page).locator('[data-note-retype]').click();
   const box = page.locator('[data-note-edit]');
   await expect(box).toBeFocused();
-  await expect(box).toHaveValue('Plan heading');
+  await expect(box).toHaveText('Plan heading');
   await page.keyboard.press('Control+a');
   await page.keyboard.type('Plan of Lot 12');
-  await page.keyboard.press('Enter');
+  await page.locator('[data-note-close]').click();
   const n = await noteById(page, 1);
   expect(n.body, 'kept as typed with CAPS off').toBe('Plan of Lot 12');
 });
@@ -161,7 +161,7 @@ test('the last picks are the ANNOTATION tool\'s defaults, and the next note is b
   await page.mouse.click(...f.at(-20, 20));
   await expect(page.locator('[data-elev-note]')).toBeVisible();
   await page.keyboard.type('Bench mark');
-  await page.keyboard.press('Enter');
+  await page.locator('[data-note-close]').click();
   const n = (await saved(page)).notes.find(note => note.body === 'Bench mark');
   expect(n.heightFt).toBeCloseTo(1, 6);
   expect(n.font).toBe('serif');
@@ -198,4 +198,64 @@ test('render-2d: the node puts the leader on the block\'s corner, side or centre
   // A quarter turn counter-clockwise stands the block up above the point.
   expect(boxes.turned.width).toBeCloseTo(boxes.tl.height, 6);
   expect(boxes.turned.bottom).toBeCloseTo(100, 6);
+});
+
+// POINTER JOINS (jb, 13 Dec 2026: "the justification for the text placement
+// also located the pointer end near the text. can we have a seperate
+// justification for where the pointer is attached"): `tie` names the point of
+// the block the leader starts from; the block stays where its NODE put it.
+test('POINTER JOINS moves where the leader meets the block, never the block', async ({ page }) => {
+  await openSite(page);
+  await pickNote(page, LED);
+  await expect(panel(page).locator('[data-note-tie="node"]')).toHaveAttribute('aria-pressed', 'true');
+  await panel(page).locator('[data-note-node="tl"]').click();
+  const before = await noteById(page, 2);
+  await panel(page).locator('[data-note-tie="br"]').click();
+  let n = await noteById(page, 2);
+  expect(n.tie).toBe('br');
+  expect(n.node, 'NODE untouched').toBe('tl');
+  expect(n.text, 'the text stays put').toEqual(before.text);
+  expect(n.anchor, 'the tip stays put').toEqual(before.anchor);
+  await expect(panel(page).locator('[data-note-tie="br"]')).toHaveAttribute('aria-pressed', 'true');
+  await panel(page).locator('[data-note-tie="auto"]').click();
+  expect((await noteById(page, 2)).tie).toBe('auto');
+  await page.locator('[data-model-undo]').click();
+  expect((await noteById(page, 2)).tie).toBe('br');
+  await panel(page).locator('[data-note-tie="node"]').click();
+  expect((await noteById(page, 2)).tie, 'AT NODE writes no key').toBeUndefined();
+});
+
+test('render-2d: POINTER JOINS starts the leader on the named point, and the pick follows it', async ({ page }) => {
+  await openSite(page, []);
+  const r = await page.evaluate(() => {
+    const R = window.DraftRender2D;
+    const c = document.createElement('canvas').getContext('2d');
+    const anchor = { x: 0, y: 0 }, text = { x: 100, y: 100 };
+    const box = tie => R.noteBoxScreen2D(c, anchor, text, { body: 'AB', node: 'tl', tie }, 0);
+    const none = box(undefined), br = box('br'), auto = box('auto');
+    const below = R.noteBoxScreen2D(c, { x: 110, y: 300 }, text, { body: 'AB', node: 'tl', tie: 'auto' }, 0);
+    const turned = R.noteBoxScreen2D(c, anchor, text, { body: 'AB', node: 'tl', tie: 'r', rot: Math.PI / 2 }, 0);
+    // The painter's first moveTo is the leader's start.
+    const moves = [];
+    const rec = new Proxy(c, { get(t, k) {
+      if (k === 'moveTo') return (x, y) => moves.push({ x, y });
+      const v = t[k]; return typeof v === 'function' ? v.bind(t) : v;
+    }, set(t, k, v) { t[k] = v; return true; } });
+    R.drawNoteScreen2D(rec, anchor, text, { body: 'AB', node: 'tl', tie: 'br', end: 'line' }, {}, { color: '#000', fillColor: '#fff' });
+    return { none, br, auto, below, turned, first: moves[0] };
+  });
+  expect(r.none.leaderFrom).toEqual({ x: 100, y: 100 });
+  expect(r.br.left, 'the block does not move').toBeCloseTo(r.none.left, 6);
+  expect(r.br.top).toBeCloseTo(r.none.top, 6);
+  expect(r.br.leaderFrom.x).toBeCloseTo(r.br.right, 6);
+  expect(r.br.leaderFrom.y).toBeCloseTo(r.br.bottom, 6);
+  expect(r.first.x).toBeCloseTo(r.br.right, 6);
+  expect(r.first.y).toBeCloseTo(r.br.bottom, 6);
+  // AUTO: tip to the left -> left side's middle; tip below -> bottom middle.
+  expect(r.auto.leaderFrom.x).toBeCloseTo(r.auto.left, 6);
+  expect(r.auto.leaderFrom.y).toBeCloseTo(r.auto.top + r.auto.height / 2, 6);
+  expect(r.below.leaderFrom.x).toBeCloseTo(r.below.left + r.below.width / 2, 6);
+  expect(r.below.leaderFrom.y).toBeCloseTo(r.below.bottom, 6);
+  // Turned a quarter CCW, the block's right side is its top.
+  expect(r.turned.leaderFrom.y).toBeCloseTo(r.turned.top, 6);
 });

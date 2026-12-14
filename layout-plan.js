@@ -430,6 +430,7 @@ if (!window.DraftLayoutPlan) {
   // (model/01 paintGableWallBands).
   const ROOF_SHEET_LEVEL_ID = 7;
   const GABLE_WALL_FILL = 'rgba(120,126,134,0.55)';
+  const ROOF_VENT_FILL = '#ffffff';
   // ── THE COMPANY'S LAYER TABLE, read once per paint ──────────────────────
   // STANDARDS.html writes visible / printable / weight / linetype into the
   // active standards profile; this is the one place a sheet reads them back.
@@ -458,6 +459,121 @@ if (!window.DraftLayoutPlan) {
     const table = pens ? layerTableNow() : null;
     if (!table) return ctx;
     return pens.wrap(ctx, { lookup: id => table[id] || null, inkScale: env.inkScale });
+  };
+
+  // ── GREY PIECES ON THE ROOF SHEET: ONE OUTLINE (jb, 13 Dec 2026) ──────
+  const quadArea = quad => quad.reduce((sum, p, i) => {
+    const q = quad[(i + 1) % quad.length];
+    return sum + p.x * q.z - q.x * p.z;
+  }, 0) / 2;
+  // The stretch [t0, t1] of segment a-b strictly inside convex `quad`
+  // (Cyrus-Beck), or null. A segment lying on the quad's edge is not inside.
+  const insideSpan = (a, b, quad) => {
+    const ring = quadArea(quad) < 0 ? quad.slice().reverse() : quad;
+    const EPS = 1e-4;
+    let t0 = 0, t1 = 1;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    for (let i = 0; i < ring.length; i += 1) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      const ex = q.x - p.x, ez = q.z - p.z;
+      const el = Math.hypot(ex, ez);
+      if (!(el > 1e-9)) continue;
+      // Inside of a CCW ring: left of each edge, by more than EPS feet.
+      const num = (ex * (a.z - p.z) - ez * (a.x - p.x)) / el - EPS;
+      const den = (ex * dz - ez * dx) / el;
+      if (Math.abs(den) < 1e-12) { if (num <= 0) return null; continue; }
+      const t = -num / den;
+      if (den > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+      if (t0 >= t1) return null;
+    }
+    return t1 - t0 > 1e-6 ? [t0, t1] : null;
+  };
+  // The stretches of edge a-b that another piece's edge runs along from the
+  // far side (two pieces butting): a seam inside the grey, not its outline.
+  const abutSpans = (a, b, quad) => {
+    const me = quadArea(quad) < 0 ? quad.slice().reverse() : quad;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const len2 = dx * dx + dz * dz;
+    if (!(len2 > 1e-12)) return [];
+    const len = Math.sqrt(len2);
+    const off = p => Math.abs((p.x - a.x) * dz - (p.z - a.z) * dx) / len;
+    const along = p => ((p.x - a.x) * dx + (p.z - a.z) * dz) / len2;
+    const out = [];
+    me.forEach((p, i) => {
+      const q = me[(i + 1) % me.length];
+      if (off(p) > 0.01 || off(q) > 0.01) return;
+      // Running the other way round = the other piece lies on the far side.
+      if ((q.x - p.x) * dx + (q.z - p.z) * dz >= 0) return;
+      const t0 = Math.max(0, Math.min(along(p), along(q)));
+      const t1 = Math.min(1, Math.max(along(p), along(q)));
+      if (t1 - t0 > 1e-6) out.push([t0, t1]);
+    });
+    return out;
+  };
+  // Every quad's edges less the stretches inside another quad: the outline
+  // of the pieces taken together. [[a, b], ...] in plan feet.
+  const quadsOutline = quads => {
+    const out = [];
+    const rings = quads.map(quad => (quadArea(quad) < 0 ? quad.slice().reverse() : quad));
+    rings.forEach((quad, k) => quad.forEach((a, i) => {
+      const b = quad[(i + 1) % quad.length];
+      const cuts = rings.flatMap((other, j) => (j === k ? []
+        : [insideSpan(a, b, other), ...abutSpans(a, b, other)]))
+        .filter(Boolean).sort((x, y) => x[0] - y[0]);
+      let t = 0;
+      const at = u => ({ x: a.x + (b.x - a.x) * u, z: a.z + (b.z - a.z) * u });
+      cuts.forEach(([c0, c1]) => {
+        if (c0 > t + 1e-6) out.push([at(t), at(c0)]);
+        t = Math.max(t, c1);
+      });
+      if (t < 1 - 1e-6) out.push([at(t), at(1)]);
+    }));
+    return out;
+  };
+  // A plate wall standing OUTSIDE its own storey's outline -- a stub out past
+  // the house, like TIMBER's two 1 ft porch stubs that carry the front
+  // columns -- as a filled rectangle on its faces. One per place.
+  const greyStubQuads = (saved, plateWalls, thicknessFt) => {
+    const geo = window.DraftGeometry2D;
+    if (!geo || !geo.wallFaceOffsets) return [];
+    const of = key => (Array.isArray(saved?.[key]) ? saved[key] : []);
+    const prints = levelId => [
+      ...of('outlines').filter(o => Number(o.levelId) === Number(levelId)).map(o => o.points),
+      ...of('floors').filter(f => Number(f.levelId) === Number(levelId) && f.view !== 'foundation').map(f => f.points),
+    ].filter(pts => Array.isArray(pts) && pts.length >= 3);
+    const inOrOn = (pts, p) => {
+      if (pts.some((a, i) => geo.pointToSegment(p, { start: a, end: pts[(i + 1) % pts.length] }).d < 0.05)) return true;
+      let hit = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i, i += 1) {
+        const a = pts[i], b = pts[j];
+        if ((a.z > p.z) !== (b.z > p.z) && p.x < (b.x - a.x) * (p.z - a.z) / (b.z - a.z) + a.x) hit = !hit;
+      }
+      return hit;
+    };
+    const seen = new Set();
+    const quads = [];
+    plateWalls.forEach(wall => {
+      const own = prints(wall.levelId);
+      if (!own.length) return;
+      const mid = { x: (wall.start.x + wall.end.x) / 2, z: (wall.start.z + wall.end.z) / 2 };
+      if (own.some(pts => inOrOn(pts, mid))) return;
+      const dx = wall.end.x - wall.start.x, dz = wall.end.z - wall.start.z;
+      const len = Math.hypot(dx, dz);
+      if (!(len > 1e-6)) return;
+      const n = { x: -dz / len, z: dx / len };
+      const { startOff, endOff } = geo.wallFaceOffsets(wall, thicknessFt(wall));
+      const quad = [
+        { x: wall.start.x + n.x * startOff, z: wall.start.z + n.z * startOff },
+        { x: wall.end.x + n.x * startOff, z: wall.end.z + n.z * startOff },
+        { x: wall.end.x + n.x * endOff, z: wall.end.z + n.z * endOff },
+        { x: wall.start.x + n.x * endOff, z: wall.start.z + n.z * endOff },
+      ];
+      const key = quad.map(p => `${p.x.toFixed(2)},${p.z.toFixed(2)}`).sort().join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      quads.push(quad);
+    });
+    return quads;
   };
 
   function drawRoofPlan(ctx, toS, saved, levelId, env = {}) {
@@ -519,11 +635,12 @@ if (!window.DraftLayoutPlan) {
     // THE DEFAULT IS STILL PAPER. A caller that says nothing gets what every
     // construction sheet has always drawn; only a caller painting on its own
     // ground has to say so.
+    const plateWalls = geo.roofPlanWalls ? geo.roofPlanWalls({
+      walls: of('walls'), outlines: of('outlines'), floors: of('floors'), levels: of('levels'),
+    }) : [];
     if (render.drawWallTops2D && geo.roofPlanWalls) {
-      render.drawWallTops2D(ctx, toS, geo.roofPlanWalls({
-        walls: of('walls'), outlines: of('outlines'), floors: of('floors'), levels: of('levels'),
-      }), { thicknessFt, color: env.wallTopInk || ROOF_PLATE_INK },
-      { wallFaceOffsets: geo.wallFaceOffsets });
+      render.drawWallTops2D(ctx, toS, plateWalls, { thicknessFt, color: env.wallTopInk || ROOF_PLATE_INK },
+        { wallFaceOffsets: geo.wallFaceOffsets });
     }
     // THE GREY GABLE WALLS, AS MODEL SHOWS THEM (jb, 12 Dec 2026: "the
     // 'grey gable walls' aren't showing the same way on the construction
@@ -531,18 +648,71 @@ if (!window.DraftLayoutPlan) {
     // paints (geometry-2d roofGableWallBands): the 3D's gable slab seen from
     // above, filled grey and outlined. A wall switched OFF stays a
     // MODEL-only dotted mark (jb, 4 Dec 2026) and is left off the sheet.
+    //
+    // AND THE WALL STUBS OUT PAST THE HOUSE GREY WITH THEM, THE CORNERS
+    // BLENDED (jb, 13 Dec 2026: "can we show the 2 1ft wide columns as grey as
+    // well, and for the 'gable wall' can we 'blend the corners so they don't
+    // croos /overlag"). A plate wall standing outside its own storey's
+    // outline (TIMBER's two 1 ft porch stubs that carry the front columns)
+    // fills grey like a gable wall. All the grey pieces fill as one, and only
+    // the outline of the whole is stroked: no line runs on inside another
+    // piece, so where two meet the corner reads as one wall.
     if (geo.roofGableWallBands && Number(levelId) === ROOF_SHEET_LEVEL_ID
       && env.siteFootprint !== true && env.shell !== true && env.listing !== true) {
-      const bands = roofs.flatMap(roof => geo.roofGableWallBands(roof)).filter(band => !band.open);
-      if (bands.length) {
+      const quads = roofs.flatMap(roof => geo.roofGableWallBands(roof)).filter(band => !band.open)
+        .map(band => band.quad);
+      greyStubQuads(saved, plateWalls, thicknessFt).forEach(q => quads.push(q));
+      if (quads.length) {
         if ('dxfLayer' in ctx) ctx.dxfLayer = 'A-ROOF';
         ctx.save();
         ctx.fillStyle = GABLE_WALL_FILL;
         ctx.strokeStyle = env.wallTopInk || ROOF_PLATE_INK;
         ctx.lineWidth = 1.25 * (env.inkScale || 1);
-        bands.forEach(band => {
+        // One path, every piece wound the same way: an overlap fills once.
+        ctx.beginPath();
+        quads.forEach(quad => {
+          const ring = quadArea(quad) < 0 ? quad.slice().reverse() : quad;
+          ring.forEach((pt, i) => { const q = toS(pt); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+          ctx.closePath();
+        });
+        // PAPER FIRST, so no roof line drawn earlier shows through the wall.
+        const grey = ctx.fillStyle;
+        ctx.fillStyle = env.paperColor || '#ffffff';
+        ctx.fill('nonzero');
+        ctx.fillStyle = grey;
+        ctx.fill('nonzero');
+        ctx.beginPath();
+        quadsOutline(quads).forEach(([a, b]) => {
+          const p = toS(a), q = toS(b);
+          ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    // THE ROOF VENTS, AS MODEL SHOWS THEM (jb, 13 Dec 2026: "the 1ft vents
+    // aren't showing on the construction plan"). The same plain 1'-0" square
+    // MODEL's ROOF plan paints (roof-vents.js corners: no inner square, no
+    // dimensions, jb 12 Dec), filled paper white so the roof lines under it
+    // stop at its edge, in the plates' ink. Prints and PDFs draw this sheet
+    // through the same call, so they carry them too.
+    const ventKit = typeof window !== 'undefined' ? window.DraftRoofVents : null;
+    if (ventKit && ventKit.corners && Number(levelId) === ROOF_SHEET_LEVEL_ID
+      && env.siteFootprint !== true && env.shell !== true && env.listing !== true) {
+      const vents = of('roofVents').filter(vent => Number(vent?.levelId) === ROOF_SHEET_LEVEL_ID
+        && vent.point && Number.isFinite(Number(vent.point.x)) && Number.isFinite(Number(vent.point.z)));
+      if (vents.length) {
+        if ('dxfLayer' in ctx) ctx.dxfLayer = 'A-ROOF';
+        ctx.save();
+        ctx.fillStyle = ROOF_VENT_FILL;
+        ctx.strokeStyle = env.wallTopInk || ROOF_PLATE_INK;
+        ctx.lineWidth = 1.25 * (env.inkScale || 1);
+        vents.forEach(vent => {
           ctx.beginPath();
-          band.quad.forEach((pt, i) => { const q = toS(pt); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+          ventKit.corners(vent).forEach((pt, i) => {
+            const q = toS({ x: pt.x, y: 0, z: pt.z });
+            if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y);
+          });
           ctx.closePath();
           ctx.fill();
           ctx.stroke();
@@ -785,6 +955,24 @@ if (!window.DraftLayoutPlan) {
   // carry it; alone (no full floor drawn yet) it still prints by itself.
   // The basement plan's faded foundation: the house's walls, not the garage's.
   const BASEMENT_LEVEL_ID = 1;
+  // A FILE'S WINDOW WELLS, laid out once per saved object: the cut env is
+  // the same one the sheet's sections and elevations read.
+  const wellBuildsCache = new WeakMap();
+  const windowWellBuildsFor = saved => {
+    if (!saved || !Array.isArray(saved.windowWells) || !saved.windowWells.length) return [];
+    if (wellBuildsCache.has(saved)) return wellBuildsCache.get(saved);
+    let builds = [];
+    try {
+      const CV = window.DraftCutView, CE = window.DraftCutViewEnv, fmt = window.DraftDrawingFormat;
+      if (CV && CV.windowWellBuilds && CE && window.DraftWindowWells) {
+        const levels = fmt && fmt.levels ? fmt.levels(saved.levels) : (Array.isArray(saved.levels) ? saved.levels : []);
+        const env = CE.buildCutViewEnv(saved, levels);
+        builds = env ? CV.windowWellBuilds(env, CV.sectionLevelStack(env)) : [];
+      }
+    } catch (e) { builds = []; }
+    wellBuildsCache.set(saved, builds);
+    return builds;
+  };
   const BASEMENT_FOUNDATION_ALPHA = HALF_LEVEL_SHEET_ALPHA;
   function basementGhostKeeps(saved, wallId) {
     const wall = (Array.isArray(saved?.walls) ? saved.walls : []).find(item => item?.id === wallId);
@@ -832,6 +1020,24 @@ if (!window.DraftLayoutPlan) {
   // structure the way it did: a drawing with no levels list, or a level that
   // carries no floor.
   const COLUMN_DIM_LAYER = 'A-DIMS-COLS'; // auto-dims.js DIM_LAYERS.COLUMNS
+  // THE FLOOR HOLES OVER THE FOUNDATION: the floor the foundation carries
+  // is the lowest storey, named by its head (level-assembly storeyHeadOf),
+  // as MODEL's floorCarriedBy names it. Each hole is its ring of points.
+  function openingsOverFoundation(saved) {
+    const VIEWS = window.DraftLayerViews;
+    const LA = window.DraftLevelAssembly;
+    if (!VIEWS || typeof VIEWS.floorLevels !== 'function') return [];
+    const floors = VIEWS.floorLevels(Array.isArray(saved?.levels) ? saved.levels : []);
+    if (!floors.length) return [];
+    const key = id => (LA && typeof LA.storeyKeyOf === 'function' ? LA.storeyKeyOf(id) : `level ${Number(id)}`);
+    const storey = floors.filter(level => key(level.id) === key(floors[0].id)).map(level => level.id);
+    const head = LA && typeof LA.storeyHeadOf === 'function' ? LA.storeyHeadOf(storey, storey[0]) : storey[0];
+    return (Array.isArray(saved?.surfaceOpenings) ? saved.surfaceOpenings : [])
+      .filter(opening => Number(opening?.levelId) === Number(head) && opening.hostType === 'floor'
+        && Array.isArray(opening.points) && opening.points.length >= 3)
+      .map(opening => opening.points);
+  }
+
   function structureUnder(saved, levelId) {
     const VIEWS = window.DraftLayerViews;
     if (!VIEWS || typeof VIEWS.floorLevels !== 'function') return null;
@@ -1724,6 +1930,22 @@ if (!window.DraftLayoutPlan) {
           thicknessFt, faceOffsets: geo.wallFaceOffsets,
         }) : [],
       buckEnv: { paperColor, slabFill: 'rgba(89,128,166,0.16)', wallInk: '#1d1f20', belowAlpha: 0.4 },
+      // THE WINDOW WELLS (jb, 13 Dec 2026: the CONSTRUCTION LAYOUT
+      // foundation sheet showed no window openings and no W.W.). Built the
+      // way MODEL builds them (cut-view.js windowWellBuilds off the file's
+      // own cut env) on level 1's BASEMENT and FOUNDATION sheets, painted
+      // by window-wells.js paintPlan2D, MODEL's own painter.
+      windowWells: Number(levelId) === BASEMENT_LEVEL_ID && (view === 'foundation' || view === 'plan')
+        && !shell && !hologram && !foundationGhost ? windowWellBuildsFor(saved) : [],
+      // THE PAD FOOTINGS UNDER THE POSTS (jb, 14 Dec 2026: "on construction
+      // layout can you show the PAD footings"), grouped and named by
+      // build-house.js as MODEL's FOUNDATION plan does (model/01
+      // paintColumnPads): dashed, TYP 36x36 PAD.
+      padGroups: view === 'foundation' && !shell && !hologram && !foundationGhost && window.DraftBuildHouse?.padGroups
+        ? window.DraftBuildHouse.padGroups(of('columns').filter(column => Number(column?.levelId) === Number(levelId)
+          && (column.view || 'plan') === 'foundation'))
+          .map(group => ({ ...group, label: window.DraftBuildHouse.padGroupLabel ? window.DraftBuildHouse.padGroupLabel(group) : '' }))
+        : [],
       footingOutline: view === 'foundation' && !shell && window.DraftFootingOutline
         ? window.DraftFootingOutline.footingOutline({
           walls: of('walls'), levelId, levelAssemblies: saved?.levelAssemblies,
@@ -1897,6 +2119,16 @@ if (!window.DraftLayoutPlan) {
         })()
         : [],
       overheadEnv: { ink: GHOST_BELOW_INK },
+      // THE STAIR OPENING IN THE MAIN FLOOR, on the FOUNDATION sheet (jb,
+      // 14 Dec 2026: "on foundation plan can you show a dotted line where
+      // the main floor stair opening will be"). MODEL has drawn it there
+      // since 25 Sep (model/01 paintOpeningsAbove); the sheet now asks the
+      // same question: the floor the foundation carries is the lowest
+      // storey's head (MODEL floorCarriedBy), and its floor holes are drawn
+      // short-dashed by MODEL's own painter (render-2d drawOpeningAbove2D).
+      openingsAbove: view === 'foundation' && Number(levelId) === BASEMENT_LEVEL_ID
+        && !shell && !hologram && !foundationGhost ? openingsOverFoundation(saved) : [],
+      openingAboveEnv: { openingAboveColor: STAIR_COLOR },
       beamsAbove: view === 'plan' && !halfLevel && !listing && !shell && !hologram
         ? of('beams').filter(beam => beam?.levelId === levelId
           && beam.view === (levelId === BASEMENT_LEVEL_ID ? 'foundation' : 'floor'))

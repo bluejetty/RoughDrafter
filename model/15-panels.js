@@ -3387,11 +3387,24 @@
       showElevMarkProps();
       paint();
     });
-    row.append(back);
+    // ITS WORDS (jb, 13 Dec 2026): double-click the number to type them.
+    const plain = document.createElement('button');
+    plain.type = 'button'; plain.className = 'sel-chip'; plain.dataset.elevDimWordsOff = ''; plain.textContent = 'MEASURED FIGURE';
+    plain.title = 'Take the typed words off: the dimension reads its measured figure';
+    plain.disabled = !(typeof mark.text === 'string' && mark.text.trim());
+    plain.addEventListener('click', () => {
+      if (!('text' in mark)) return;
+      undoStack.push({ kind: 'props', edits: [{ item: mark, before: { ...mark } }] });
+      delete mark.text;
+      markDirty();
+      showElevMarkProps();
+      paint();
+    });
+    row.append(back, plain);
     box.append(row);
     const hint = document.createElement('div');
     hint.className = 'sel-help';
-    hint.textContent = 'DRAG THE NUMBER TO MOVE IT; DRAG THE LINE TO SLIDE THE ROW. DELETE REMOVES IT. LAYOUT AND PRINTS FOLLOW.';
+    hint.textContent = 'DRAG THE NUMBER TO MOVE IT; DRAG THE LINE TO SLIDE THE ROW; DOUBLE-CLICK THE NUMBER TO ADD WORDS (1\'-0" HEEL). DELETE REMOVES IT. LAYOUT AND PRINTS FOLLOW.';
     box.append(hint);
     return box;
   };
@@ -8046,6 +8059,25 @@
     tHint.textContent = anyMoved ? 'MOVED BY HAND: DRAG THE TEXT AGAIN, OR TEXT BACK'
       : 'DRAG THE TEXT TO MOVE IT; A LEADER JOINS IT TO ITS LINE';
     box.append(tHint);
+    // ITS WORDS (jb, 13 Dec 2026): typed by double-clicking the figure;
+    // MEASURED FIGURE takes them off again.
+    const anyWords = dims.some(d => typeof d.text === 'string' && d.text.trim());
+    const wRow = document.createElement('div');
+    wRow.className = 'chip-row';
+    wRow.dataset.propRow = 'dim-words';
+    const plain = document.createElement('button');
+    plain.type = 'button'; plain.className = 'sel-chip'; plain.dataset.dimWordsOff = ''; plain.textContent = 'MEASURED FIGURE';
+    plain.title = 'Take the typed words off: the dimension reads its measured figure';
+    plain.disabled = !anyWords;
+    plain.addEventListener('click', () => writeDimensionText(dims.filter(d => 'text' in d), dim => { delete dim.text; }));
+    wRow.append(plain);
+    box.append(wRow);
+    const wHint = document.createElement('div');
+    wHint.className = 'sel-help';
+    wHint.dataset.propRow = 'dim-words-hint';
+    wHint.textContent = anyWords ? 'WORDS TYPED ON IT: DOUBLE-CLICK THE FIGURE TO CHANGE THEM'
+      : 'DOUBLE-CLICK THE FIGURE TO ADD WORDS (1\'-0" HEEL)';
+    box.append(wHint);
     return { title: dims.length > 1 ? 'DIMENSIONS' : 'DIMENSION', node: box };
   };
   // EVERY WRITE TO THE PROPERTIES BOX rebuilds the window's copy, so a size
@@ -8981,7 +9013,7 @@
   //   rot       radians counter-clockwise about the text point
   //   outline / fill / caps   BORDER, MASK and CAPS
   const NOTE_DEFAULT_KEY = 'noteStyle';
-  const NOTE_LOOK_KEYS = ['end', 'weight', 'style', 'heightFt', 'font', 'node', 'align', 'rot', 'outline', 'fill', 'caps'];
+  const NOTE_LOOK_KEYS = ['end', 'weight', 'style', 'heightFt', 'font', 'node', 'tie', 'align', 'rot', 'outline', 'fill', 'caps'];
   let noteDefaults = (() => {
     const raw = stored[NOTE_DEFAULT_KEY] || {};
     const out = { caps: true };
@@ -9220,6 +9252,27 @@
       grid.append(b);
     });
     box.append(title('NODE'), row(chip({ noteNode: 'auto' }, 'AUTO (NEAR SIDE)', nodeNow === 'auto', () => write({ node: null }))), grid);
+    // POINTER JOINS (jb, 13 Dec 2026): where the leader meets the block,
+    // apart from the NODE that places the block. AT NODE is every note
+    // before today; the block never moves when this changes.
+    if (!notes || notes.some(n => n.end !== 'none')) {
+      const tieNow = read('tie') === undefined && notes ? undefined : (read('tie') || 'node');
+      const tieGrid = document.createElement('div');
+      tieGrid.className = 'chip-row';
+      tieGrid.style.display = 'grid';
+      tieGrid.style.gridTemplateColumns = 'repeat(3, 1fr)';
+      NOTE_NODE_CHIPS.forEach(([id, label]) => {
+        const b = chip({ noteTie: id }, label, tieNow === id, () => write({ tie: id }),
+          'The pointer joins the text block here. The text stays where it is.');
+        b.style.textAlign = 'center';
+        tieGrid.append(b);
+      });
+      box.append(title('POINTER JOINS'), row(
+        chip({ noteTie: 'node' }, 'AT NODE', tieNow === 'node', () => write({ tie: null }),
+          'The pointer starts at the NODE point, as before.'),
+        chip({ noteTie: 'auto' }, 'AUTO (NEAR SIDE)', tieNow === 'auto', () => write({ tie: 'auto' }),
+          'The pointer starts at the middle of the side of the block that faces the tip.')), tieGrid);
+    }
     // JUSTIFY: the lines inside the block.
     const alignNow = read('align') === undefined && notes ? undefined : (read('align') || 'left');
     box.append(title('JUSTIFY'), row(...[['left', 'LEFT'], ['center', 'CENTER'], ['right', 'RIGHT']].map(([id, label]) =>
