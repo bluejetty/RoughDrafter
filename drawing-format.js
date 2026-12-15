@@ -141,6 +141,10 @@ if (!window.DraftDrawingFormat) {
         dirVec: { x: dirX / dirLength, z: dirZ / dirLength },
         elev,
         levelId: levelId(cut?.levelId, levelIds),
+        // THE HEADROOM DIMENSIONS THE DRAFTER DELETED on this section
+        // (jb, 14 Dec 2026), as `stairId:flight` keys.
+        ...(Array.isArray(cut?.headroomOff) && cut.headroomOff.length
+          ? { headroomOff: [...new Set(cut.headroomOff.map(String))].slice(0, 500) } : {}),
       };
     }).filter(Boolean);
   };
@@ -1271,10 +1275,19 @@ if (!window.DraftDrawingFormat) {
   const joistField = raw => {
     if (!raw || typeof raw !== 'object') return {};
     const text = v => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200);
+    // A callout picked up before 14 Dec 2026 kept the floor's words with the
+    // TJI series in them ("TJI 230 14""). jb: "should only say TJI 14"". The
+    // floor's own words lose the series, and so do the callout's words when
+    // they were still the floor's; words the drafter typed are left alone.
+    const oldTji = /^TJI \d{2,3} (?=\d)/;
+    const dropSeries = v => v.replace(oldTji, 'TJI ');
+    const rawDefault = text(raw.defaultText);
+    const rawText = text(raw.text);
+    const defaultText = dropSeries(rawDefault);
     return { joist: {
       seed: String(raw.seed ?? '').slice(0, 80),
-      text: text(raw.text),
-      defaultText: text(raw.defaultText),
+      text: rawText === rawDefault ? defaultText : rawText,
+      defaultText,
       side: raw.side === 'below' ? 'below' : 'above',
       ...(raw.warn ? { warn: text(raw.warn) } : {}),
     } };
@@ -1289,6 +1302,9 @@ if (!window.DraftDrawingFormat) {
       if (color) out.color = color;
       // ARROW ENDS (jb, 16 Nov): written only when there are some.
       if (LS.arrowsId && LS.arrowsId(line?.arrows) !== 'none') out.arrows = LS.arrowsId(line.arrows);
+      // A CONSTRUCTION LINE (jb, 14 Dec 2026): drawn in MODEL, left off the
+      // CONSTRUCTION LAYOUT sheets. Written only on one.
+      if (line?.constructionLine === true) out.constructionLine = true;
       return out;
     }
     // WITHOUT THE TABLE (a harness that loads this file alone): the raw
@@ -1297,6 +1313,7 @@ if (!window.DraftDrawingFormat) {
     if (['solid', 'dashed', 'dotdash', 'dotted'].includes(line?.style)) out.style = line.style;
     if (/^#[0-9a-f]{6}$/i.test(String(line?.color ?? ''))) out.color = String(line.color).toLowerCase();
     if (['start', 'end', 'both'].includes(line?.arrows)) out.arrows = line.arrows;
+    if (line?.constructionLine === true) out.constructionLine = true;
     return out;
   };
 
@@ -1722,6 +1739,10 @@ if (!window.DraftDrawingFormat) {
             if (e.on === true) out.on = true;
             const bk = Number(e.back);
             if (e.back != null && Number.isFinite(bk)) out.back = Math.min(20, Math.max(0, bk));
+            // ON PLAN (jb, 14 Dec 2026): true / false drawn on the ROOF and
+            // CEILING plans or not, apart from the wall being built. Absent =
+            // the plan follows the wall.
+            if (typeof e.plan === 'boolean') out.plan = e.plan;
             return Object.keys(out).length ? out : null;
           });
           return list.some(Boolean) ? { edgeGableWall: list } : {};
@@ -2048,6 +2069,11 @@ if (!window.DraftDrawingFormat) {
         // only when it says something.
         ...(typeof beam?.mark === 'string' && beam.mark.trim()
           ? { mark: beam.mark.trim().slice(0, 80) } : {}),
+        // A BEAM POCKET TURNED OFF at an end (jb, 14 Dec 2026; beam-pockets.js):
+        // every end in the concrete gets one unless he clicked it off. ON is
+        // the default, so only OFF is kept.
+        ...(beam?.pocketStart === false ? { pocketStart: false } : {}),
+        ...(beam?.pocketEnd === false ? { pocketEnd: false } : {}),
         layer: 'S-BEAM',
       };
     }, (a, b) => sameFiling(a, b) && ((samePoint(a.start, b.start) && samePoint(a.end, b.end))
@@ -2145,7 +2171,7 @@ if (!window.DraftDrawingFormat) {
         widthFt: positive(stair?.widthFt, 3),
         riseFt,
         risers: Number.isInteger(risers) && risers > 0 ? risers : 1,
-        treadRunIn: positive(stair?.treadRunIn, 10),
+        treadRunIn: positive(stair?.treadRunIn, 10.5),
         rail: oneOf(stair?.rail, ['left', 'right', 'both', 'none'], 'left'),
         shape,
         turn: oneOf(stair?.turn, ['left', 'right'], 'right'),
@@ -2296,6 +2322,7 @@ if (!window.DraftDrawingFormat) {
         ...(typeof note?.caps === 'boolean' ? { caps: note.caps } : {}),
         ...lineStyleFields({ weight: note?.weight, style: note?.style }),
         ...noteFmtField(note?.fmt, body.length),
+        ...stairInfoField(note?.stairInfo),
       };
       return {
         id,
@@ -2431,6 +2458,30 @@ if (!window.DraftDrawingFormat) {
   // is placed in that view's own feet -- `u` along it, `e` the elevation --
   // which is what cut-view.js paints it by. A line is two points; a note is a
   // point and its text, and a leader arrow's tip when it has one.
+  const NOTE_NODE_IDS = ['auto', 'tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'];
+  // A STAIR ANNOTATION's choices (MODEL model/35): which lines it carries.
+  const stairInfoField = raw => (raw && typeof raw === 'object'
+    ? { stairInfo: { deck: raw.deck === true, handrail: raw.handrail !== false, guard: raw.guard !== false } } : {});
+  const noteBoxFields = m => {
+    const body = String(m.body).replace(/\r/g, '').slice(0, 4000);
+    const rot = Number(m.rot);
+    const h = Number(m.heightFt);
+    return {
+      body,
+      ...(h > 0 ? { heightFt: Math.min(50, h) } : {}),
+      ...(['hand', 'plain', 'serif', 'mono'].includes(m.font) ? { font: m.font } : {}),
+      ...(NOTE_NODE_IDS.includes(m.node) ? { node: m.node } : {}),
+      ...(NOTE_NODE_IDS.includes(m.tie) ? { tie: m.tie } : {}),
+      ...(['left', 'center', 'right'].includes(m.align) ? { align: m.align } : {}),
+      ...(Number.isFinite(rot) && rot !== 0 ? { rot } : {}),
+      ...(typeof m.caps === 'boolean' ? { caps: m.caps } : {}),
+      ...(m.outline === true ? { outline: true } : {}),
+      ...(m.fill === true ? { fill: true } : {}),
+      ...lineStyleFields({ weight: m.weight, style: m.style }),
+      ...noteFmtField(m.fmt, body.length),
+      ...stairInfoField(m.stairInfo),
+    };
+  };
   const elevationMarks = raw => {
     const pt = p => {
       const u = Number(p?.u), e = Number(p?.e);
@@ -2458,8 +2509,15 @@ if (!window.DraftDrawingFormat) {
         const tip = pt(m.tip);
         // WHAT THE POINTER ENDS IN: 'line' is a plain straight end; anything
         // else -- and a note drawn before the choice existed -- is the arrow.
-        const end = tip && m.end === 'line' ? { end: 'line' } : {};
-        return { id, cut, kind: 'note', at, text, ...(tip ? { tip } : {}), ...end };
+        const end = tip && m.end === 'line' ? { end: 'line' }
+          : tip && m.end === 'dot' && typeof m.body === 'string' ? { end: 'dot' } : {};
+        // THE PLAN NOTE'S BOX ON A VIEW (jb, 14 Dec 2026, for the STAIR
+        // ANNOTATION on the sections): several lines (`body`), and the plan
+        // note's look -- size, font, node, justify, turn, BORDER, INSIDE,
+        // CAPS, the leader's line, Ctrl+B / I / U. A note without `body` is
+        // one from before, and keeps its one plain line.
+        const box = typeof m.body === 'string' && m.body.trim() ? noteBoxFields(m) : {};
+        return { id, cut, kind: 'note', at, text, ...(tip ? { tip } : {}), ...end, ...box };
       }
       // A SHAPE AND A DIMENSION drawn over the view (jb, 14 Nov 2026: "allow
       // the AREA / SHAPE and dimension commands to work on those pages too so
@@ -2486,7 +2544,13 @@ if (!window.DraftDrawingFormat) {
         const textAt = Number.isFinite(along) && Number.isFinite(off) && (along || off)
           ? { textAt: { along, off } } : {};
         const words = typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
-        return { id, cut, kind: 'dim', a, b, la, lb, ...textAt, ...(words ? { text: words } : {}) };
+        // ITS TEXT SIZE (jb, 14 Dec 2026), as the plan's: 0.25..4, kept
+        // only when not 100%.
+        const ts = Number(m.textSize);
+        const textSize = Number.isFinite(ts) && ts >= 0.25 && ts <= 4 && Math.abs(ts - 1) > 1e-6
+          ? { textSize: ts } : {};
+        return { id, cut, kind: 'dim', a, b, la, lb, ...textAt, ...textSize,
+          ...(m.textFlip === true ? { textFlip: true } : {}), ...(words ? { text: words } : {}) };
       }
       return null;
     }).filter(Boolean);

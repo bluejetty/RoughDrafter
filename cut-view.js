@@ -678,6 +678,25 @@ if (!window.DraftCutView) {
   // A truss chord in section: 3 1/2" measured ACROSS the member, so the
   // vertical drop under a sloped top chord grows with the pitch.
   const ROOF_CHORD_IN = 3.5;
+  // The bottom chord's UPPER line over a raised tray (the lid's top and the
+  // sides' outer faces): the ceiling profile [{ u, off }] with each plumb
+  // step -- two points at one u -- moved `width` away from the raised side,
+  // never past the run beside it or the chord's ends lo..hi. Only the raised
+  // part counts (a dropped band hangs under the chord and keeps the plate).
+  const framedSides = (prof, width, lo, hi) => {
+    if (prof.length < 2) return prof;
+    const out = prof.map(p => ({ ...p }));
+    const up = p => Math.max(0, p.off);
+    for (let i = 1; i < out.length; i++) {
+      const a = prof[i - 1], b = prof[i];
+      if (Math.abs(b.u - a.u) > 1e-6 || Math.abs(up(b) - up(a)) < 1e-6) continue;
+      const dir = up(b) > up(a) ? -1 : 1;
+      const prev = i >= 2 ? out[i - 2].u : lo, next = i + 1 < prof.length ? prof[i + 1].u : hi;
+      const u = dir < 0 ? Math.max(a.u - width, prev, lo) : Math.min(a.u + width, next, hi);
+      out[i - 1].u = u; out[i].u = u;
+    }
+    return out;
+  };
 
   // ── HOW FAR AN ATTACHED GARAGE SITS BELOW THE HOUSE SILL ────────────────
   //
@@ -2609,6 +2628,7 @@ if (!window.DraftCutView) {
   const BEAM_WIDE_IN = 4.5;
   const FRAMING_SHEATHING_FT = 0.75 / 12;
   const BEAM_ON_POST_FT = 0.4;
+  const DROPPED_BEAM_DEEP_FT = 1;
   // A pad's depth by its footing (build-house COLUMN_FOOTINGS notes: 36x36x8,
   // 42x42x10); a typed custom pad keeps 8".
   const PAD_DEPTH_IN = Object.freeze({ pad36: 8, pad42: 10 });
@@ -2636,7 +2656,11 @@ if (!window.DraftCutView) {
       .map(beam => {
         const storey = carriedBy(beam);
         if (!storey) return null;
-        const deep = Math.max(0.5, storey.floorTop - storey.floorBottom - FRAMING_SHEATHING_FT);
+        // A DROPPED beam is 1'-0" deep, hung under the joists (jb, 14 Dec
+        // 2026: "make the beam 1ft deep for dropped"); a FLUSH one fills the
+        // joist depth it sits in.
+        const deep = beam.mode === 'dropped' ? DROPPED_BEAM_DEEP_FT
+          : Math.max(0.5, storey.floorTop - storey.floorBottom - FRAMING_SHEATHING_FT);
         const top = beam.mode === 'dropped' ? storey.floorBottom : storey.floorTop - FRAMING_SHEATHING_FT;
         return { beam, a: beam.start, b: beam.end, top, bottom: top - deep,
           mode: beam.mode === 'dropped' ? 'dropped' : 'flush', widthIn: BEAM_WIDE_IN,
@@ -3595,7 +3619,7 @@ if (!window.DraftCutView) {
     // paper: a note on a section drawn at 3 px to the foot would be unreadable
     // at 9. Renamed off `textPx` when that name became the paper-scale helper
     // above -- the two are different questions and were one word apart.
-    const notePx = Math.max(9, Math.min(16, pxPerFt * 0.55));
+    const notePx = viewNotePx(pxPerFt);
     ctx.save();
     all.forEach(m => {
       const hot = selected && m.id && m.id === selected;
@@ -3638,6 +3662,19 @@ if (!window.DraftCutView) {
         return;
       }
       if (m.kind !== 'note' || !m.at) return;
+      // A BOXED NOTE (jb, 14 Dec 2026, the STAIR ANNOTATION on a section):
+      // the plan note's own painter, handed this view's feet, so its lines,
+      // size, BORDER, OPAQUE WHITE inside, CAPS and pointer are the plan's.
+      if (typeof m.body === 'string' && m.body) {
+        paintElevBoxNote(ctx, m, X, Y, pxPerFt, hot ? ctx.strokeStyle : ink, C, isLive);
+        // Its block and pointer go back for a page's press (opts.notePlates).
+        if (!isLive && m.id && opts && Array.isArray(opts.notePlates)) {
+          const b = elevNoteBox(ctx, m, X, Y, pxPerFt, TEXT_SCALE);
+          if (b) opts.notePlates.push({ id: m.id, quad: b.quad, from: b.leaderFrom,
+            tip: m.tip ? { x: X(m.tip.u), y: Y(m.tip.e) } : null });
+        }
+        return;
+      }
       const tx = X(m.at.u), ty = Y(m.at.e);
       const text = String(m.text || '');
       ctx.font = `600 ${textPx(notePx)}px 'Barlow Condensed', system-ui, sans-serif`;
@@ -3667,6 +3704,30 @@ if (!window.DraftCutView) {
     });
     ctx.restore();
     ctx.snapRecordOff = wasOff;
+  }
+
+  // A boxed note on a view, as the plan draws one (render-2d
+  // drawNoteScreen2D): text point `at`, the pointer's tip `tip`. The inside
+  // is the paper -- white on a sheet, the night ground on a NIGHT screen.
+  const elevBoxNote = m => ({ ...m, end: m.tip ? (m.end || 'arrow') : 'none' });
+  function paintElevBoxNote(ctx, m, X, Y, pxPerFt, color, C, preview) {
+    const R = typeof window !== 'undefined' ? window.DraftRender2D : null;
+    if (!R || typeof R.drawNoteScreen2D !== 'function') return;
+    const text = { x: X(m.at.u), y: Y(m.at.e) };
+    const anchor = m.tip ? { x: X(m.tip.u), y: Y(m.tip.e) } : text;
+    ctx.save();
+    ctx.setLineDash([]);
+    R.drawNoteScreen2D(ctx, anchor, text, elevBoxNote(m), { pxPerFt, preview: preview === true },
+      { color, fillColor: (C && C.ground) || '#ffffff', inkScale: TEXT_SCALE });
+    ctx.restore();
+  }
+  // Its box on screen (for a page's hit test): render-2d noteBoxScreen2D.
+  function elevNoteBox(ctx, m, X, Y, pxPerFt, inkScale) {
+    const R = typeof window !== 'undefined' ? window.DraftRender2D : null;
+    if (!R || !m || !m.at || typeof m.body !== 'string') return null;
+    const text = { x: X(m.at.u), y: Y(m.at.e) };
+    const anchor = m.tip ? { x: X(m.tip.u), y: Y(m.tip.e) } : text;
+    return R.noteBoxScreen2D(ctx, anchor, text, elevBoxNote(m), pxPerFt, inkScale);
   }
 
   // A SHAPE OVER THE VIEW: the plan's own shape painter, handed the view's
@@ -3724,12 +3785,22 @@ if (!window.DraftCutView) {
   // it stays put at any scale and prints where it was left on LAYOUT. Off the
   // line, a thin leader runs from the line's middle to the figure.
   // `opts.dimPlates`, when the page hands one, gets each figure's box.
+  // A VIEW DIMENSION'S FIGURE SIZE, in canvas px, from the view's note size
+  // (paintElevationMarks' `notePx`). One rule for the drafter's own dims and
+  // the automatic HEADROOM figure over a stair (jb, 14 Dec 2026: "the text on
+  // the auto generated headroom measure is different scale than the regular
+  // dimenesion, can we match them at the smaller size").
+  const viewNotePx = pxPerFt => Math.max(9, Math.min(16, pxPerFt * 0.55));
+  const viewDimTextPx = notePx => textPx(Math.max(9, notePx * 0.85));
+
   function paintElevDim(env, ctx, m, X, Y, notePx, C, opts) {
     const fa = { x: X(m.a.u), y: Y(m.a.e) }, fb = { x: X(m.b.u), y: Y(m.b.e) };
     const da = { x: X(m.la.u), y: Y(m.la.e) }, db = { x: X(m.lb.u), y: Y(m.lb.e) };
     const len = Math.hypot(db.x - da.x, db.y - da.y);
     if (len < 1) return;
-    const gap = 3, past = 3;
+    // IN PAPER UNITS like the figure (jb, 14 Dec 2026: dims fixed at their
+    // print position and size at any zoom).
+    const gap = 3 * TEXT_SCALE, past = 3 * TEXT_SCALE;
     const ext = (f, d) => {
       const l = Math.hypot(d.x - f.x, d.y - f.y);
       if (l <= gap) return;
@@ -3744,7 +3815,7 @@ if (!window.DraftCutView) {
     ctx.beginPath(); ctx.moveTo(da.x, da.y); ctx.lineTo(db.x, db.y); ctx.stroke();
     const ang = Math.atan2(db.y - da.y, db.x - da.x);
     const arrow = (p, a) => {
-      const size = 5;
+      const size = 5 * TEXT_SCALE;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(p.x + size * Math.cos(a + 2.65), p.y + size * Math.sin(a + 2.65));
@@ -3783,10 +3854,20 @@ if (!window.DraftCutView) {
     let turn = ang;
     if (turn > Math.PI / 2) turn -= Math.PI;
     if (turn <= -Math.PI / 2) turn += Math.PI;
+    // A STRAIGHT-UP DIM READS FROM THE RIGHT, bottom to top, whichever end
+    // it was drawn from (jb, 14 Dec 2026: one drawn top-down read the other
+    // way from the HEADROOM figure above it).
+    if (Math.abs(Math.cos(turn)) < 1e-6) turn = -Math.PI / 2;
+    // FLIP from OBJ / PROP turns it end for end (jb, 14 Dec 2026: "flip
+    // the direction of the text (so i can match the upper dimension)").
+    if (m.textFlip) turn += Math.PI;
     ctx.rotate(turn);
-    ctx.font = `600 ${textPx(Math.max(9, notePx * 0.85))}px 'Barlow Condensed', system-ui, sans-serif`;
+    // ITS TEXT SIZE (jb, 14 Dec 2026: "allow to change scale of text"):
+    // `textSize` from OBJ / PROP, 100% when unset.
+    const sizeK = Number(m.textSize) >= 0.25 && Number(m.textSize) <= 4 ? Number(m.textSize) : 1;
+    const th = viewDimTextPx(notePx) * sizeK;
+    ctx.font = `600 ${th}px 'Barlow Condensed', system-ui, sans-serif`;
     const tw = ctx.measureText(label).width;
-    const th = textPx(Math.max(9, notePx * 0.85));
     if (opts && Array.isArray(opts.dimPlates) && m.id) {
       const c = Math.abs(Math.cos(turn)), s = Math.abs(Math.sin(turn));
       const w = (tw + 4) * c + (th + 2) * s, h = (tw + 4) * s + (th + 2) * c;
@@ -5199,6 +5280,11 @@ if (!window.DraftCutView) {
     // flight in front of one is drawn over it; the ones the line cuts hide
     // a flight beyond them.
     cutSolids.push(...drawSectionPonyWalls(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids, 'beyond'));
+    // A BEAM OR POST SEEN BEYOND A STAIR, before the stair (jb, 14 Dec 2026,
+    // TIMBER S4: "the beam and column look like they are in front of the
+    // stairs, it should be behind"): the flight's paper fill hides it.
+    const framingSaid = { posts: [], beams: [] };
+    drawSectionFraming(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids, { pass: 'behindStairs', said: framingSaid });
     const stairPlates = drawSectionStairs(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, ptAtU, cutSolids);
     // A STAIR PICKED ON THE VIEW (jb, 13 Dec 2026): its boxes go back to the
     // page for a press to find, and the held one is tinted over.
@@ -5220,7 +5306,10 @@ if (!window.DraftCutView) {
     drawSectionPonyWalls(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, [], 'cut');
     // AND EVERY OTHER POST AND THE BEAMS THEY CARRY (jb, 26 Nov 2026: "we
     // should show the columns on the sections").
-    drawSectionFraming(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids);
+    drawSectionFraming(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids, { pass: 'front', said: framingSaid });
+    // THE HEADROOM OVER EACH FLIGHT THE CUT SLICES (jb, 14 Dec 2026).
+    paintStairHeadroom(env, ctx, sectionStairHeadroom(env, stack, cut, axis, cutSolids, stairPlates.headroom, framingSaid.pieces),
+      X, Y, C, opts, pxPerFt);
 
     // Roof profile over everything: the sampled top chord plus fascia drops.
     const lit = roofSamples.filter(s => s.elev != null);
@@ -5301,7 +5390,7 @@ if (!window.DraftCutView) {
         else ctx.lineTo(X(p.u), Y(lift(p)));
       });
       ctx.strokeStyle = ink(0.6); ctx.lineWidth = 1;
-      const gableStrips = [], chordTops = [], heelNodes = [];
+      const gableStrips = [], chordTops = [], heelNodes = [], traySides = [];
       ctx.beginPath();
       roofChords.forEach(chord => {
         const prof = chord.profile;
@@ -5438,7 +5527,20 @@ if (!window.DraftCutView) {
         if (bcHi > bcLo) {
           // Over a raised tray or a vault the chord's upper line rises with
           // its underside.
-          const upper = ceilingAlong(bcLo, bcHi);
+          // A RAISED TRAY'S SIDES READ AS FRAMING (jb, 14 Dec 2026: "on the
+          // edges the 2x4 or 2x6 width gap on the sides should match the top
+          // gap ... so it will look like framing (kindof for illustrative
+          // purposes)"). The upper line's plumb step stands out from the
+          // ceiling's own step by the chord width, away from the tray, so the
+          // lid's band turns down each side the same width and runs into the
+          // chord band at the plate -- one band wrapping the tray.
+          const raw = ceilingAlong(bcLo, bcHi);
+          const upper = framedSides(raw, chordFt, bcLo, bcHi);
+          for (let i = 1; i < raw.length; i++) {
+            const lift = Math.max(0, raw[i].off) - Math.max(0, raw[i - 1].off);
+            if (Math.abs(raw[i].u - raw[i - 1].u) > 1e-6 || Math.abs(lift) < 1e-6) continue;
+            traySides.push({ inner: Number(raw[i].u.toFixed(4)), outer: Number(upper[i].u.toFixed(4)), rise: Number(lift.toFixed(4)) });
+          }
           if (upper.length) pathAlong(upper, p => chord.elev + chordFt + Math.max(0, p.off));
           else {
             ctx.moveTo(X(bcLo), Y(chord.elev + chordFt));
@@ -5478,6 +5580,7 @@ if (!window.DraftCutView) {
         u0: Number(g.u0.toFixed(4)), u1: Number(g.u1.toFixed(4)), bottom: Number(g.bottom.toFixed(4)), top: Number(g.top.toFixed(4)) }))));
       if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-chord-tops', JSON.stringify(chordTops));
       if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-heel-nodes', JSON.stringify(heelNodes));
+      if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-tray-sides', JSON.stringify(traySides));
       if (opts && Array.isArray(opts.snapNodes)) heelNodes.forEach(n => opts.snapNodes.push({ u: n.u, e: n.e }));
     }
     if (hologramPass(opts)) return;
@@ -6124,14 +6227,61 @@ if (!window.DraftCutView) {
   //
   // A FOUNDATION post's pad is dashed under the slab: it is in the ground.
   // Pile posts and pad posts in the open stay drawSectionPosts'.
-  function drawSectionFraming(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids = []) {
-    const { beams, posts: all } = framingPieces(env, stack);
+  // WHERE EACH STAIR STANDS, as the section sees it: one entry per flight or
+  // landing on plan, its stretch across the sheet, its nearest point to the
+  // cut, and the heights the stair spans (its lower floor to a rail over its
+  // top). A beam or post beyond the cut that is farther back than one of
+  // these, in its stretch and heights, stands behind that stair.
+  function sectionStairShadows(env, stack, depthOf, projU) {
+    const SG = window.DraftStairGeometry;
+    if (!SG || !stack || typeof env.stairs !== 'function') return [];
+    const out = [];
+    (env.stairs() || []).filter(st => st && st.start && st.end && (st.view || 'plan') === 'plan' && st.widthFt > 0)
+      .forEach(stair => {
+        const top = stack.floors.find(l => Number(l.id) === Number(stair.levelId));
+        if (!top) return;
+        const below = stack.floors.filter(l => l.floorTop < top.floorTop - 0.5)
+          .reduce((hi, l) => (!hi || l.floorTop > hi.floorTop ? l : hi), null);
+        const bottomFt = below ? below.floorTop : stack.foundation.slabTop;
+        if (!Number.isFinite(bottomFt)) return;
+        let rings = [];
+        try {
+          const layout = SG.stairCurrentLayout(stair, { floors: [], riseFtFor: () => ({ riseFt: top.floorTop - bottomFt }) });
+          if (!(layout.riseFt > 0.5)) return;
+          rings = SG.stairFootprintRings(SG.stairPlanParts(stair, layout), stair);
+        } catch (e) { return; }
+        rings.forEach(ring => {
+          const us = ring.map(projU);
+          out.push({ u0: Math.min(...us), u1: Math.max(...us), near: Math.min(...ring.map(depthOf)),
+            eLo: bottomFt - 1, eHi: top.floorTop + 3 });
+        });
+      });
+    return out;
+  }
+
+  // Drawn in two passes around the stairs (opts.pass): 'behindStairs' paints
+  // only what is seen beyond the cut AND behind a stair, before the stair
+  // goes down over it; 'front' paints the rest after. No pass: all of it.
+  function drawSectionFraming(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, INK, ink, cutSolids = [], opts = {}) {
+    const pass = opts.pass || null;
+    // Both passes stand up the same pieces: once, kept on the shared report.
+    const share = opts.said || {};
+    if (!share.pieces) Object.defineProperty(share, 'pieces', { value: framingPieces(env, stack), enumerable: false });
+    const { beams, posts: all } = share.pieces;
     // A pad post in the open is pilePosts' too, drawn with the piles.
     const posts = all.filter(post => post.kind !== 'pile' && !post.open);
     if (!beams.length && !posts.length) return;
     const dir = cut.dirVec || { x: -axis.z, z: axis.x };
     const depthOf = pt => -((pt.x - cut.startPt.x) * dir.x + (pt.z - cut.startPt.z) * dir.z);
     const projU = pt => pt.x * axis.x + pt.z * axis.z;
+    if (!share.shadows) Object.defineProperty(share, 'shadows', { value: pass ? sectionStairShadows(env, stack, depthOf, projU) : [], enumerable: false });
+    const shadows = share.shadows;
+    // No stair: nothing stands behind one.
+    if (pass === 'behindStairs' && !shadows.length) return;
+    const behindStair = (u0, u1, depth, e0, e1) => shadows.some(s => s.u1 > u0 && s.u0 < u1
+      && s.near < depth - SAME_POINT_FT && s.eHi > e0 && s.eLo < e1);
+    // Painted in this pass? A piece behind a stair goes in the first.
+    const ours = behind => !pass || (pass === 'behindStairs') === behind;
     const walls = typeof env.walls === 'function' ? env.walls() || [] : [];
     const wallsOn = levelId => walls.filter(w => (levelId == null
       ? ((w.view || 'plan') === 'foundation' || Number(w.levelId) === 1)
@@ -6167,7 +6317,7 @@ if (!window.DraftCutView) {
       ctx.beginPath(); ctx.rect(X(u0), Y(e1), X(u1) - X(u0), Y(e0) - Y(e1));
     };
     const SEEN = ink(0.55);
-    const said = { posts: [], beams: [] };
+    const said = opts.said || { posts: [], beams: [] };
     ctx.save();
     ctx.setLineDash([]);
 
@@ -6180,6 +6330,7 @@ if (!window.DraftCutView) {
       if (Math.max(da, db) < -half) return;              // behind the viewer
       const ua = projU(b.a), ub = projU(b.b);
       if (Math.abs(da) <= half && Math.abs(db) <= half) {
+        if (pass === 'behindStairs') return;
         cutBeams.push({ b, u0: Math.min(ua, ub), u1: Math.max(ua, ub), x: false });
         return;
       }
@@ -6192,6 +6343,7 @@ if (!window.DraftCutView) {
         const len = Math.hypot(b.b.x - b.a.x, b.b.z - b.a.z) || 1;
         const cos = Math.abs(da - db) / len;
         const wide = Math.min(4, (2 * half) / Math.max(cos, 0.05));
+        if (pass === 'behindStairs') return;
         cutBeams.push({ b, u0: u - wide / 2, u1: u + wide / 2, x: true });
         return;
       }
@@ -6204,26 +6356,45 @@ if (!window.DraftCutView) {
       const blockers = wallsOn(under ? under.id : null);
       const len = Math.hypot(b.b.x - b.a.x, b.b.z - b.a.z);
       const n = Math.max(1, Math.ceil(len / 0.25));
+      // The beam's own width across the sheet: a beam running straight away
+      // from the cut is seen END ON, its 4 1/2" face on top of the post
+      // holding it (jb, 14 Dec 2026, TIMBER S2: "show the background dropped
+      // beam that this lowered column supports"). Its centre line alone
+      // projects to a point there and was never drawn.
+      const wideU = len > SAME_POINT_FT
+        ? half * Math.abs((-(b.b.z - b.a.z) * axis.x + (b.b.x - b.a.x) * axis.z) / len) : half;
       let run = null;
       const flush = () => {
         if (!run) return;
-        const { u0, u1 } = run;
+        const { behind } = run;
+        const u0 = run.u0 - wideU, u1 = run.u1 + wideU;
         run = null;
-        if (u1 - u0 < 0.05) return;
+        if (u1 - u0 < 0.05 || !ours(behind)) return;
         beyond(u0, u1, b.bottom, b.top, () => {
           rect(u0, u1, b.bottom, b.top);
           ctx.fillStyle = C.face; ctx.fill();
           ctx.strokeStyle = SEEN; ctx.lineWidth = 1; ctx.stroke();
         });
         said.beams.push({ u0: Number(u0.toFixed(3)), u1: Number(u1.toFixed(3)),
-          top: Number(b.top.toFixed(4)), bottom: Number(b.bottom.toFixed(4)), cut: false, mode: b.mode });
+          top: Number(b.top.toFixed(4)), bottom: Number(b.bottom.toFixed(4)), cut: false, mode: b.mode,
+          ...(behind ? { behindStair: true } : {}) });
       };
       for (let i = 0; i <= n; i += 1) {
         const s = i / n;
         const p = { x: b.a.x + (b.b.x - b.a.x) * s, z: b.a.z + (b.b.z - b.a.z) * s };
         const u = projU(p);
         if (sightBlocked(p, depthOf(p), dir, blockers)) { flush(); continue; }
-        run = run ? { u0: Math.min(run.u0, u), u1: Math.max(run.u1, u) } : { u0: u, u1: u };
+        // A run breaks where a stair starts or stops standing in front of it.
+        // The two runs meet halfway between the samples either side.
+        const behind = behindStair(u - SAME_POINT_FT, u + SAME_POINT_FT, depthOf(p), b.bottom, b.top);
+        let from = u;
+        if (run && run.behind !== behind) {
+          from = (run.last + u) / 2;
+          run.u0 = Math.min(run.u0, from); run.u1 = Math.max(run.u1, from);
+          flush();
+        }
+        run = run ? { ...run, u0: Math.min(run.u0, u), u1: Math.max(run.u1, u), last: u }
+          : { u0: Math.min(from, u), u1: Math.max(from, u), behind, last: u };
       }
       flush();
     });
@@ -6237,6 +6408,8 @@ if (!window.DraftCutView) {
         const half = post.sizeIn / 24;
         const isCut = depth <= half;
         if (!isCut && sightBlocked(post.point, depth, dir, wallsOn(post.levelId))) return;
+        const hid = !isCut && behindStair(u - half, u + half, depth, post.seat, post.top);
+        if (!ours(hid)) return;
         // The pad, under the slab: dashed, it is in the ground.
         if (post.pad) {
           const ph = post.pad.sizeIn / 24;
@@ -6259,11 +6432,12 @@ if (!window.DraftCutView) {
         if (isCut) paint();
         else beyond(u - half, u + half, post.seat, post.top, paint);
         said.posts.push({ kind: post.kind, u: Number(u.toFixed(3)), foot: Number(post.foot.toFixed(4)),
-          top: Number(post.top.toFixed(4)), cut: isCut,
+          top: Number(post.top.toFixed(4)), cut: isCut, ...(hid ? { behindStair: true } : {}),
           ...(post.pad ? { padBottom: Number(post.pad.bottom.toFixed(4)) } : {}) });
       });
 
     // THE CUT BEAMS LAST: what the line slices is in front of everything.
+    // (None in the 'behindStairs' pass.)
     cutBeams.forEach(({ b, u0, u1, x }) => {
       rect(u0, u1, b.bottom, b.top);
       ctx.fillStyle = C.face; ctx.fill();
@@ -7552,6 +7726,152 @@ if (!window.DraftCutView) {
     ctx.restore();
   }
 
+  // ── THE HEADROOM OVER A STAIR (jb, 14 Dec 2026) ──────────────────────
+  //
+  // "if you notice a headroom under 6'10 place a YELLOW line (the headroom
+  // should measure from the stair nosing dia line, to the corner of the
+  // ceiling or beam that is closest" ... "and if its less than 6'4.75 put in
+  // a red line (show the dims on those lines too)" ... "don't refuse any
+  // stairs for headroom problems just point it out with showing the GREEN
+  // (for over 6'10) yellow for 6'4.75 - 6'10 and red for under" ... "allow
+  // the user to delete that dimension (on the construction plan don't show
+  // the color just draw it black and white" ... "6'-10" HEADROOM".
+  //
+  // A WARNING, NEVER A LOCK: nothing here changes the stair. Every flight
+  // the cut slices along its run is measured PLUMB from its nosing line up
+  // to the lowest thing over it -- the cut floor or ceiling band at the
+  // opening, a beam crossing over the flight on plan, a landing or another
+  // flight cut above it -- at that thing's corner over the highest nosing,
+  // which is where the clearance is least. One plumb dimension per flight,
+  // its figure + HEADROOM. On MODEL's screen it is coloured: GREEN at the
+  // STANDARDS headroom (6'-10") or more, YELLOW down to the code's 1950 mm
+  // (NBC 9.8.2.2, a hair over 6'-4 3/4"), RED under that. On LAYOUT and
+  // prints it is drawn in the drawing's own ink. A drafter can DELETE one;
+  // the cut keeps its key in `headroomOff`.
+  const HEADROOM_CODE_MIN_FT = 1950 / 304.8;
+  const HEADROOM_SEEN_FT = 2;      // closer than this is beside the flight, not over it
+  const HEADROOM_INKS = { green: '#1d9a3e', yellow: '#e0b000', red: '#d8262b' };
+  // Which band a clearance (feet) falls in, against the office's target.
+  const headroomBand = (hFt, targetFt) => (hFt >= targetFt - 1 / 192 ? 'green'
+    : hFt >= HEADROOM_CODE_MIN_FT - 1e-6 ? 'yellow' : 'red');
+  function sectionStairHeadroom(env, stack, cut, axis, cutSolids, info, pieces) {
+    const runs = info && Array.isArray(info.runs) ? info.runs : [];
+    if (!runs.length) return [];
+    const SG = window.DraftStairGeometry;
+    const targetFt = (SG && Number(SG.STAIR_HEADROOM_IN) > 0 ? Number(SG.STAIR_HEADROOM_IN) : 82) / 12;
+    const projU = pt => pt.x * axis.x + pt.z * axis.z;
+    let beams = null;
+    try { beams = (pieces || framingPieces(env, stack)).beams || []; } catch (e) { beams = []; }
+    const off = new Set(Array.isArray(cut && cut.headroomOff) ? cut.headroomOff.map(String) : []);
+    const out = [];
+    runs.forEach(r => {
+      if (off.has(r.key)) return;
+      const lo = Math.min(r.uA, r.uB), hi = Math.max(r.uA, r.uB);
+      if (!(hi - lo > SAME_POINT_FT)) return;
+      const nose = U => r.eA + (U - r.uA) * (r.eB - r.eA) / (r.uB - r.uA);
+      let best = null;
+      // An obstacle over [a, b] (section u) whose underside is bottom(U).
+      const consider = (a, b, bottom, what) => {
+        const p = Math.max(lo, a), q = Math.min(hi, b);
+        if (!(q - p > 1 / 24)) return;
+        [p, q].forEach(U => {
+          const n = nose(U), t = bottom(U), h = t - n;
+          if (!(h > HEADROOM_SEEN_FT) || h > 30) return;
+          if (!best || h < best.h - 1e-6) best = { u: U, nose: n, top: t, h, what };
+        });
+      };
+      cutSolids.forEach(box => {
+        if (!box || ![box.lo, box.hi, box.bottom, box.top].every(Number.isFinite)) return;
+        consider(box.lo, box.hi, () => box.bottom, 'cut');
+      });
+      // A beam over the flight on plan: its centre line clipped to the
+      // flight's footprint, widened by half the beam.
+      beams.forEach(b => {
+        const half = (b.widthIn || 3.5) / 24;
+        const toRun = p => ({ s: (p.x - r.start.x) * r.dir.x + (p.z - r.start.z) * r.dir.z,
+          v: -(p.x - r.start.x) * r.dir.z + (p.z - r.start.z) * r.dir.x });
+        const A = toRun(b.a), B = toRun(b.b);
+        let t0 = 0, t1 = 1;
+        const clip = (p, q) => {   // keep p + t q >= 0
+          if (Math.abs(q) < 1e-12) return p >= 0;
+          const t = -p / q;
+          if (q > 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+          return t0 <= t1;
+        };
+        const ds = B.s - A.s, dv = B.v - A.v, reach = r.half + half;
+        if (!(clip(A.s + half, ds) && clip(Math.max(r.lenFt, hi - lo) + half - A.s, -ds)
+          && clip(A.v + reach, dv) && clip(reach - A.v, -dv))) return;
+        const s0 = A.s + ds * t0, s1 = A.s + ds * t1;
+        const us = [s0 - half, s0 + half, s1 - half, s1 + half].map(sv => r.uS + sv * r.c);
+        consider(Math.min(...us), Math.max(...us), () => b.bottom, 'beam');
+      });
+      // A landing or another flight cut over this one.
+      (info.landings || []).forEach(l => {
+        if (!l || !l.cut) return;
+        consider(l.lo, l.hi, () => l.e - 8 / 12, 'landing');
+      });
+      runs.forEach(o => {
+        if (o === r) return;
+        consider(Math.min(o.uA, o.uB), Math.max(o.uA, o.uB), U => o.under(U), 'stair');
+      });
+      if (!best) return;
+      const band = headroomBand(best.h, targetFt);
+      out.push({ key: r.key, stair: r.stair, level: r.level, u: best.u, nose: best.nose, top: best.top,
+        h: best.h, band, what: best.what });
+    });
+    return out;
+  }
+
+  // The headroom dimensions above, drawn: a plumb line from the nosing line
+  // to the corner, ticks at both ends, the figure + HEADROOM up its side.
+  function paintStairHeadroom(env, ctx, marks, X, Y, C, opts, pxPerFt) {
+    const said = marks.map(m => ({ key: m.key, stair: m.stair, u: Number(m.u.toFixed(3)),
+      nose: Number(m.nose.toFixed(4)), top: Number(m.top.toFixed(4)), h: Number(m.h.toFixed(4)),
+      band: m.band, what: m.what }));
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-headroom', JSON.stringify(said));
+    if (!marks.length) return;
+    const screen = Boolean(opts && opts.markScreen);
+    const held = opts && opts.heldHeadroom != null ? String(opts.heldHeadroom) : null;
+    const plates = opts && Array.isArray(opts.headroomPlates) ? opts.headroomPlates : null;
+    const metric = env && env.units === 'metric';
+    const label = ft => (metric ? `${Math.round(ft * 304.8)} mm`
+      : typeof env.ftIn === 'function' ? env.ftIn(ft)
+        : `${Math.floor(ft)}'-${Math.round((ft - Math.floor(ft)) * 12)}"`);
+    // THE SAME SIZE AS THE VIEW'S OTHER DIMENSIONS (jb, 14 Dec 2026), not
+    // the 11 px it was: one rule, viewDimTextPx, on MODEL, LAYOUT and print.
+    const px = viewDimTextPx(viewNotePx(Number(pxPerFt) > 0 ? pxPerFt : 0));
+    ctx.save();
+    marks.forEach(m => {
+      const x = X(m.u), yA = Y(m.nose), yB = Y(m.top);
+      const isHeld = held === m.key;
+      const ink = isHeld ? (opts.selectColor || '#2f7bff') : screen ? HEADROOM_INKS[m.band] : C.line;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = screen ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, yA); ctx.lineTo(x, yB);
+      const tk = 4 * TEXT_SCALE;
+      [yA, yB].forEach(y => { ctx.moveTo(x - tk, y + tk); ctx.lineTo(x + tk, y - tk); });
+      ctx.stroke();
+      const text = `${label(m.h)} HEADROOM`;
+      ctx.font = `600 ${px}px 'Barlow Condensed', system-ui, sans-serif`;
+      const w = ctx.measureText(text).width;
+      const cy = (yA + yB) / 2, tx = x - 3 * TEXT_SCALE;
+      ctx.save();
+      ctx.translate(tx, cy);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = C.ground;
+      ctx.fillRect(-w / 2 - 2, -px - 1, w + 4, px + 2);
+      ctx.fillStyle = ink === HEADROOM_INKS.yellow ? '#a88400' : ink;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(text, 0, 0);
+      ctx.restore();
+      if (plates) plates.push({ key: m.key, x: tx - px - 2, y: Math.min(yB, cy - w / 2) - 2,
+        w: px + 2 + 3 * TEXT_SCALE + tk + 4, h: Math.max(Math.abs(yA - yB), w) + 4 });
+    });
+    ctx.restore();
+  }
+
   function drawSectionStairs(env, ctx, cut, axis, stack, X, Y, pxPerFt, C, ptAtU, cutSolids = []) {
     const SS = window.DraftStairSection, SG = window.DraftStairGeometry;
     if (!SS || !SG || typeof env.stairs !== 'function') return [];
@@ -7581,6 +7901,10 @@ if (!window.DraftCutView) {
     const sheathAll = [];
     const footSays = [];
     const flightRailSays = [];
+    // The flights the cut slices along their run, and the landings it cuts:
+    // what the headroom check measures from and to (jb, 14 Dec 2026).
+    const headroomRuns = [];
+    plates.headroom = { runs: headroomRuns, landings: landSays };
     stairs.forEach(stair => {
       const top = stack.floors.find(level => level.id === Number(stair.levelId));
       if (!top) return;
@@ -7690,7 +8014,11 @@ if (!window.DraftCutView) {
       // doorway, takes the door's width out of the rail.
       const landingRail = (lo, hi, poly, eL) => {
         const spans = landingRailSpans(lo, hi, poly, eL);
-        spans.forEach(([a, b]) => railSays.push({ level: Number(stair.levelId), lo: Number(a.toFixed(3)), hi: Number(b.toFixed(3)), e: Number(eL.toFixed(4)) }));
+        // Said once: a landing seen beyond is painted once per pass of beyond().
+        spans.forEach(([a, b]) => {
+          const say = { level: Number(stair.levelId), lo: Number(a.toFixed(3)), hi: Number(b.toFixed(3)), e: Number(eL.toFixed(4)) };
+          if (!railSays.some(o => o.level === say.level && o.lo === say.lo && o.hi === say.hi && o.e === say.e)) railSays.push(say);
+        });
         return spans;
       };
       const landingRailSpans = (lo, hi, poly, eL) => {
@@ -8068,6 +8396,22 @@ if (!window.DraftCutView) {
           }
           };
           if (seen) beyond(profile); else profile();
+          // THE HEADROOM OVER THIS FLIGHT (jb, 14 Dec 2026): a flight the cut
+          // slices along its run is measured, after everything is drawn, from
+          // its nosing line up to the lowest thing over it (sectionStairHeadroom).
+          if (!seen) {
+            const rise = SS.flightRiseFt(flight, layout);
+            const uEnd = flight.u0 + flight.risers * runStep;
+            headroomRuns.push({
+              key: `${stair.id}:${flights.indexOf(flight)}`,
+              stair: String(stair.id), level: Number(stair.levelId),
+              uA: station(flight.u0), eA: top.floorTop + flight.e0,
+              uB: station(uEnd), eB: top.floorTop + flight.e0 - flight.risers * rise,
+              under: U => top.floorTop + SS.notchRootE(flight, layout, flight.u0 + (U - uS) / c)
+                - SS.STAIR_STRINGER_DROP_IN / 12,
+              start: run.start, dir: d, half, lenFt, uS, c,
+            });
+          }
           plateAt(X(station(flight.u0)), X(station(flight.u0 + flight.risers * runStep)),
             yOf(flight.e0 + (railSides.length ? RAIL_FT : 0)), yOf(flight.e0 - flight.risers * SS.flightRiseFt(flight, layout)) + (10 / 12) * pxPerFt);
           if (railSides.length) {
@@ -11089,7 +11433,23 @@ if (!window.DraftCutView) {
       // would turn the face inside out rather than hide it.
       const sampleTop = u => {
         const at = worldAt(u);
-        const raw = gableTopAt(at, level.wallTop, wallDir, wall);
+        // A WALL SEEN END ON IS ONE WALL'S END, under one soffit, so its
+        // whole top climbs as far as either end does -- as its corner ink
+        // already did (cornerTopAt). jb, 14 Dec 2026, TIMBER E1: the 1 ft
+        // stucco column left of the bay stood a hair past heelTopAt's reach,
+        // so only its outer corner climbed and the rest stopped at the
+        // plate, a leaning stub under the rake: "make it symetrical like the
+        // other side".
+        // Only the heel's lift is shared (read both ways, as cornerTopAt's
+        // liftAt does); a rake's climb stays each station's own, or the
+        // right column's top, which follows the rake down, would stand up
+        // square above it.
+        const capLift = p => Math.max(heelTopAt(p, level.wallTop, wallDir, wall),
+          heelTopAt(p, level.wallTop, { x: -wallDir.z, z: wallDir.x }, null));
+        const own = gableTopAt(at, level.wallTop, wallDir, wall);
+        const raw = wall.endCapOf != null && !carriesStoreyAbove(at, level.wallTop, wall, wallDir)
+          ? Math.max(own, capLift(worldAt(loU)), capLift(worldAt(hiU)))
+          : own;
         const who = { roof: null };
         const top = Math.max(floor, roofClippedTop(at, face.depth, raw, who));
         const clipped = top < raw - SAME_POINT_FT;
@@ -11310,10 +11670,22 @@ if (!window.DraftCutView) {
           // rake, flush with the board and in its finish, and the seam rule
           // took the board's underside line away the whole way up.
           const footDrop = roofFasciaFt(roof);
+          // ONLY A WALL NEAR THE GABLE'S OWN WALL LINE COVERS IT -- in front
+          // of it, or behind it by no more than half the roof's own depth,
+          // so never the far end's gable (jb, 14 Dec 2026, TIMBER E1: "turned the gable on and this
+          // happened"). The test read no depth, so the house's far gable
+          // wall, standing taller 41 ft behind, "covered" the main front
+          // gable: it was never drawn, and the back wall's shake gable
+          // showed through above the bay roof.
+          const ovI = Array.isArray(roof.edgeOverhang) ? Number(roof.edgeOverhang[i]) : NaN;
+          const wallDepth = depth - (Number.isFinite(ovI) ? ovI : overhang);
+          const depths = pts.map(p => p.x * dir.x + p.z * dir.z);
+          const reach = Math.max(GABLE_SOFFIT_REACH_FT, (Math.max(...depths) - Math.min(...depths)) / 2);
+          const nearEnough = g => !(Number.isFinite(g.face?.depth) && g.face.depth < wallDepth - reach);
           const coveredBy = u => {
             const h = rakeAt(u);
             return faceGeoms.find(g => u >= g.loU - SAME_POINT_FT && u <= g.hiU + SAME_POINT_FT
-              && topOfAt(g, u) >= h - footDrop - GABLE_INFILL_EPS) || null;
+              && nearEnough(g) && topOfAt(g, u) >= h - footDrop - GABLE_INFILL_EPS) || null;
           };
           const samples = Math.min(256, Math.max(2, Math.ceil((hi - lo) / 0.5)));
           const station = s => lo + (hi - lo) * s / samples;
@@ -11351,12 +11723,31 @@ if (!window.DraftCutView) {
             }, { liftAll: true });
             tops.splice(0, tops.length, ...peakStations(tops, topAt));
             if (!tops.some(t => t.top > base + 0.05)) return;
-            const donorFace = r.before || r.after;
+            // WHAT DRESSES IT (jb, 14 Dec 2026, TIMBER E1): a wall in the
+            // gable's own plane that the run starts or ends against (the
+            // gable runs on from it); else the wall standing under its wall
+            // line; else, as before, whichever wall the run meets -- which
+            // had the main front gable in a 1 ft stucco stub's finish.
+            const uMid = (u0 + u1) / 2;
+            const under = faceGeoms.filter(g => !g.face.garage && !g.face.gableInfill
+              && g.loU <= uMid + SAME_POINT_FT && g.hiU >= uMid - SAME_POINT_FT
+              && Number.isFinite(g.face.depth) && Math.abs(g.face.depth - wallDepth) <= 1.5
+              && Math.abs((g.face.level?.wallTop ?? NaN) - base) <= 0.6)
+              .sort((p, q) => Math.abs(p.face.depth - wallDepth) - Math.abs(q.face.depth - wallDepth))[0] || null;
+            const samePlane = [r.before, r.after].find(g => g && Number.isFinite(g.face.depth)
+              && Math.abs(g.face.depth - wallDepth) < 0.05) || null;
+            const donorFace = samePlane || under || r.before || r.after;
             const donor = donorFace ? donorFace.face.wall
               : (faceGeoms.filter(g => !g.face.garage).sort((p, q) =>
                 Math.min(Math.abs(p.loU - u0), Math.abs(p.hiU - u1))
                 - Math.min(Math.abs(q.loU - u0), Math.abs(q.hiU - u1)))[0] || {}).face?.wall;
             if (!donor) return;
+            // Lapped half an inch into the wall it runs on from, so the two
+            // fills close with no seam stroke (see sideSeamTop's twin).
+            if (samePlane) {
+              const LAP = 1 / 24;
+              if (samePlane === r.before) { u0 -= LAP; tops[0] = { ...tops[0], u: u0 }; } else { u1 += LAP; tops[tops.length - 1] = { ...tops[tops.length - 1], u: u1 }; }
+            }
             const start = at(u0), end = at(u1);
             // THE DONOR'S BANDS COME WITH IT (jb, 26 Nov 2026): the gable is
             // that wall carried up, so vinyl laid as a band on the wall runs
@@ -11367,7 +11758,9 @@ if (!window.DraftCutView) {
               start: { x: start.x, y: 0, z: start.z }, end: { x: end.x, y: 0, z: end.z },
               hoodOf: null, gableInfill: true };
             const level = donorFace ? donorFace.face.level : storey.level;
-            const face = { wall, u1: u0, u2: u1, depth, level, garage: null, gableInfill: true };
+            // ON ITS OWN WALL LINE, not out at the roof's edge: a gable set
+            // back stands behind the rake board, whose foot then still reads.
+            const face = { wall, u1: u0, u2: u1, depth: Math.min(depth, wallDepth), level, garage: null, gableInfill: true };
             out.push({ face, loU: u0, hiU: u1, floor: base, worldAt: at,
               wallDir: { x: ex / len, z: ez / len }, tops });
           });
@@ -12244,10 +12637,19 @@ if (!window.DraftCutView) {
       // that wiped a white pixel up through the shingles of the gable behind.
       // With no face of this plane at a side, the stroke there stops where
       // that end's ink stops (cornerTopAt).
-      const sideSeamTop = (u, side, top) => (faceGeoms.some(g => g !== geom
-        && Math.abs(g.face.depth - face.depth) < 0.05
-        && Math.abs((side < 0 ? g.hiU : g.loU) - u) < 0.05)
-        ? top : Math.min(top, Math.max(floor, cornerTopAt(u, top))));
+      // A gable carried on from this very wall (or the wall it carries on
+      // from) is the same cladding running on, not a seam: no stroke there
+      // either, or it wipes a white hairline up through the shared finish
+      // (jb, 14 Dec 2026, the main front gable over TIMBER's bay, drawn now
+      // rather than hidden behind the back wall).
+      const twin = g => (g.face.wall && (g.face.wall.gableOf === wall.id || (wall.gableOf && wall.gableOf === g.face.wall.id)));
+      const sideSeamTop = (u, side, top) => {
+        const beside = faceGeoms.filter(g => g !== geom
+          && Math.abs(g.face.depth - face.depth) < 0.05
+          && Math.abs((side < 0 ? g.hiU : g.loU) - u) < 0.05);
+        return beside.length && !beside.some(twin)
+          ? top : Math.min(top, Math.max(floor, cornerTopAt(u, top)));
+      };
       const haloL = sideSeamTop(loU, -1, tops[0].top);
       const haloR = sideSeamTop(hiU, 1, tops[tops.length - 1].top);
       ctx.save();
@@ -15797,6 +16199,8 @@ if (!window.DraftCutView) {
     railingProfiles,
     ponyWallProfiles,
     stairNosingLinesBy,
+    headroomBand,
+    HEADROOM_CODE_MIN_FT,
     heldOver,
     framingPieces,
     openPadPosts,
@@ -15826,6 +16230,7 @@ if (!window.DraftCutView) {
     bodyDrift,
     sectionRoofHeightAt,
     drawCutView,
+    elevNoteBox,
     drawSectionWall,
     drawElevationView,
     // The ink table and the two ways to get one: paper by default, or the

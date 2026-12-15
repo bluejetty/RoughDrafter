@@ -29,7 +29,10 @@ async function openE2(page) {
   // here to reach them. TOY puts nothing away since 15 Oct.
 }
 
-// Ink darker than the paper under one screen point, in a 5px box.
+// Ink darker than the paper under one screen point, in a 5px box. The bar is
+// 200, not 120: the LINE tool's 2 weight is drawn at the sheet's ink (jb,
+// 14 Dec 2026: MODEL text and lines always locked to the SCALE), so at this
+// fit it is a thin grey hairline, still well under the near-white paper.
 const inkNear = (page, x, y) => page.evaluate(({ x, y }) => {
   const c = document.getElementById('plan');
   const r = c.getBoundingClientRect();
@@ -37,7 +40,7 @@ const inkNear = (page, x, y) => page.evaluate(({ x, y }) => {
   const { data } = c.getContext('2d').getImageData(
     Math.round((x - r.left) * sx) - 2, Math.round((y - r.top) * sy) - 2, 5, 5);
   let dark = 0;
-  for (let i = 0; i < data.length; i += 4) if (data[i] < 120) dark += 1;
+  for (let i = 0; i < data.length; i += 4) if (data[i] < 200) dark += 1;
   return dark;
 }, { x, y });
 
@@ -57,7 +60,7 @@ test('a line, a note and a note with an arrow, drawn on E2, saved and back after
   await page.mouse.click(480, 250);
   await expect(page.locator('[data-elev-note]')).toBeVisible();
   await page.keyboard.type('Vinyl siding');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Enter');
   await expect(page.locator('[data-elev-note]')).toHaveCount(0);
 
   // Press on the thing, drag to where the words go.
@@ -67,7 +70,7 @@ test('a line, a note and a note with an arrow, drawn on E2, saved and back after
   await page.mouse.move(820, 220, { steps: 5 });
   await page.mouse.up();
   await page.keyboard.type('Stick framed wall');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Enter');
 
   await page.locator('#save').click();
   await h.waitForSaved(page);
@@ -107,7 +110,7 @@ test('POINTER: tap the thing, tap where the text goes, and the leader ends strai
   await page.mouse.click(820, 220);              // the words
   await expect(page.locator('[data-elev-note]')).toBeVisible();
   await page.keyboard.type('Fascia');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Enter');
 
   // AND THE DRAG STILL WORKS, with the same straight end.
   await page.locator('[data-note-pointer="off"]').click();
@@ -117,7 +120,7 @@ test('POINTER: tap the thing, tap where the text goes, and the leader ends strai
   await page.mouse.move(420, 220, { steps: 5 });
   await page.mouse.up();
   await page.keyboard.type('Soffit');
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+Enter');
 
   await page.locator('#save').click();
   await h.waitForSaved(page);

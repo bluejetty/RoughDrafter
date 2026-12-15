@@ -766,7 +766,10 @@ if (!window.DraftRender2D) {
       // no wall stands there, so no wall line on a sheet; only the drafter's
       // own plan shows it, dashed, to pick and switch back on.
       const G2 = typeof window !== 'undefined' ? window.DraftGeometry2D : null;
-      const wallOff = isGable && G2 && G2.roofGableOpen ? !!G2.roofGableOpen(roof, index) : false;
+      // ON PLAN OFF (jb, 14 Dec 2026): no wall line either, though the wall
+      // stands on the elevations (geometry-2d roofWallOnPlan).
+      const wallOff = isGable && G2 && (G2.roofWallOnPlan ? !G2.roofWallOnPlan(roof, index)
+        : G2.roofGableOpen ? !!G2.roofGableOpen(roof, index) : false);
       if (isGable && !wallOff && wallRing && insets[index] > 0) {
         const wa = wallRing[index], wb = wallRing[(index + 1) % count];
         const over = Array.isArray(wallOver) && Array.isArray(wallOver[index]) ? wallOver[index] : [];
@@ -1555,18 +1558,25 @@ if (!window.DraftRender2D) {
       if (len < SPAN_MIN_FT) return;
       const ux = dx / len, uz = dz / len;
       const stops = [0, len];
+      // Every column standing on the line, ends included: a run of tags
+      // never carries on past one (beamSpanRuns).
+      const postAt = [];
       posts.forEach(c => {
         const px = c.point.x - beam.start.x, pz = c.point.z - beam.start.z;
         const t = px * ux + pz * uz;
         const off = Math.abs(px * -uz + pz * ux);
-        if (off <= SPAN_COLUMN_ON_FT && t > SPAN_MIN_FT && t < len - SPAN_MIN_FT) stops.push(t);
+        if (off > SPAN_COLUMN_ON_FT || t < -SPAN_MIN_FT || t > len + SPAN_MIN_FT) return;
+        postAt.push(t);
+        if (t > SPAN_MIN_FT && t < len - SPAN_MIN_FT) stops.push(t);
       });
+      const hasPost = t => postAt.some(p => Math.abs(p - t) <= SPAN_MIN_FT);
       stops.sort((a, b) => a - b);
       const at = t => ({ x: beam.start.x + ux * t, y: beam.start.y || 0, z: beam.start.z + uz * t });
       for (let i = 1; i < stops.length; i += 1) {
         if (stops[i] - stops[i - 1] < SPAN_MIN_FT) continue;
         out.push({ beam, from: stops[i - 1], to: stops[i], start: at(stops[i - 1]), end: at(stops[i]),
-          mode: beam.mode === 'dropped' ? 'dropped' : 'flush' });
+          mode: beam.mode === 'dropped' ? 'dropped' : 'flush',
+          postAtStart: hasPost(stops[i - 1]), postAtEnd: hasPost(stops[i]) });
       }
     });
     return out;
@@ -1576,6 +1586,11 @@ if (!window.DraftRender2D) {
   // DROPPED once per beam"). Spans on one line (same axis, within 0.5' across)
   // that touch end to end and share a mode run together into one tag at the
   // run's middle; a span whose mode differs from its neighbours keeps its own.
+  // BUT NEVER ACROSS A COLUMN (jb, 14 Dec 2026: "can we split so the flush
+  // dropped can be marked btween columns (2 seperate beams)"): a column on the
+  // line ends the run, so each span between columns has its own tag and a
+  // click flips that span alone. Pieces joined with no column between still
+  // read as one.
   // A run of one is the span itself. A longer run is { beam, start, end, mode,
   // spans }, `spans` the pieces' spans it covers, which a click flips together.
   const RUN_TOUCH_FT = 0.05;
@@ -1593,6 +1608,9 @@ if (!window.DraftRender2D) {
     const out = [];
     lines.forEach(line => {
       line.items.sort((a, b) => a.lo - b.lo);
+      // A column at this point of the line, at either end of the span.
+      const atPost = (span, v) => (span.postAtStart && Math.abs(span.start[line.along] - v) <= RUN_TOUCH_FT)
+        || (span.postAtEnd && Math.abs(span.end[line.along] - v) <= RUN_TOUCH_FT);
       let run = null;
       const close = () => {
         if (!run) return;
@@ -1603,7 +1621,8 @@ if (!window.DraftRender2D) {
           spans: run.items.map(item => item.span) });
       };
       line.items.forEach(item => {
-        if (run && item.span.mode === run.mode && Math.abs(item.lo - run.hi) <= RUN_TOUCH_FT) {
+        const column = run && (run.items.some(prior => atPost(prior.span, run.hi)) || atPost(item.span, item.lo));
+        if (run && !column && item.span.mode === run.mode && Math.abs(item.lo - run.hi) <= RUN_TOUCH_FT) {
           run.items.push(item); run.hi = Math.max(run.hi, item.hi); return;
         }
         close();
@@ -5636,7 +5655,11 @@ if (!window.DraftRender2D) {
       else ctx.rect(x0, y0, boxW, boxH);
       if (note.fill) {
         ctx.save();
-        ctx.globalAlpha = alpha * Math.min(1, Math.max(0, note.fillOpacity ?? 0.85));
+        // OPAQUE WHITE (jb, 14 Dec 2026: "makes within the box OPAUQE WHITE
+        // or TRANSPARENT ... so the user can block out background lines").
+        // Solid paper: the old 85% MASK let the lines behind show through,
+        // and every MASK note reads as OPAQUE WHITE now.
+        ctx.globalAlpha = alpha;
         ctx.fillStyle = env.fillColor;
         ctx.fill();
         ctx.restore();
