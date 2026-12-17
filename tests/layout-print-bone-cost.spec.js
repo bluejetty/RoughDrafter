@@ -125,6 +125,9 @@ test('SAVE PDF writes a PDF of the ticked sheets at the paper size, takes 5 bone
   });
   await page.locator('#bone').click();
   await page.locator('[data-print-sheet="2"]').uncheck();
+  // The picture-per-sheet checks below are FLAT's; VECTOR is the default
+  // now and has its own spec (pdf-vector.spec.js).
+  await page.locator('[data-print-pdfkind="flat"]').click();
   await pdf(page).click();
   await page.waitForFunction(() => window.__pdf, null, { timeout: 60000 });
   const got = await page.evaluate(() => window.__pdf);
@@ -246,4 +249,35 @@ test('SAVE DXF takes 15 bones with the ZIP, and is refused on the status line at
   await expect(page.locator('[data-layout-status]')).not.toHaveClass(/lay-bad/);
   expect(await balance(page), 'fifteen bones for the DXF').toBe(2);
   await expect(page.locator('#bone-balance')).toHaveText('2');
+});
+
+test('B&W on the print card writes a grey PDF, about half the size of COLOUR', async ({ page }) => {
+  // jb, 16 Dec 2026: "can you shrink them without losing details". The
+  // B&W press now writes each sheet as one grey channel (pdf-writer.js).
+  await openLayout(page, boneDrawing());
+  const savePdf = async ink => {
+    await bones(page, 20);
+    await page.evaluate(() => {
+      window.__pdf = null;
+      window.__draftPdfCapture = async ({ blob }) => {
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        const text = new TextDecoder('latin1').decode(buf);
+        window.__pdf = { size: buf.length, spaces: (text.match(/\/ColorSpace \/(\w+)/g) || []) };
+      };
+    });
+    await page.locator('#bone').click();
+    await page.locator(`[data-print-ink="${ink}"]`).click();
+    await page.locator('[data-print-pdfkind="flat"]').click();   // the grey-picture press
+    await pdf(page).click();
+    await page.waitForFunction(() => window.__pdf, null, { timeout: 60000 });
+    // The backup email is offered after each PDF; close it before the next.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-backup-email]')).toHaveCount(0);
+    return page.evaluate(() => window.__pdf);
+  };
+  const colour = await savePdf('colour');
+  const bw = await savePdf('bw');
+  expect(bw.spaces.length).toBeGreaterThan(0);
+  expect(bw.spaces.every(s => s === '/ColorSpace /DeviceGray'), 'every B&W sheet grey').toBe(true);
+  expect(bw.size, 'B&W well under the COLOUR file').toBeLessThan(colour.size * 0.7);
 });
