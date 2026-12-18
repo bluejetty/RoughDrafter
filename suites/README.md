@@ -54,17 +54,70 @@ placement — so a suite stands here exactly where MODEL draws it.
   standing on his plan. A note the drafter wrote is shown but never moved.
 - SAVE .DRAFT lights up while there are changes not saved, and the browser
   asks before closing the page on them.
+- **LINE UP** (jb, on PHASE 2: *"this 1 BD sticks out a bit on the ext
+  wall"*) — CHECK lists a suite whose outside wall is within a foot of the
+  shell's but not on it (MODEL's own test, hologram.js `suiteSnap`), and
+  LINE UP slides it on. UNDO takes it back.
+
+## Putting suites down (17 Dec 2026, later)
+
+One route for all of these (`suite-plan.js` `settle`): the suite's middle
+where it was put, its outside wall lined up on the nearest exterior wall of
+the same make (MODEL's `suiteSnap`), turned to face that wall if the far one
+is nearer, slid to the nearest spot where it overlaps nothing, and clicked to
+a neighbour within 2 ft. A spot it cannot have is said; nothing is left
+behind. Each is one UNDO.
+
+- **COPY / PASTE** (Ctrl+C / Ctrl+V): PASTE, then tap the floor. Another
+  floor works; a two-storey suite keeps its floors together.
+- **DRAG FROM THE MENU**: press a type in SUITES and pull it onto a floor. A
+  tap still lights it up.
+- **CHANGE TO**: with one suite picked, a chip for every other type; it
+  becomes that type where it stood.
+- **LOOSE**: a suite pulled more than 4 ft off its wall comes loose. Let go
+  within 6 ft of an exterior wall and it goes on that wall; anywhere else it
+  is PARKED where it was let go (not on another suite), to be put on later.
+- **FLIP**: the picked suite mirrored side to side along its wall.
+
+## A compiled plan, and LOCK (17 Dec 2026, later)
+
+jb: "within Phase 1 and Phase 2 there are holograms placed ... in the
+compiled plan those are dropped off ... can we keep the multiple levels of
+holograms so the suites will also show up?" -- and PHASE 2 looked like "a
+large square building with a T inside it". Then: "phase 1 is completed so we
+should have the ability to LOCK that phase one suites in so they can't be
+moved by the user".
+
+- A suite hologram that holds suites of its own is a **BUILDING**
+  (`suite-plan.js` walk, up to `NEST_DEPTH` 3 deep). Its walls are drawn as
+  shell -- black, no rectangle round it, not a type in the menu -- with its
+  name over its top edge. That rectangle round the whole phase was the
+  "large square".
+- Its suites are pieces like any other, id `BUILDING/suite` (hologram.js's
+  own naming), placed through every hologram they sit in and their
+  levelMaps. They are counted, lit, stacked and overlap-checked with the
+  rest.
+- One inside a building **slides** along its wall. The move is written into
+  the building's copy inside this file (`localMove` turns it back through
+  the building's turn and mirror). It never comes loose. Copy, flip, change
+  type and REMOVE EXTRAS are refused there, with "open PHASE1.draft" --
+  that is where it lives. **A REFRESH of the building in MODEL brings back
+  the phase file's own places**, so a move made here has to be carried into
+  the phase file to keep it.
+- **LOCK**: `locked: true` on a hologram, saved in the .draft and kept by
+  MODEL (drawing-format.js). The BUILDINGS group locks a whole phase; the
+  LOCK button locks picked suites. A locked suite does not slide, flip,
+  change or line up, and a press on it doesn't pan. It can still be copied:
+  the copy is free. Each lock is one UNDO.
 
 ## Coming
 
-- **Stage 3** — drag a suite type from the menu onto a floor: it finds the
-  nearest place it fits, its outside wall against the shell's, and clicks
-  against a neighbour within 2 ft. **UPDATE TYPE** from a newer file of it.
-  Elevators and stairs as hologram types that move freely, not only along a
-  wall.
+- **UPDATE TYPE** from a newer file of it. Opening a phase from the site
+  file it sits in.
 
-What it writes into the drawing: a suite's place (`x`, `z`), suites taken
-out by REMOVE EXTRAS, and area notes. Everything else goes back out exactly
+What it writes into the drawing: a suite's place (`x`, `z`, its turn and
+mirror), suites added by COPY / PASTE and the menu, a suite's type by CHANGE
+TO, suites taken out by REMOVE EXTRAS, and area notes. Everything else goes back out exactly
 as it came in.
 
 ## Fast, on purpose

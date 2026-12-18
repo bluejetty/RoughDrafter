@@ -11,7 +11,7 @@
 // Run: node proto/suite-plan-harness.js
 require('./harness-args.js').noFlags();
 const path = require('path');
-const { buildDrawing } = require('./suite-planner-fixture.js');
+const { buildDrawing, buildCompiled } = require('./suite-planner-fixture.js');
 
 global.window = global;
 ['wall-types.js', 'geometry-2d.js', 'drawing-format.js', 'hologram.js', 'elevators.js', 'suites/suite-plan.js']
@@ -270,6 +270,168 @@ check('a suite slides along its ICF front: 1BD along x, and the turned, mirrored
     pcs.map(q => `${q.levelId}:${fmtBox(q.box)}`).join(' | '));
   check('its walls are drawn on both floors, the door side in two pieces (5 blocks)', pcs.every(q => q.bodies.length === 5),
     pcs.map(q => q.bodies.length).join(','));
+}
+
+// ── OFF THE WALL ───────────────────────────────────────────────────────────
+//
+// jb, PHASE 2 in the planner: "this 1 BD sticks out a bit on the ext wall".
+{
+  check('the fixture as built: every suite on its wall', plan.offWall.length === 0, JSON.stringify(plan.offWall));
+  const d = buildDrawing();
+  d.holograms[0].z = 0.5;   // h1 pulled 6" out past the front wall
+  const r = SP.read(d);
+  const o = r.offWall.find(x => x.id === 'h1');
+  check('a suite 6" off its wall is reported once, with the slide that lines it up (6" back)',
+    r.offWall.length === 1 && o && close(o.dz, -0.5, 1e-6) && close(o.dx, 0, 1e-6) && close(o.inches, 6, 1e-6),
+    JSON.stringify(r.offWall));
+  SP.lineUp(d, o);
+  check('LINE UP puts it back on the wall: z 0, nothing reported', d.holograms[0].z === 0 && SP.read(d).offWall.length === 0,
+    `${d.holograms[0].z} ${JSON.stringify(SP.read(d).offWall)}`);
+  const far = buildDrawing();
+  far.holograms[0].z = 3;   // 3' off: a suite placed away from the wall on purpose
+  check('a suite more than a foot from any wall is not called off its wall', SP.read(far).offWall.length === 0, '');
+}
+
+// ── PASTE, DROP, CHANGE TO ─────────────────────────────────────────────────
+//
+// "COPY and PASTE it in new location"; "drag a hologram from the side menu
+// and drop it into the plan"; "change a suite from one type of hologram to a
+// different kind" -- each put down lined up on the nearest exterior wall,
+// in the nearest room, clicked to a neighbour within 2 ft.
+{
+  const boxOfId = (d, id, lv) => SP.read(d).pieces.find(p => p.id === id && p.levelId === lv)?.box;
+  let d = buildDrawing();
+  let r = SP.placeCopy(d, 'h1', 3, 3, { x: 85, z: 10 });
+  check('a copy put down near the front wall stands on it, its middle where it was put: 72..98 x 0..30',
+    r.ok && boxIs(boxOfId(d, r.id, 3), 72, 98, 0, 30), `${JSON.stringify(r)} ${fmtBox(boxOfId(d, r.id, 3))}`);
+  check('the copy has its own id, from the drawing\'s counter; the file is the same suite\'s',
+    r.id === 'hologram-1' && d.nextDrawingItemId === 2 && d.holograms.at(-1).source === d.holograms[0].source && d.holograms.at(-1).name === '1BD',
+    `${r.id} ${d.nextDrawingItemId}`);
+  d = buildDrawing();
+  r = SP.placeCopy(d, 'h1', 3, 3, { x: 30, z: 50 });
+  check('put down nearer the back wall, it turns about to face it: 17..43 x 32..62, turned 180',
+    r.ok && boxIs(boxOfId(d, r.id, 3), 17, 43, 32, 62) && d.holograms.find(h => h.id === r.id).angleDeg === 180,
+    `${fmtBox(boxOfId(d, r.id, 3))} ${d.holograms.find(h => h.id === r.id)?.angleDeg}`);
+  d = buildDrawing();
+  r = SP.placeCopy(d, 'h1', 3, 3, { x: 50, z: 12 });
+  check('put down on top of h2 (40..66), it goes to the nearest room: against h2\'s far end, 66..92 -- never over it',
+    r.ok && boxIs(boxOfId(d, r.id, 3), 66, 92, 0, 30), fmtBox(boxOfId(d, r.id, 3)));
+  d = buildDrawing();
+  r = SP.placeCopy(d, 'h1', 3, 3, { x: 38.5, z: 12 });
+  check('put down within 2\' of a neighbour, it clicks to it: 37..63 would overlap; it lands against h2 or h1',
+    r.ok && (() => { const b = boxOfId(d, r.id, 3); return b && (close(b.x1, 40) || close(b.x0, 66) || close(b.x0, 36)); })(),
+    fmtBox(boxOfId(d, r.id, 3)));
+  d = buildDrawing();
+  r = SP.placeCopy(d, 'h1', 3, 5, { x: 20, z: 10 });
+  check('pasted on the 2ND FL: it stands on the 2ND FL only (levelMap 3 -> 5), 7..33 x 0..30',
+    r.ok && boxIs(boxOfId(d, r.id, 5), 7, 33, 0, 30) && !boxOfId(d, r.id, 3) && d.holograms.at(-1).levelMap['3'] === 5,
+    `${fmtBox(boxOfId(d, r.id, 5))} ${JSON.stringify(d.holograms.at(-1).levelMap)}`);
+  d = buildDrawing();
+  const n = d.holograms.length;
+  r = SP.placeCopy(d, 'h4', 5, 3, { x: 60, z: 80 });
+  check('a copy that cannot be put where asked leaves nothing behind', d.holograms.length === n + (r.ok ? 1 : 0), JSON.stringify(r));
+  // CHANGE TO
+  d = buildDrawing();
+  r = SP.changeType(d, 'h1', 'h4', 3);
+  const h1 = SP.read(d).pieces.find(p => p.id === 'h1');
+  check('h1 changed from 1BD to 2BD: the same id and floor, now 36\' wide, against h2 (4..40), not over it',
+    r.ok && h1.type === '2BD' && h1.levelId === 3 && boxIs(h1.box, 4, 40, 0, 30) && r.before.name === '1BD',
+    `${h1?.type} ${fmtBox(h1?.box)}`);
+  const restored = buildDrawing();
+  SP.changeType(restored, 'h1', 'h4', 3);
+  const at = restored.holograms.findIndex(h => h.id === 'h1');
+  restored.holograms[at] = r.before;
+  check('UNDO is the old record put back', JSON.stringify(restored.holograms[at]) === JSON.stringify(buildDrawing().holograms[0]), '');
+}
+
+// ── FLIP ───────────────────────────────────────────────────────────────────
+{
+  const d = buildDrawing();
+  const r = SP.flipSuite(d, 'h1', 3);
+  const b = SP.read(d).pieces.find(p => p.id === 'h1' && p.levelId === 3).box;
+  check('FLIP mirrors h1 side to side: flipped, still 10..36 on the front wall',
+    r.ok && d.holograms[0].flip === true && boxIs(b, 10, 36, 0, 30), `${JSON.stringify(r)} ${fmtBox(b)}`);
+  SP.putPlaces(d, [{ id: 'h1', ...r.before }]);
+  check('UNDO of a FLIP is the record as it was', JSON.stringify(d.holograms[0]) === JSON.stringify(buildDrawing().holograms[0]), '');
+}
+
+// ── A COMPILED PLAN: BUILDINGS, AND THE SUITES INSIDE THEM ────────────────
+//
+// jb, 17 Dec 2026: "can we keep the multiple levels of holograms so the
+// suites will also show up?", and PHASE 2 drawn as "a large square building
+// with a T inside it" -- one suite's rectangle round the whole phase.
+{
+  const d = buildCompiled();
+  const cp = SP.read(d);
+  const piece = (id, lv) => cp.pieces.find(p => p.id === id && p.levelId === lv);
+  check('the phases are BUILDINGS: PHASE1 holds 4 suites, PHASE2 3 (its h1 switched off inside it)',
+    cp.buildings.map(b => `${b.name}:${b.suites}`).join(',') === 'PHASE1:4,PHASE2:3', JSON.stringify(cp.buildings));
+  check('a building is not a suite type: no PHASE1 or PHASE2 in the menu, 1BD x5 and 2BD x2',
+    cp.types.map(t => `${t.type}x${t.count}`).join(',') === '1BDx5,2BDx2', cp.types.map(t => `${t.type}x${t.count}`).join(','));
+  check('a suite inside PHASE1 stands through both placements: P1/h1 at 270..300 x 10..36, marked nested',
+    boxIs(piece('P1/h1', 3)?.box, 270, 300, 10, 36) && piece('P1/h1', 3).nested && piece('P1/h1', 3).inside === 'PHASE1',
+    fmtBox(piece('P1/h1', 3)?.box));
+  check('its levelMap still counts: P1/h4 on 2ND FL at 238..268 x 60..96',
+    boxIs(piece('P1/h4', 5)?.box, 238, 268, 60, 96) && !piece('P1/h4', 3), fmtBox(piece('P1/h4', 5)?.box));
+  check('a suite switched off inside its building is left out (P2/h1); a hidden one too (h5)',
+    !cp.pieces.some(p => p.id === 'P2/h1' || p.id.endsWith('/h5')), cp.pieces.map(p => p.id).join(','));
+  check('the buildings\' walls are shell: MAIN FL has both phases\' wall bodies',
+    SP.shellBodies(d, 3).length === 2 * SP.shellBodies(buildDrawing(), 3).length, SP.shellBodies(d, 3).length);
+  check('the floors come from the buildings: 2ND FL over MAIN FL',
+    cp.storeys.map(s => s.name).join(',') === '2ND FL,MAIN FL', cp.storeys.map(s => s.name).join(','));
+  check('a stack inside each building is still found', cp.stacked.length === 2, cp.stacked.length);
+  check('the fit takes in the buildings\' walls (PHASE1\'s reach 300, PHASE2\'s 262)',
+    cp.extents && close(cp.extents.x1, 300) && close(cp.extents.z1, 262), JSON.stringify(cp.extents));
+
+  // Sliding one: written into the building's own copy, through its turn.
+  const before = piece('P1/h1', 3);
+  SP.slideSuites(d, ['P1/h1'], before.axis, 2);
+  const after = SP.read(d).pieces.find(p => p.id === 'P1/h1' && p.levelId === 3);
+  const inner = d.holograms[0].source.holograms[0];
+  check('P1/h1 slid 2\' along its wall moves 2\' on the plan, written into PHASE1\'s copy; PHASE1 itself stays',
+    close(after.box.x0 - before.box.x0, before.axis.x * 2) && close(after.box.z0 - before.box.z0, before.axis.z * 2)
+      && close(Math.hypot(inner.x - 10, inner.z), 2) && d.holograms[0].x === 300,
+    `${fmtBox(after.box)} inner ${inner.x},${inner.z}`);
+  const places = SP.placesOf(buildCompiled(), ['P1/h1']);
+  SP.putPlaces(d, places);
+  check('UNDO of a nested slide puts the inside record back', JSON.stringify(d) === JSON.stringify(buildCompiled()), '');
+
+  // A building flipped as well: the slide still goes the way it is dragged.
+  const f = buildCompiled();
+  Object.assign(f.holograms[0], { flip: true, angleDeg: 270 });
+  const fb = SP.read(f).pieces.find(p => p.id === 'P1/h1' && p.levelId === 3);
+  SP.slideSuites(f, ['P1/h1'], fb.axis, -3);
+  const fa = SP.read(f).pieces.find(p => p.id === 'P1/h1' && p.levelId === 3);
+  check('in a mirrored, turned building a slide of -3\' lands -3\' along its axis',
+    close(fa.box.x0 - fb.box.x0, -3 * fb.axis.x) && close(fa.box.z0 - fb.box.z0, -3 * fb.axis.z), `${fmtBox(fb.box)} -> ${fmtBox(fa.box)}`);
+}
+
+// ── LOCKED ───────────────────────────────────────────────────────────────
+//
+// jb: "phase 1 is completed so we should have the ability to LOCK that phase
+// one suites in so they can't be moved by the user".
+{
+  const d = buildCompiled();
+  SP.setLocked(d, 'P1', true);
+  const cp = SP.read(d);
+  check('PHASE1 locked: every suite inside it reads locked (not by itself); PHASE2\'s do not',
+    cp.pieces.filter(p => p.id.startsWith('P1/')).every(p => p.locked && !p.lockedOwn)
+      && cp.pieces.filter(p => p.id.startsWith('P2/')).every(p => !p.locked)
+      && cp.buildings[0].locked && !cp.buildings[0].lockedAbove, '');
+  SP.setLocked(d, 'P1', false);
+  check('unlocked, the flag is gone from the file (not left false)', !('locked' in d.holograms[0]), JSON.stringify(d.holograms[0].locked));
+  const one = buildDrawing();
+  SP.setLocked(one, 'h1', true);
+  const p1 = SP.read(one).pieces.find(p => p.id === 'h1');
+  check('a single suite locks by itself', p1.locked && p1.lockedOwn, '');
+  const F = window.DraftDrawingFormat;
+  const kept = F.holograms([{ ...one.holograms[0] }, { ...one.holograms[1] }]);
+  check('MODEL keeps the lock when it opens the file (drawing-format holograms), and adds none',
+    kept[0].locked === true && !('locked' in kept[1]), JSON.stringify(kept.map(h => h.locked)));
+  const off = buildDrawing();
+  off.holograms[0].z = 0.5;
+  off.holograms[0].locked = true;
+  check('a locked suite off its wall is not offered LINE UP', !SP.read(off).offWall.some(o => o.id === 'h1'), '');
 }
 
 const failed = CHECKS.filter(c => !c.ok);

@@ -105,13 +105,9 @@
   // `rect` is the rectangle holding every wall of that floor out to the
   // walls' outside faces, in the suite's own frame, then placed -- the same
   // rectangle hologram.js stands a suite's corner rings and end lines on.
-  // Only this drawing's own suites: a suite inside another hologram (a PHASE
-  // 1 shell brought in whole) is that hologram's, and moves with it.
+  // A suite inside a BUILDING (a PHASE brought in whole) is a piece too --
+  // see BUILDINGS below.
   const typeOf = holo => String(holo?.name || holo?.source?.suiteKind || 'SUITE').trim().toUpperCase() || 'SUITE';
-  const suitesOf = saved => (Array.isArray(saved?.holograms) ? saved.holograms : [])
-    .map((holo, index) => ({ holo, index }))
-    .filter(({ holo }) => holo && holo.mode === 'suite' && holo.hidden !== true
-      && holo.source && typeof holo.source === 'object');
 
   // AN ELEVATOR IN A SUITE'S FILE (elevators.js, jb 17 Dec 2026: "can we make
   // the elevator and stairs both holograms"): its shaft's walls are blocks on
@@ -125,10 +121,136 @@
       .flatMap(e => EL.wallBodies(e));
   };
   const storeyId = id => id !== null && id > 0 && id !== SITE_LEVEL_ID && id !== ROOF_LEVEL_ID;
+  // ── BUILDINGS, AND THE SUITES INSIDE THEM ────────────────────────────────
+  //
+  // jb, 17 Dec 2026, on a COMPILED PLAN (the site with PHASE 1 and PHASE 2
+  // brought in whole): "within Phase 1 and Phase 2 there are holograms placed
+  // ... but in the compiled plan those are dropped off ... can we keep the
+  // multiple levels of holograms so the suites will also show up?" -- and
+  // "phase 2 is a sidewys T, but there is extra filled in lines that make it
+  // look like a large square building with a T inside it" (it was drawn as
+  // one suite, its rectangle round the whole T).
+  //
+  // A suite hologram that holds suites of its own is a BUILDING: its walls are
+  // shell (black, no rectangle, not a type), and its suites are pieces like
+  // any other, each placed through every hologram it sits in (MODEL's own
+  // nesting, hologram.js drawn). A CHAIN is that path, outermost first; its
+  // id is the ids joined with '/', as hologram.js names a nested one.
+  const NEST_DEPTH = 3;
+  const offSet = holo => new Set((Array.isArray(holo?.hiddenInside) ? holo.hiddenInside : []).map(String));
+  const shownSuites = (list, off = new Set()) => (Array.isArray(list) ? list : [])
+    .filter(holo => holo && holo.mode === 'suite' && holo.hidden !== true
+      && holo.source && typeof holo.source === 'object' && !off.has(String(holo.id)));
+  const holdsSuites = holo => shownSuites(holo?.source?.holograms, offSet(holo)).length > 0;
+  const walk = saved => {
+    const out = [];
+    const go = (list, off, chain, depth) => shownSuites(list, off).forEach(holo => {
+      const here = [...chain, holo];
+      const building = depth < NEST_DEPTH && holdsSuites(holo);
+      out.push({ chain: here, building });
+      if (building) go(holo.source.holograms, offSet(holo), here, depth + 1);
+    });
+    go(saved?.holograms, new Set(), [], 0);
+    return out;
+  };
+  const chainId = chain => chain.map(h => String(h.id)).join('/');
+  const chainPoint = (chain, p) => chain.reduceRight((q, h) => window.DraftDrawingFormat.hologramPoint(h, q), p);
+  // Its level on this drawing: through its own levelMap, then each parent's.
+  const chainLevel = (chain, id) => {
+    let v = id;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const m = chain[i].levelMap;
+      if (m && typeof m === 'object' && Object.prototype.hasOwnProperty.call(m, String(v))) {
+        v = m[String(v)];
+        if (v == null) return null;
+      }
+    }
+    return v;
+  };
+  // The innermost file, its items on this drawing's levels (hologram.js
+  // levelsMoved, through the whole chain).
+  const chainSource = chain => {
+    if (chain.length === 1) return window.DraftHologram.levelsMoved(chain[0]);
+    const source = chain[chain.length - 1].source || {};
+    const out = { ...source };
+    Object.keys(source).forEach(key => {
+      const list = source[key];
+      if (key === 'levels' || !Array.isArray(list)) return;
+      if (!list.some(item => item && typeof item === 'object' && 'levelId' in item)) return;
+      out[key] = list.map(item => {
+        if (!item || typeof item !== 'object' || !('levelId' in item)) return item;
+        const levelId = chainLevel(chain, item.levelId);
+        return levelId == null ? null : { ...item, levelId };
+      }).filter(Boolean);
+    });
+    return out;
+  };
+  // The holograms on the path an id names, outermost first; null when gone.
+  const chainOf = (saved, id) => {
+    let list = saved?.holograms;
+    const chain = [];
+    for (const key of String(id).split('/')) {
+      const holo = (Array.isArray(list) ? list : []).find(h => h && String(h.id) === key);
+      if (!holo) return null;
+      chain.push(holo);
+      list = holo.source?.holograms;
+    }
+    return chain;
+  };
+  // A move on this drawing, as the move of a suite's x/z in the file it sits
+  // in: undone through each parent's turn and mirror, outermost first.
+  const vecInto = (holo, v) => {
+    const F = window.DraftDrawingFormat;
+    const a = F.hologramLocal(holo, v), o = F.hologramLocal(holo, { x: 0, z: 0 });
+    return { x: a.x - o.x, z: a.z - o.z };
+  };
+  const localMove = (chain, v) => chain.slice(0, -1).reduce((q, parent) => vecInto(parent, q), v);
+
+  // LOCKED (jb, 17 Dec 2026: "phase 1 is completed so we should have the
+  // ability to LOCK that phase one suites in so they can't be moved by the
+  // user"): `locked: true` on a hologram, written into the .draft. A locked
+  // building locks every suite inside it.
+  const isLocked = chain => chain.some(h => h && h.locked === true);
+  const setLocked = (saved, id, on) => {
+    const chain = chainOf(saved, id);
+    if (!chain) return false;
+    const holo = chain[chain.length - 1];
+    if (on) holo.locked = true; else delete holo.locked;
+    return true;
+  };
+  const buildingsOf = saved => {
+    const all = walk(saved);
+    return all.filter(n => n.building).map(({ chain }) => {
+      const id = chainId(chain);
+      const holo = chain[chain.length - 1];
+      return {
+        id, name: typeOf(holo), depth: chain.length,
+        locked: holo.locked === true, lockedAbove: isLocked(chain.slice(0, -1)),
+        suites: all.filter(n => !n.building && chainId(n.chain).startsWith(`${id}/`)).length,
+      };
+    });
+  };
+  // Each building's own walls (and its elevators' shafts) on a floor, placed,
+  // with the box round them for its name.
+  const buildingsOn = (saved, levelId) => walk(saved).filter(n => n.building).map(({ chain }) => {
+    const moved = chainSource(chain);
+    const walls = (Array.isArray(moved.walls) ? moved.walls : []).filter(w => isPlanWall(w) && num(w.levelId) === levelId);
+    const bodies = [...wallBodies(walls), ...elevatorBodiesOn(moved, levelId)].map(poly => poly.map(p => chainPoint(chain, p)));
+    const pts = bodies.flat();
+    if (!pts.length) return null;
+    const xs = pts.map(p => p.x), zs = pts.map(p => p.z);
+    return { id: chainId(chain), name: typeOf(chain[chain.length - 1]), locked: isLocked(chain), bodies,
+      box: { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) } };
+  }).filter(Boolean);
+  const buildingBodiesOn = (saved, levelId) => buildingsOn(saved, levelId).flatMap(b => b.bodies);
+
   const piecesOf = saved => {
-    const H = window.DraftHologram, F = window.DraftDrawingFormat, EL = window.DraftElevators;
-    return suitesOf(saved).flatMap(({ holo, index }) => {
-      const moved = H.levelsMoved(holo);
+    const EL = window.DraftElevators;
+    const top = Array.isArray(saved?.holograms) ? saved.holograms : [];
+    return walk(saved).filter(n => !n.building).flatMap(({ chain }) => {
+      const holo = chain[chain.length - 1];
+      const index = top.indexOf(chain[0]);
+      const moved = chainSource(chain);
       const byLevel = new Map();
       const on = id => { if (!byLevel.has(id)) byLevel.set(id, []); return byLevel.get(id); };
       (Array.isArray(moved.walls) ? moved.walls : []).filter(isPlanWall).forEach(w => {
@@ -138,25 +260,28 @@
       if (EL && Array.isArray(moved.elevators)) {
         EL.cleanList(moved.elevators).forEach(e => EL.floorsOf(e, moved.levels).forEach(id => { if (storeyId(id)) on(id); }));
       }
+      const nested = chain.length > 1;
       return [...byLevel].map(([levelId, walls]) => {
         // The rectangle and the wall bodies are worked in the suite's own
         // feet, where its walls' left and right faces are its own, then every
-        // point goes through the placement.
+        // point goes through the placement (and its building's, nested).
         const local = [...wallBodies(walls), ...elevatorBodiesOn(moved, levelId)];
         const pts = local.flat();
         if (pts.length < 3) return null;
         const xs = pts.map(p => p.x), zs = pts.map(p => p.z);
         const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-        const put = p => F.hologramPoint(holo, p);
+        const put = p => chainPoint(chain, p);
         const rect = [{ x: x0, z: z0 }, { x: x1, z: z0 }, { x: x1, z: z1 }, { x: x0, z: z1 }].map(put);
         const rxs = rect.map(p => p.x), rzs = rect.map(p => p.z);
         return {
-          id: String(holo.id), index, type: typeOf(holo), levelId,
+          id: chainId(chain), index, type: typeOf(holo), levelId,
           rect,
           box: { x0: Math.min(...rxs), x1: Math.max(...rxs), z0: Math.min(...rzs), z1: Math.max(...rzs) },
           bodies: local.map(poly => poly.map(put)),
           widthFt: x1 - x0, depthFt: z1 - z0,
           axis: walls.length ? slideAxis(walls, put) : { x: 1, z: 0 },
+          nested, inside: nested ? typeOf(chain[chain.length - 2]) : null,
+          locked: isLocked(chain), lockedOwn: holo.locked === true,
         };
       }).filter(Boolean);
     });
@@ -313,8 +438,10 @@
   const storeysOf = (saved, pieces = piecesOf(saved)) => {
     const levels = Array.isArray(saved?.levels) ? saved.levels : [];
     const withSuites = new Set(pieces.map(p => p.levelId));
-    const withWalls = new Set((Array.isArray(saved?.walls) ? saved.walls : []).filter(isPlanWall)
-      .map(w => num(w.levelId)).filter(id => id !== null));
+    const withWalls = new Set([
+      ...(Array.isArray(saved?.walls) ? saved.walls : []),
+      ...walk(saved).filter(n => n.building).flatMap(({ chain }) => chainSource(chain).walls || []),
+    ].filter(isPlanWall).map(w => num(w.levelId)).filter(id => id !== null));
     return levels
       .filter(l => {
         const id = num(l?.id);
@@ -326,9 +453,10 @@
       .sort((a, b) => b.elev - a.elev || b.id - a.id);
   };
 
-  // The shell's own walls on a floor, as filled bodies.
-  const shellBodies = (saved, levelId) => wallBodies((Array.isArray(saved?.walls) ? saved.walls : [])
-    .filter(w => isPlanWall(w) && num(w.levelId) === levelId));
+  // The shell's own walls on a floor, as filled bodies -- and every
+  // building's brought in whole (a PHASE in a compiled plan).
+  const shellBodies = (saved, levelId) => [...wallBodies((Array.isArray(saved?.walls) ? saved.walls : [])
+    .filter(w => isPlanWall(w) && num(w.levelId) === levelId)), ...buildingBodiesOn(saved, levelId)];
 
   // ── THE MENU'S NUMBERS ───────────────────────────────────────────────────
   //
@@ -396,10 +524,270 @@
       ...(Array.isArray(saved?.walls) ? saved.walls : []).filter(w => isPlanWall(w) && ids.has(num(w.levelId)))
         .flatMap(w => [w.start, w.end]),
       ...pieces.filter(p => ids.has(p.levelId)).flatMap(p => p.rect),
+      ...[...ids].flatMap(id => buildingBodiesOn(saved, id).flat()),
     ].filter(p => Number.isFinite(p?.x) && Number.isFinite(p?.z));
     if (!pts.length) return null;
     const xs = pts.map(p => p.x), zs = pts.map(p => p.z);
     return { x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) };
+  };
+
+  // SUITES OFF THEIR WALL. jb, on PHASE 2 in the planner: "this 1 BD
+  // sticks out a bit on the ext wall" -- 8 3/4" proud of the shell, placed so
+  // by hand before this program; and his ask from the start, "it should always
+  // drop it with the exterior wall automatically lined up with the shell
+  // exterior wall". The test is MODEL's own (hologram.js suiteSnap): a suite
+  // wall running beside a shell wall of the same thickness, its faces within
+  // a foot of lining up -- the slide that lines them up. Anything over a
+  // sixteenth is reported, with that slide, once per suite.
+  const OFF_WALL_REACH_FT = 1;
+  const OFF_WALL_MIN_FT = 1 / 192;
+  const offWallOf = (saved, pieces) => {
+    const H = window.DraftHologram;
+    if (!H?.suiteSnap) return [];
+    const out = [];
+    const seen = new Set();
+    pieces.forEach(p => {
+      if (seen.has(p.id) || p.locked) return;
+      const holo = (saved.holograms || []).find(h => h && String(h.id) === p.id);
+      if (!holo) return;
+      const snap = H.suiteSnap(saved, holo, p.levelId, OFF_WALL_REACH_FT);
+      const ft = Math.hypot(snap.x, snap.z);
+      if (ft <= OFF_WALL_MIN_FT) return;
+      seen.add(p.id);
+      out.push({ id: p.id, type: p.type, levelId: p.levelId, dx: snap.x, dz: snap.z, inches: ft * 12 });
+    });
+    return out;
+  };
+  // LINE UP: the slide onto the wall, written to the hologram's x/z.
+  const lineUp = (saved, item) => {
+    const holo = (saved.holograms || []).find(h => h && String(h.id) === String(item.id));
+    if (!holo) return false;
+    holo.x = round6((Number(holo.x) || 0) + item.dx);
+    holo.z = round6((Number(holo.z) || 0) + item.dz);
+    return true;
+  };
+
+// ── PUTTING A SUITE DOWN: PASTE, DROP FROM THE MENU, CHANGE TO ───────────
+  //
+  // jb: "able to click and drag a hologram from the side menu and drop it into
+  // the plan", "select a hologram and then COPY and PASTE it in new
+  // location", "change a suite from one type of hologram to a different
+  // kind" -- and from the first ask, "HELP out the user by finding the
+  // closest location that would be suitable to drop it ... it should always
+  // drop it with the exterior wall automatically lined up with the shell
+  // exterior wall", "if he places it within 1 or 2 feet of another suite it
+  // would 'click them together' (and NEVER overlap suite)".
+  //
+  // ONE ROUTE FOR ALL THREE (settle): stand the suite with its middle where
+  // it was put, line its outside wall up on the nearest shell wall of the
+  // same make within PLACE_REACH_FT (MODEL's own suiteSnap), slide it along
+  // that wall to the nearest spot where it overlaps nothing -- no suite, no
+  // block of the shell's walls -- and close a gap of 2 ft or less to a
+  // neighbour. A spot it cannot have is said, and nothing is left behind.
+  const PLACE_REACH_FT = 40;
+  const PLACE_SEARCH_FT = 400;
+
+  // A new hologram's id, MODEL's way (newDrawingItemId): the drawing's own
+  // counter, kept clear of every id already there.
+  const newHoloId = saved => {
+    const used = new Set((saved.holograms || []).map(h => String(h?.id)));
+    let n = Number.isInteger(saved.nextDrawingItemId) ? saved.nextDrawingItemId : 1;
+    (saved.holograms || []).forEach(h => {
+      const m = String(h?.id || '').match(/-(\d+)$/);
+      if (m) n = Math.max(n, Number(m[1]) + 1);
+    });
+    while (used.has(`hologram-${n}`)) n += 1;
+    saved.nextDrawingItemId = n + 1;
+    return `hologram-${n}`;
+  };
+
+  // The floors a hologram stands on, and how to move it to stand from
+  // another: every one of its floors shifted the same number of storeys, so
+  // a two-storey suite or an elevator keeps its floors together. null when
+  // the shift would run off the building.
+  const storeyIds = saved => storeysOf(saved, []).map(s => s.id).reverse();   // lowest first
+  const retarget = (saved, holo, fromLevel, toLevel) => {
+    const order = storeyIds(saved);
+    const shift = order.indexOf(Number(toLevel)) - order.indexOf(Number(fromLevel));
+    if (order.indexOf(Number(toLevel)) < 0 || order.indexOf(Number(fromLevel)) < 0) return null;
+    if (!shift) return holo.levelMap ? { ...holo.levelMap } : null;
+    const H = window.DraftHologram;
+    const own = new Set();
+    const src = holo.source || {};
+    Object.keys(src).forEach(k => (Array.isArray(src[k]) ? src[k] : []).forEach(item => {
+      const id = num(item?.levelId);
+      if (item && typeof item === 'object' && storeyId(id)) own.add(id);
+    }));
+    const map = {};
+    for (const id of own) {
+      const now = holo.levelMap && Object.prototype.hasOwnProperty.call(holo.levelMap, String(id)) ? holo.levelMap[String(id)] : id;
+      if (now == null) { map[id] = null; continue; }
+      const at = order.indexOf(Number(now));
+      if (at < 0 || !order[at + shift]) return null;
+      map[id] = order[at + shift];
+    }
+    void H;
+    return map;
+  };
+
+  const piecesFor = (saved, id) => piecesOf(saved).filter(p => p.id === String(id));
+  const shellBoxesFor = (saved, pieces) => shellBoxes(saved, [...new Set(pieces.map(p => p.levelId))]);
+  const centreOf = b => ({ x: (b.x0 + b.x1) / 2, z: (b.z0 + b.z1) / 2 });
+  const shiftHolo = (holo, dx, dz) => {
+    holo.x = round6((Number(holo.x) || 0) + dx);
+    holo.z = round6((Number(holo.z) || 0) + dz);
+  };
+  // Every move t along a that leaves the moving pieces overlapping nothing:
+  // the candidates are where each would just touch something, and 0.
+  const freeAlong = (saved, id) => {
+    const all = piecesOf(saved);
+    const mine = all.filter(p => p.id === String(id));
+    if (!mine.length) return null;
+    const axis = mine[0].axis;
+    const boxes = shellBoxesFor(saved, mine);
+    const lengthAlong = (b, a) => Math.abs((b.x1 - b.x0) * a.x) + Math.abs((b.z1 - b.z0) * a.z);
+    const lengthAcross = (b, a) => Math.abs((b.x1 - b.x0) * a.z) + Math.abs((b.z1 - b.z0) * a.x);
+    const blocks = [];
+    mine.forEach(m => {
+      all.filter(p => p.levelId === m.levelId && p.id !== m.id).forEach(p => {
+        const r = blockedRange(m.box, p.box, axis);
+        if (r) blocks.push(r);
+      });
+      (boxes.get(m.levelId) || []).forEach(o => {
+        const r = blockedRange(m.box, o, axis);
+        // The shell wall it runs along (lined up on it) never blocks.
+        if (!r || (r.L < 0 && r.H > 0 && lengthAlong(o, axis) >= lengthAcross(o, axis))) return;
+        blocks.push(r);
+      });
+    });
+    const free = t => blocks.every(r => !(t > r.L + 1e-9 && t < r.H - 1e-9));
+    const tries = [0, ...blocks.flatMap(r => [r.L - TOUCH_FT, r.H + TOUCH_FT])]
+      .filter(t => Math.abs(t) <= PLACE_SEARCH_FT && free(t))
+      .sort((p, q) => Math.abs(p) - Math.abs(q));
+    return tries.length ? { t: tries[0], axis } : null;
+  };
+
+  // Stand hologram `id` on floor `levelId` with its middle at `at`, then
+  // line it up, find it room and click it to a neighbour. Returns
+  // { ok: true, movedFt } or { ok: false, why }; on false nothing moved.
+  // `turn`: may it face the other way round to reach a nearer wall (a drop
+  // or a paste in the middle of a floor, nearer the far side)?
+  const settle = (saved, id, levelId, at, { turn = false, reachFt = PLACE_REACH_FT } = {}) => {
+    const holo = (saved.holograms || []).find(h => h && String(h.id) === String(id));
+    if (!holo) return { ok: false, why: 'no such suite' };
+    const before = { x: holo.x, z: holo.z, angleDeg: holo.angleDeg };
+    const undo = why => { holo.x = before.x; holo.z = before.z; holo.angleDeg = before.angleDeg; return { ok: false, why }; };
+    const H = window.DraftHologram;
+    const centreOn = () => {
+      const piece = piecesFor(saved, id).find(p => p.levelId === Number(levelId));
+      if (!piece) return false;
+      if (at) { const c = centreOf(piece.box); shiftHolo(holo, at.x - c.x, at.z - c.z); }
+      return true;
+    };
+    const snapNow = () => (H?.suiteSnap ? H.suiteSnap(saved, holo, Number(levelId), reachFt) : { x: 0, z: 0 });
+    const lined = () => Boolean(H?.suiteNear && H.suiteNear(saved, holo, Number(levelId), 0.01).some(n => n.lined));
+    if (!centreOn()) return undo('it has nothing on that floor');
+    // The nearer wall, this way round or turned about: the one that needs
+    // the shorter slide across to line up (a suite already on one wins).
+    if (turn && !lined()) {
+      const options = [0, 180].map(spin => {
+        holo.angleDeg = (((Number(before.angleDeg) || 0) + spin) % 360 + 360) % 360;
+        holo.x = before.x; holo.z = before.z;
+        centreOn();
+        const sn = snapNow();
+        const d = Math.hypot(sn.x, sn.z);
+        return { spin, d: d > 1e-9 || lined() ? d : Infinity };
+      }).sort((a, b) => a.d - b.d);
+      holo.angleDeg = (((Number(before.angleDeg) || 0) + options[0].spin) % 360 + 360) % 360;
+      holo.x = before.x; holo.z = before.z;
+      centreOn();
+    }
+    const snap = snapNow();
+    // No slide is either "already on the wall" or "no wall in reach".
+    if (Math.hypot(snap.x, snap.z) <= 1e-9
+      && !(H?.suiteNear && H.suiteNear(saved, holo, Number(levelId), 0.01).some(n => n.lined))) {
+      return undo('it is not near an exterior wall it can line up on');
+    }
+    shiftHolo(holo, snap.x, snap.z);
+    const room = freeAlong(saved, id);
+    if (!room) return undo('there is no room for it along that wall');
+    shiftHolo(holo, room.axis.x * room.t, room.axis.z * room.t);
+    // Clicked to a neighbour 2 ft or less away.
+    const pcs = piecesOf(saved);
+    const rng = slideRange(pcs, shellBoxesFor(saved, pcs.filter(p => p.id === String(id))), [String(id)], room.axis);
+    const click = settleSlide(0, rng);
+    if (Math.abs(click) > 1e-9 && Math.abs(click) <= CLICK_FT) shiftHolo(holo, room.axis.x * click, room.axis.z * click);
+    return { ok: true };
+  };
+
+  // PASTE / DROP: a copy of hologram `srcId` (as it stands on `fromLevel`)
+  // put down on `toLevel` at `at`. The copy is the drafter's suite through
+  // and through -- the same file, turn and mirror -- with its own id.
+  const placeCopy = (saved, srcId, fromLevel, toLevel, at) => {
+    const src = (saved.holograms || []).find(h => h && String(h.id) === String(srcId));
+    if (!src) return { ok: false, why: 'nothing copied' };
+    const map = retarget(saved, src, fromLevel, toLevel);
+    if (map === null && Number(fromLevel) !== Number(toLevel)) return { ok: false, why: 'it would run past the top or bottom floor' };
+    const copy = { ...src, id: newHoloId(saved) };
+    delete copy.hiddenInside;
+    if (map && Object.keys(map).length) copy.levelMap = map; else delete copy.levelMap;
+    saved.holograms.push(copy);
+    const r = settle(saved, copy.id, toLevel, at, { turn: true });
+    if (!r.ok) { saved.holograms.pop(); return r; }
+    return { ok: true, id: copy.id };
+  };
+
+  // CHANGE TO: suite `id` becomes the type `templateId` is -- its file, its
+  // middle, its layers -- standing where `id` stood, the same way round, on
+  // the same floor, then lined up and given room as anything put down is.
+  const changeType = (saved, id, templateId, levelId) => {
+    const list = saved.holograms || [];
+    const at = list.findIndex(h => h && String(h.id) === String(id));
+    const tpl = list.find(h => h && String(h.id) === String(templateId));
+    if (at < 0 || !tpl) return { ok: false, why: 'no such suite' };
+    const old = list[at];
+    const piece = piecesFor(saved, id).find(p => p.levelId === Number(levelId));
+    if (!piece) return { ok: false, why: 'it has nothing on that floor' };
+    const map = retarget(saved, tpl, (piecesFor(saved, tpl.id)[0] || {}).levelId, levelId);
+    const next = { ...tpl, id: old.id, angleDeg: old.angleDeg, flip: old.flip, x: old.x, z: old.z };
+    delete next.hiddenInside;
+    if (map && Object.keys(map).length) next.levelMap = map; else delete next.levelMap;
+    list[at] = next;
+    const r = settle(saved, old.id, levelId, centreOf(piece.box));
+    if (!r.ok) { list[at] = old; return r; }
+    return { ok: true, before: old };
+  };
+
+  // FLIP (jb: "the option to FLIP the plan the side to side direction"): the
+  // suite's handed twin -- mirrored along its wall, its outside wall still on
+  // the shell's, its middle where it was. A hologram's own `flip` mirrors
+  // across its file's x; whether that is along the wall or across it depends
+  // on how the suite was drawn, so both ways are tried -- mirrored as is,
+  // and mirrored and turned about -- and the one that stays on the same wall
+  // is kept. Then it is given room as anything put down is.
+  const flipSuite = (saved, id, levelId) => {
+    const holo = (saved.holograms || []).find(h => h && String(h.id) === String(id));
+    const piece = piecesFor(saved, id).find(p => p.levelId === Number(levelId));
+    if (!holo || !piece) return { ok: false, why: 'no such suite' };
+    const before = { x: holo.x, z: holo.z, angleDeg: holo.angleDeg, flip: holo.flip };
+    const c = centreOf(piece.box);
+    const a = piece.axis, n = { x: -a.z, z: a.x };
+    const across = b => [b.x0 * n.x + b.z0 * n.z, b.x1 * n.x + b.z1 * n.z].sort((p, q) => p - q);
+    const was = across(piece.box);
+    for (const spin of [0, 180]) {
+      Object.assign(holo, before);
+      holo.flip = before.flip !== true;
+      holo.angleDeg = (((Number(before.angleDeg) || 0) + spin) % 360 + 360) % 360;
+      const r = settle(saved, id, levelId, c, { reachFt: 2 });
+      const now = piecesFor(saved, id).find(p => p.levelId === Number(levelId));
+      if (r.ok && now) {
+        const is = across(now.box);
+        if (Math.abs(is[0] - was[0]) < 0.6 && Math.abs(is[1] - was[1]) < 0.6) return { ok: true, before };
+      }
+      Object.assign(holo, before);
+    }
+    Object.assign(holo, before);
+    return { ok: false, why: 'its mirror would not stand on the same wall' };
   };
 
   // Everything the page needs from one drawing, worked out once.
@@ -410,7 +798,9 @@
     return {
       pieces, storeys, stacked,
       types: typesOf(pieces),
+      buildings: buildingsOf(saved),
       overlaps: overlapsOf(pieces, stacked),
+      offWall: offWallOf(saved, pieces),
       extents: extentsOf(saved, storeys, pieces),
     };
   };
@@ -432,28 +822,33 @@
   // millionth of a foot, as plan-rotate.js keeps its lattice, so a suite slid
   // and slid back is the number it started as.
   const round6 = v => Math.round(v * 1e6) / 1e6;
+  // A suite inside a building moves in its building's file (as written into
+  // this drawing), its slide turned back through the building's placement.
   const slideSuites = (saved, ids, axis, t) => {
-    const want = new Set(ids.map(String));
-    (Array.isArray(saved?.holograms) ? saved.holograms : []).forEach(holo => {
-      if (!holo || !want.has(String(holo.id))) return;
-      holo.x = round6((Number(holo.x) || 0) + axis.x * t);
-      holo.z = round6((Number(holo.z) || 0) + axis.z * t);
+    [...new Set(ids.map(String))].forEach(id => {
+      const chain = chainOf(saved, id);
+      if (!chain) return;
+      const holo = chain[chain.length - 1];
+      const v = localMove(chain, { x: axis.x * t, z: axis.z * t });
+      holo.x = round6((Number(holo.x) || 0) + v.x);
+      holo.z = round6((Number(holo.z) || 0) + v.z);
     });
   };
   // Where each suite stands, to put back for UNDO.
-  const placesOf = (saved, ids) => {
-    const want = new Set(ids.map(String));
-    return (Array.isArray(saved?.holograms) ? saved.holograms : [])
-      .filter(holo => holo && want.has(String(holo.id)))
-      .map(holo => ({ id: String(holo.id), x: holo.x, z: holo.z }));
-  };
+  const placesOf = (saved, ids) => [...new Set(ids.map(String))].map(id => {
+    const chain = chainOf(saved, id);
+    const holo = chain && chain[chain.length - 1];
+    return holo ? { id, x: holo.x, z: holo.z, angleDeg: holo.angleDeg, flip: holo.flip } : null;
+  }).filter(Boolean);
   const putPlaces = (saved, places) => {
-    const by = new Map(places.map(p => [p.id, p]));
-    (Array.isArray(saved?.holograms) ? saved.holograms : []).forEach(holo => {
-      const p = holo && by.get(String(holo.id));
-      if (!p) return;
+    places.forEach(p => {
+      const chain = chainOf(saved, p.id);
+      const holo = chain && chain[chain.length - 1];
+      if (!holo) return;
       holo.x = p.x;
       holo.z = p.z;
+      if ('angleDeg' in p) holo.angleDeg = p.angleDeg;
+      if ('flip' in p) holo.flip = p.flip;
     });
   };
 
@@ -536,11 +931,13 @@
   };
 
   window.DraftSuitePlan = Object.freeze({
-    removeSuites, restoreSuites,
+    removeSuites, restoreSuites, offWallOf, lineUp, OFF_WALL_REACH_FT,
+    PLACE_REACH_FT, newHoloId, retarget, settle, placeCopy, changeType, freeAlong, flipSuite, shiftHolo,
     AREA_NAMES, areasOf, addArea, moveArea, renameArea, deleteArea, cleanAreaName,
     SITE_LEVEL_ID, ROOF_LEVEL_ID, STACK_TOL_FT, OVERLAP_SQFT, CLICK_FT, TOUCH_FT, JOIN_FT,
     wallBodies, piecesOf, storeysOf, shellBodies, shellBoxes, typesOf, stackedOf, overlapsOf, extentsOf, read,
     isLockedCopy, typeOf, slideAxis, blockedRange, slideRange, settleSlide, joinedTo,
     slideSuites, placesOf, putPlaces,
+    NEST_DEPTH, buildingsOf, buildingsOn, buildingBodiesOn, chainOf, setLocked, localMove,
   });
 })();
