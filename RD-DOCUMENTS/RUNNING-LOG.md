@@ -35,6 +35,51 @@ Guard:  the test (or harness check) that stops it coming back.
 ## Drafting
 
 ```
+2026-12-18  SUITES INSIDE A PHASE WOULD NOT COME LOOSE OR FLIP (NORTH POINT COMPILED PLAN)
+Seen:   "i can't move the suite to rest it outside the building ... and i
+        can't seperate it from the exterior wall and move it to the other
+        side and (autoflip it) to line up the ext walls".
+Cause:  by design in the first cut (PR planner-nested): a suite inside a
+        phase could only slide; the rest was refused.
+Fix:    every tool works on it, in its phase's own file and frame (scopeOf),
+        written into the phase's copy; a phase's switched-off suites are
+        out of the way. PR: planner-nested-moves.
+Guard:  proto/suite-plan-harness.js (flip, loose and land turned, park,
+        paste across phases, change to, remove extras, line up, undo);
+        tests/suite-planner-compiled.spec.js.
+```
+
+```
+2026-12-18  SUITE PLANNER FORGETS THE FILE ON F5 (NORTH POINT COMPILED PLAN)
+Seen:   "when i press F5 the file that is loaded is removed and goes to
+        empty with no file loaded".
+Cause:  the planner held the drawing only in the page; nothing kept it.
+Fix:    the open file (and whether it has unsaved changes) is kept in the
+        browser's IndexedDB after every change and opened again on a
+        reload; CLOSE puts it away. PR: planner-remember-file.
+Guard:  tests/suite-planner-compiled.spec.js (F5 keeps a slide; CLOSE
+        asks, then stays closed; OPEN FILE replaces it).
+```
+
+```
+2026-12-18  COLUMN EDGE MISSING ON THE SIDE VIEW (TIMBER)
+Seen:   "on the side view the thick line is missing in that location" --
+        the front stucco column's outside edge, from the porch roof up to
+        the cap under the 2nd floor.
+Cause:  the porch roof's little gable stands on the column's wall line,
+        past its end. The edge rule (cut-view.js carriesOn) read it as
+        covering the column's end up to its storey's plate (19'-5"),
+        though the piece stops under its rake at 8'-8 3/4", so the end
+        was taken for a wall carrying on and its line was left out. Not
+        new: the same file drew it the same way on 1 Dec.
+Fix:    a gable piece covers a neighbour's end only to its own top. PR:
+        fin-corner-gable-piece.
+Guard:  tests/fin-corner-gable-piece.spec.js on his file
+        (proto/repro-jb-timber-fin-corner.draft, address and site notes
+        taken out).
+```
+
+```
 2026-12-17  SUITES INSIDE THE PHASES MISSING IN THE PLANNER (NORTH POINT COMPILED PLAN)
 Seen:   "within Phase 1 and Phase 2 there are holograms placed ... but in
         the compiled plan those are dropped off"; PHASE 2 "look like a

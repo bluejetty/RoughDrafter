@@ -81,39 +81,73 @@ test('a compiled plan shows the phases as buildings and the suites inside them, 
   await expect(page.locator('#buildings-group')).toBeHidden();
 });
 
-test('a suite inside a phase slides along its wall, written into that phase; it never comes loose', async ({ page }) => {
+test('a suite inside a phase slides along its wall, written into that phase', async ({ page }) => {
   await openPlanner(page);
   await openFile(page, buildCompiled());
   await look(page, 285, 30);
   // PHASE1 is turned 90: its h1 slides along z. 2.5' toward h2 clicks the
   // last 1.5', as it does in PHASE1's own file (10 -> 14).
   await dragOnPlan(page, 3, { x: 285, z: 20 }, { x: 285, z: 22.5 });
-  let h = await insideH1(page);
+  const h = await insideH1(page);
   expect(h.x).toBeCloseTo(14, 6);
   expect(h.p1x).toBe(300);
   await expect(page.locator('#status')).toContainText('clicked against its neighbour');
-  // Pulled 10' across its wall: a suite in a phase stays on it.
-  await dragOnPlan(page, 3, { x: 285, z: 24 }, { x: 275, z: 24 });
-  await expect(page.locator('#status')).not.toContainText('Loose');
-  h = await insideH1(page);
-  expect(h.z).toBe(0);
   await page.keyboard.press('Control+z');
-  h = await insideH1(page);
-  expect(h.x).toBe(10);
+  expect((await insideH1(page)).x).toBe(10);
 });
 
-test('copy, flip and change-to are refused for a suite inside a phase, with where to do it', async ({ page }) => {
+// jb, 18 Dec 2026: "i can't move the suite to rest it outside the building
+// to move stuff around and then put it back in and i can't seperate it from
+// the exterior wall and move it to the other side and (autoflip it)".
+test('a suite inside a phase pulls loose: parked outside, or let go by the far wall it turns and lines up there', async ({ page }) => {
+  await openPlanner(page);
+  await openFile(page, buildCompiled());
+  await look(page, 280, 30);
+  // Out past PHASE1's front wall: parked.
+  await dragOnPlan(page, 3, { x: 285, z: 20 }, { x: 325, z: 20 });
+  await expect(page.locator('#status')).toContainText('parked');
+  let h = await insideH1(page);
+  expect(h.z).toBeCloseTo(-40, 6);
+  expect(h.p1x).toBe(300);
+  await page.keyboard.press('Control+z');
+  // To the back wall (x 238): turned about, lined up on it.
+  await dragOnPlan(page, 3, { x: 285, z: 20 }, { x: 250, z: 20 });
+  await expect(page.locator('#status')).toContainText('put on the wall there');
+  const inner = await page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms[0].source.holograms[0]);
+  expect(Number(inner.angleDeg)).toBe(180);
+  const box = await page.evaluate(() => window.DraftSuitePlanner.state.plan.pieces.find(p => p.id === 'P1/h1' && p.levelId === 3).box);
+  expect(box.x0).toBeCloseTo(238, 2);
+  expect(box.x1).toBeCloseTo(268, 2);
+});
+
+test('FLIP, COPY / PASTE and CHANGE TO work on a suite inside a phase', async ({ page }) => {
   await openPlanner(page);
   await openFile(page, buildCompiled());
   await look(page, 285, 30);
   await tap(page, 3, 285, 23);
   await expect(page.locator('#sel-said')).toContainText('1BD in PHASE1 picked');
-  await expect(page.locator('#change-to')).toBeHidden();
+  await expect(page.locator('#change-to')).toBeVisible();
   await page.locator('#flip').click();
-  await expect(page.locator('#status')).toContainText('open PHASE1.draft');
+  await expect(page.locator('#status')).toContainText('flipped side to side');
+  expect(await page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms[0].source.holograms[0].flip)).toBe(true);
+  await page.keyboard.press('Control+z');
+  // Copied, and pasted into PHASE2 where its h1 is switched off.
+  await tap(page, 3, 285, 23);
   await page.locator('#copy').click();
-  await expect(page.locator('#status')).toContainText('to copy it, open PHASE1.draft');
-  await expect(page.locator('#paste')).toBeDisabled();
+  await page.locator('#paste').click();
+  await look(page, 23, 215);
+  await tap(page, 3, 23, 215);
+  await expect(page.locator('#status')).toContainText('put down on MAIN FL');
+  const added = await page.evaluate(() => [...window.DraftSuitePlanner.state.sel][0]);
+  expect(added.startsWith('P2/')).toBe(true);
+  expect(await page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms[1].source.holograms.length)).toBe(7);
+  // CHANGE TO on the copy: it becomes a 2BD, still in PHASE2.
+  await page.locator('#change-to button[data-change-to="2BD"]').click();
+  await expect(page.locator('#status')).toContainText('changed to 2BD');
+  expect(await page.evaluate(id => window.DraftSuitePlanner.state.plan.pieces.find(p => p.id === id).type, added)).toBe('2BD');
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  expect(await page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms[1].source.holograms.length)).toBe(6);
 });
 
 test('LOCK on PHASE1 holds every suite in it; UNDO frees them; SAVE writes the lock', async ({ page }) => {
@@ -164,4 +198,101 @@ test('LOCK on picked suites in a plain building: they stay put until unlocked', 
   await expect(page.locator('#lock')).toHaveText('LOCK');
   await dragOnPlan(page, 3, { x: 20, z: 15 }, { x: 22.5, z: 15 });
   expect(await x()).toBeCloseTo(14, 6);
+});
+
+// ── THE FILE STAYS OPEN THROUGH A RELOAD (jb, 18 Dec 2026) ────────────────
+//
+// "when i press F5 the file that is loaded is removed and goes to empty ...
+// can we make it so it stays in the browser unless the user opens a new one,
+// or maybe close it out by different method" -- "or both".
+const remembered = page => page.waitForFunction(() => document.body.dataset.plannerRemembered);
+test('F5 opens the same file again, a slide not yet saved included; CLOSE puts it away for good', async ({ page }) => {
+  await openPlanner(page);
+  await openFile(page, buildCompiled());
+  await remembered(page);
+  await look(page, 285, 30);
+  await dragOnPlan(page, 3, { x: 285, z: 20 }, { x: 285, z: 22.5 });
+  expect((await insideH1(page)).x).toBeCloseTo(14, 6);
+  await page.evaluate(() => { delete document.body.dataset.plannerRemembered; });
+  await remembered(page);
+  // A reload: no question asked, the file and its slide are back.
+  await page.reload();
+  await page.waitForFunction(() => document.body.dataset.plannerLoaded === '1');
+  await expect(page.locator('#file-name')).toHaveText('COMPILED.DRAFT');
+  await expect(page.locator('#buildings li')).toHaveCount(2);
+  expect((await insideH1(page)).x).toBeCloseTo(14, 6);
+  await expect(page.locator('#status')).toContainText('opened again from last time, with your changes not yet saved');
+  await expect(page.locator('#save')).toHaveClass(/lit/);
+  // CLOSE asks about the unsaved slide; saying no keeps it open.
+  page.once('dialog', d => d.dismiss());
+  await page.locator('#close').click();
+  await expect(page.locator('#file-name')).toHaveText('COMPILED.DRAFT');
+  // Saying yes: an empty planner, and a reload stays empty.
+  page.once('dialog', d => d.accept());
+  await Promise.all([page.waitForEvent('load'), page.locator('#close').click()]);
+  await page.waitForFunction(() => document.body.dataset.plannerRecalled === '1');
+  await expect(page.locator('#drop-hint')).toBeVisible();
+  await expect(page.locator('.floor')).toHaveCount(0);
+  await expect(page.locator('#close')).toBeDisabled();
+  await page.reload();
+  await page.waitForFunction(() => document.body.dataset.plannerRecalled === '1');
+  await expect(page.locator('.floor')).toHaveCount(0);
+});
+
+test('OPEN FILE replaces the remembered one; a saved file closes without asking', async ({ page }) => {
+  await openPlanner(page);
+  await openFile(page, buildCompiled());
+  await remembered(page);
+  await page.evaluate(() => { delete document.body.dataset.plannerRemembered; });
+  await page.setInputFiles('#file', fileOf(buildDrawing(), 'PHASE1.draft'));
+  await page.waitForFunction(() => document.body.dataset.plannerRemembered);
+  await page.reload();
+  await page.waitForFunction(() => document.body.dataset.plannerLoaded === '1');
+  await expect(page.locator('#file-name')).toHaveText('PHASE1.DRAFT');
+  await expect(page.locator('#status')).not.toContainText('not yet saved');
+  let asked = false;
+  page.once('dialog', d => { asked = true; d.accept(); });
+  await Promise.all([page.waitForEvent('load'), page.locator('#close').click()]);
+  expect(asked).toBe(false);
+});
+
+// ── DELETE (jb, 18 Dec 2026) ─────────────────────────────────────────────
+//
+// "can we allow the user to select a suite/hologram and then press DELETE or
+// BACKSPACE to delete the hologram".
+test('DELETE or BACKSPACE takes the picked suites out, inside a phase too; UNDO puts them back; a locked one stays', async ({ page }) => {
+  await openPlanner(page);
+  await openFile(page, buildDrawing());
+  const ids = () => page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms.map(h => h.id).join(','));
+  const all = await ids();
+  // DELETE on h1.
+  await tap(page, 3, 20, 15);
+  await expect(page.locator('#delete-suite')).toBeEnabled();
+  await page.keyboard.press('Delete');
+  expect(await ids()).toBe(all.replace('h1,', ''));
+  await expect(page.locator('#status')).toContainText('1BD deleted');
+  await expect(page.locator('#save')).toHaveClass(/lit/);
+  await page.keyboard.press('Control+z');
+  expect(await ids()).toBe(all);
+  // The button does the same.
+  await tap(page, 3, 20, 15);
+  await page.locator('#delete-suite').click();
+  expect(await ids()).toBe(all.replace('h1,', ''));
+  await page.keyboard.press('Control+z');
+  // Locked: it stays.
+  await tap(page, 3, 20, 15);
+  await page.locator('#lock').click();
+  await page.keyboard.press('Delete');
+  expect(await ids()).toBe(all);
+  await expect(page.locator('#status')).toContainText('locked');
+  // Inside a phase, with BACKSPACE: out of PHASE1's copy, and back.
+  await openFile(page, buildCompiled());
+  await look(page, 285, 30);
+  await tap(page, 3, 285, 23);
+  await page.keyboard.press('Backspace');
+  const inner = () => page.evaluate(() => window.DraftSuitePlanner.state.saved.holograms[0].source.holograms.map(h => h.id).join(','));
+  expect(await inner()).not.toContain('h1');
+  expect(await page.evaluate(() => window.DraftSuitePlanner.state.plan.pieces.some(p => p.id === 'P1/h1'))).toBe(false);
+  await page.keyboard.press('Control+z');
+  expect(await inner()).toBe('h1,h2,h3,h4,h5,h6');
 });

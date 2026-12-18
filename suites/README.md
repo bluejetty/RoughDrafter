@@ -97,11 +97,14 @@ moved by the user".
   own naming), placed through every hologram they sit in and their
   levelMaps. They are counted, lit, stacked and overlap-checked with the
   rest.
-- One inside a building **slides** along its wall. The move is written into
-  the building's copy inside this file (`localMove` turns it back through
-  the building's turn and mirror). It never comes loose. Copy, flip, change
-  type and REMOVE EXTRAS are refused there, with "open PHASE1.draft" --
-  that is where it lives. **A REFRESH of the building in MODEL brings back
+- One inside a building does **everything** a suite of this file does
+  (18 Dec 2026, jb: "rest it outside the building ... move it to the other
+  side and (autoflip it)"): slide, pull loose and park, land on another
+  wall turned to face it, FLIP, COPY / PASTE (into whichever building the
+  spot is in), CHANGE TO, REMOVE EXTRAS, LINE UP. Each is worked in that
+  building's own file (`suite-plan.js` scopeOf: its walls, suites, floors
+  and frame), with the suites it switches off (hiddenInside) out of the
+  way, and written into the building's copy inside this file. **A REFRESH of the building in MODEL brings back
   the phase file's own places**, so a move made here has to be carried into
   the phase file to keep it.
 - **LOCK**: `locked: true` on a hologram, saved in the .draft and kept by
@@ -109,6 +112,26 @@ moved by the user".
   LOCK button locks picked suites. A locked suite does not slide, flip,
   change or line up, and a press on it doesn't pan. It can still be copied:
   the copy is free. Each lock is one UNDO.
+
+## The file stays open through a reload (18 Dec 2026)
+
+jb: "when i press F5 the file that is loaded is removed ... can we make it so
+it stays in the browser unless the user opens a new one, or maybe close it
+out by different method" -- "or both". The open drawing, its name and
+whether it has changes not saved to a file are kept in this browser
+(IndexedDB `draft-suite-planner`, its own database, not MODEL's store),
+written a quarter second after every change. A reload opens it again and
+says so; OPEN FILE replaces it; **CLOSE** forgets it, asking first when
+there are changes not saved to a file. UNDO's history is not kept. The
+leave-the-page warning now only comes when the browser could not keep it.
+
+## DELETE (18 Dec 2026)
+
+jb: "allow the user to select a suite/hologram and then press DELETE or
+BACKSPACE to delete the hologram". The picked suites come out of the file
+(out of their phase's copy, inside one) on DELETE, BACKSPACE or the DELETE
+button in MOVE; one UNDO puts them all back where they were. A locked suite
+is refused. An AREA picked takes the key first, as before.
 
 ## Coming
 

@@ -365,7 +365,7 @@
         // PULLED OFF THE WALL (jb: "bring it outside the suite and just place
         // it floating in air so they can move stuff around"): more than
         // LOOSE_FT across the wall and it comes loose, to go anywhere.
-        if (!state.drag.free && !state.drag.nested && Math.abs(dx * -a.z + dz * a.x) > LOOSE_FT) state.drag.free = true;
+        if (!state.drag.free && Math.abs(dx * -a.z + dz * a.x) > LOOSE_FT) state.drag.free = true;
         if (state.drag.free) {
           state.drag.dx = Math.round(dx * 24) / 24;
           state.drag.dz = Math.round(dz * 24) / 24;
@@ -441,11 +441,12 @@
 
   const pieceById = id => state.plan.pieces.find(p => p.id === id);
 
-  // WHAT A LOCKED OR NESTED SUITE REFUSES. A LOCKED one does nothing (jb:
-  // "LOCK that phase one suites in so they can't be moved by the user"). One
-  // inside a BUILDING (a PHASE in a compiled plan) slides along its wall and
-  // locks; copying, flipping, changing it or pulling it loose is done in that
-  // building's own file, where it lives.
+  // WHAT A LOCKED SUITE REFUSES: everything that moves it (jb: "LOCK that
+  // phase one suites in so they can't be moved by the user"). One inside a
+  // BUILDING (a PHASE in a compiled plan) does all a suite of this file does
+  // (jb, 18 Dec 2026: "rest it outside the building ... move it to the other
+  // side and (autoflip it)"), worked in that building's own file
+  // (suite-plan.js scopeOf).
   const lockedWhy = p => (p.lockedOwn ? `${p.type} is locked — press LOCK again to unlock it.`
     : `${p.type} is in ${p.inside || 'a building'}, which is locked — unlock it under BUILDINGS.`);
   const refuse = (ids, what) => {
@@ -453,7 +454,6 @@
       const p = pieceById(id);
       if (!p) continue;
       if (p.locked) return lockedWhy(p);
-      if (what !== 'move' && p.nested) return `${p.type} is inside ${p.inside}: it slides here, but to ${what} it, open ${p.inside}.draft.`;
     }
     return null;
   };
@@ -479,6 +479,7 @@
     $('copy').disabled = n !== 1;
     $('flip').disabled = n !== 1;
     $('lock').disabled = !n;
+    $('delete-suite').disabled = !n;
     const picked = [...state.sel].map(pieceById).filter(Boolean);
     $('lock').textContent = picked.length && picked.every(p => p.lockedOwn) ? 'UNLOCK' : 'LOCK';
     $('lock').classList.toggle('lit', picked.length > 0 && picked.every(p => p.locked));
@@ -498,7 +499,7 @@
   // nothing, clicked to a neighbour within 2 ft. Each is one UNDO.
 
   // A suite of each type to copy from: the first of it on any floor.
-  const templateOf = type => state.plan.pieces.find(p => p.type === type && !p.nested) || null;
+  const templateOf = type => state.plan.pieces.find(p => p.type === type && !p.nested) || state.plan.pieces.find(p => p.type === type) || null;
 
   const copyPicked = () => {
     if (state.sel.size !== 1) return;
@@ -506,8 +507,7 @@
     const piece = state.plan.pieces.find(p => p.id === id && (state.selLevel == null || p.levelId === state.selLevel))
       || pieceById(id);
     if (!piece) return;
-    // A locked suite copies (the copy is free); one inside a building does not.
-    if (piece.nested) { setStatus(`${piece.type} is inside ${piece.inside}: to copy it, open ${piece.inside}.draft.`, true); return; }
+    // A locked suite copies: the copy is free.
     state.copied = { id, levelId: piece.levelId, type: piece.type };
     syncMove();
     setStatus(`${piece.type} copied. Press PASTE (Ctrl+V), then tap the floor where the copy goes.`);
@@ -542,7 +542,7 @@
     if (!host) return;
     host.textContent = '';
     const pickedOne = state.plan && state.sel.size === 1 ? pieceById([...state.sel][0]) : null;
-    const one = pickedOne && !pickedOne.locked && !pickedOne.nested ? pickedOne : null;
+    const one = pickedOne && !pickedOne.locked ? pickedOne : null;
     host.hidden = !one;
     if (!one) return;
     const label = document.createElement('span');
@@ -612,7 +612,6 @@
     const el = under && under.closest('.floor');
     const pane = el && state.panes.find(p => p.el === el);
     const tpl = templateOf(d.type);
-    if (pane && !tpl) { setStatus(`Every ${d.type} here is inside a building: open its own file to add one there.`, true); return; }
     if (!pane || !tpl) { setStatus(`Drop the ${d.type} on a floor.`); return; }
     const r = pane.canvas.getBoundingClientRect();
     putDown(pane, { x: e.clientX - r.left, y: e.clientY - r.top }, { id: tpl.id, levelId: tpl.levelId, type: d.type });
@@ -627,7 +626,7 @@
     const why = refuse(ids, 'move');
     if (why) { setStatus(why, true); return false; }
     const range = SP.slideRange(state.plan.pieces, state.shellBoxes, ids, hit.axis);
-    state.drag = { ids, axis: hit.axis, range, t: 0, nested: ids.some(id => pieceById(id)?.nested) };
+    state.drag = { ids, axis: hit.axis, range, t: 0 };
     return true;
   };
 
@@ -667,10 +666,7 @@
     state.drag = null;
     if (Math.hypot(d.dx, d.dz) < 1e-6) { redraw(); return; }
     state.undo.push({ kind: 'move', places: SP.placesOf(state.saved, d.ids) });
-    d.ids.forEach(id => {
-      const h = state.saved.holograms.find(x => String(x.id) === id);
-      if (h) SP.shiftHolo(h, d.dx, d.dz);
-    });
+    d.ids.forEach(id => SP.moveBy(state.saved, id, { x: d.dx, z: d.dz }));
     const level = d.pane ? d.pane.levelId : null;
     let said = '';
     if (d.ids.length === 1 && level != null) {
@@ -760,6 +756,7 @@
   // second at most, and only on letting go), keep the view, the lit types and
   // what is picked.
   const refresh = () => {
+    remember();
     state.plan = SP.read(state.saved);
     state.panes.forEach(p => { p.stacked = state.plan.stacked.filter(g => g.levelId === p.levelId); });
     const ids = new Set(state.plan.pieces.map(p => p.id));
@@ -784,12 +781,8 @@
     if (step.kind === 'move') SP.putPlaces(state.saved, step.places);
     else if (step.kind === 'remove') SP.restoreSuites(state.saved, step.removed);
     else if (step.kind === 'lock') step.was.forEach(w => SP.setLocked(state.saved, w.id, w.on));
-    else if (step.kind === 'added') {
-      state.saved.holograms = (state.saved.holograms || []).filter(h => !(h && String(h.id) === step.id));
-    } else if (step.kind === 'holo') {
-      const at = (state.saved.holograms || []).findIndex(h => h && String(h.id) === step.id);
-      if (at >= 0) state.saved.holograms[at] = step.before;
-    } else if (step.kind === 'notes') {
+    else if (step.kind === 'added') SP.removeHolo(state.saved, step.id);
+    else if (step.kind === 'holo') SP.replaceHolo(state.saved, step.id, step.before); else if (step.kind === 'notes') {
       state.saved.notes = step.notes;
       if (!state.saved.notes.some(n => n && n.id === state.areaSel)) state.areaSel = null;
       syncAreas();
@@ -797,6 +790,25 @@
     state.unsaved = true;
     refresh();
     setStatus('Undone.');
+  };
+
+  // DELETE (jb, 18 Dec 2026: "allow the user to select a suite/hologram and
+  // then press DELETE or BACKSPACE to delete the hologram"): the picked
+  // suites come out of the file -- out of their phase's copy, inside one --
+  // and one UNDO puts them all back. A locked one stays.
+  const deleteSuites = () => {
+    const ids = [...state.sel];
+    if (!ids.length) return;
+    const why = refuse(ids, 'delete');
+    if (why) { setStatus(why, true); return; }
+    const picked = ids.map(pieceById).filter(Boolean);
+    const removed = SP.removeSuites(state.saved, ids);
+    if (!removed.length) return;
+    state.undo.push({ kind: 'remove', removed });
+    state.sel = new Set();
+    changed();
+    const what = removed.length === 1 ? (picked[0]?.type || 'Suite') : `${removed.length} suites`;
+    setStatus(`${what} deleted. UNDO (Ctrl+Z) puts ${removed.length === 1 ? 'it' : 'them'} back.`);
   };
 
   // REMOVE EXTRAS on a stacked group: the copies under the first come out.
@@ -831,7 +843,7 @@
     state.areaArmed = null;
     if (!note) { syncAreas(); return; }
     state.undo.push(step);
-    state.unsaved = true;
+    state.unsaved = true; remember();
     state.areaSel = note.id;
     syncAreas();
     syncMove();
@@ -851,7 +863,7 @@
     const step = notesBefore();
     if (SP.moveArea(state.saved, d.id, d.at)) {
       state.undo.push(step);
-      state.unsaved = true;
+      state.unsaved = true; remember();
       syncMove();
     }
     redraw();
@@ -864,7 +876,7 @@
     const step = notesBefore();
     if (SP.renameArea(state.saved, note.id, name)) {
       state.undo.push(step);
-      state.unsaved = true;
+      state.unsaved = true; remember();
       syncMove();
       redraw();
     }
@@ -874,7 +886,7 @@
     const step = notesBefore();
     if (SP.deleteArea(state.saved, state.areaSel)) {
       state.undo.push(step);
-      state.unsaved = true;
+      state.unsaved = true; remember();
       state.areaSel = null;
       syncAreas();
       syncMove();
@@ -1055,8 +1067,8 @@
       rm.textContent = 'REMOVE EXTRAS';
       rm.title = `Take the ${g.count - 1} hidden ${g.type}${g.count > 2 ? 's' : ''} out, keeping the one on top (UNDO puts them back)`;
       rm.addEventListener('click', () => removeExtras(g));
-      // Inside a building or locked, the copies are taken out in its own file.
-      const fixed = g.ids.some(id => { const q = pieceById(id); return q && (q.nested || q.locked); });
+      // Locked, the copies stay.
+      const fixed = g.ids.some(id => { const q = pieceById(id); return q && q.locked; });
       add(`${g.count} × ${g.type} stacked in one spot on ${levelName(g.levelId)}`, g.levelId, g.ids, fixed ? null : rm);
     });
     // A SUITE OFF ITS WALL, with LINE UP to put it on (UNDO takes it back).
@@ -1098,6 +1110,59 @@
     return { saved: JSON.parse(await file.text()), name: file.name };
   };
 
+  // ── THE FILE STAYS OPEN THROUGH A RELOAD ─────────────────────────────────
+  //
+  // jb, 18 Dec 2026: "when i press F5 the file that is loaded is removed and
+  // goes to empty with no file loaded... can we make it so it stays in the
+  // browser unless the user opens a new one, or maybe close it out by
+  // different method" -- "or both". The open drawing, its name and whether it
+  // has changes not saved to a file are kept in this browser (IndexedDB, its
+  // own little database: a compiled plan is several MB, past what
+  // localStorage holds), written after every change. A reload opens it again;
+  // OPEN FILE replaces it; CLOSE forgets it. UNDO's history is not kept.
+  const MEMORY_DB = 'draft-suite-planner';
+  const memoryDb = () => new Promise((resolve, reject) => {
+    if (!window.indexedDB) { reject(new Error('no IndexedDB')); return; }
+    const req = indexedDB.open(MEMORY_DB, 1);
+    req.onupgradeneeded = () => { req.result.createObjectStore('open'); };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('blocked'));
+  });
+  const memoryDo = async (mode, run) => {
+    const db = await memoryDb();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('open', mode);
+        const req = run(tx.objectStore('open'));
+        tx.oncomplete = () => resolve(req && req.result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  };
+  let rememberTimer = null;
+  state.remembered = false;
+  const rememberNow = async () => {
+    clearTimeout(rememberTimer);
+    rememberTimer = null;
+    if (!state.saved) return;
+    try {
+      await memoryDo('readwrite', st => st.put({ name: state.name, saved: state.saved, unsaved: state.unsaved, at: Date.now() }, 'last'));
+      state.remembered = true;
+    } catch (err) { state.remembered = false; }
+    document.body.dataset.plannerRemembered = String(Date.now());
+  };
+  const remember = () => { clearTimeout(rememberTimer); rememberTimer = setTimeout(rememberNow, 250); };
+  const forget = async () => {
+    clearTimeout(rememberTimer);
+    rememberTimer = null;
+    try { await memoryDo('readwrite', st => st.delete('last')); } catch (err) { /* nothing kept */ }
+  };
+  const recall = async () => {
+    try { return await memoryDo('readonly', st => st.get('last')); } catch (err) { return null; }
+  };
+
   const openFile = async file => {
     if (!file) return;
     setStatus(`Opening ${file.name}…`);
@@ -1117,7 +1182,7 @@
     loadDrawing(got.saved, got.name);
   };
 
-  const loadDrawing = (saved, name) => {
+  const loadDrawing = (saved, name, opts = {}) => {
     state.saved = saved;
     state.name = /\.(draft|json)$/i.test(name) ? name.replace(/\.json$/i, '.draft') : `${name}.draft`;
     state.plan = SP.read(saved);
@@ -1149,14 +1214,27 @@
     $('help').hidden = false;
     if (!state.plan.storeys.length) setStatus('This file has no floors with walls or suites to show.', true);
     else setStatus(summary());
+    $('close').disabled = false;
+    if (opts.unsaved) { state.unsaved = true; syncMove(); }
+    remember();
     requestAnimationFrame(() => { fit(); document.body.dataset.plannerLoaded = '1'; });
+  };
+
+  // CLOSE: the file put away, and forgotten by this browser. Changes not
+  // saved to a file are asked about first.
+  const closeFile = async () => {
+    if (!state.saved) return;
+    if (state.unsaved && !window.confirm(`${state.name.toUpperCase()} has changes not saved to a file. Close it anyway? (SAVE .DRAFT keeps them.)`)) return;
+    state.unsaved = false;
+    await forget();
+    location.reload();
   };
 
   // ── SAVE .DRAFT, OPEN IN 3D ──────────────────────────────────────────────
 
   // The drawing goes out as it came in, but for what this page changes: a
   // suite's place (x, z), and suites taken out by REMOVE EXTRAS.
-  const saved = () => { state.unsaved = false; syncMove(); };
+  const saved = () => { state.unsaved = false; syncMove(); remember(); };
   const save = async () => {
     if (!state.saved) return;
     const text = JSON.stringify(state.saved);
@@ -1237,6 +1315,7 @@
   $('undo').addEventListener('click', undo);
   $('area-rename').addEventListener('click', renamePicked);
   $('area-delete').addEventListener('click', deletePicked);
+  $('delete-suite').addEventListener('click', deleteSuites);
   buildAreaNames();
   syncAreas();
 
@@ -1247,6 +1326,7 @@
     else if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V') && state.copied) { e.preventDefault(); armPaste(true); }
     else if (e.key === 'f' || e.key === 'F') fit();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && state.areaSel != null) { e.preventDefault(); deletePicked(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && state.sel.size) { e.preventDefault(); deleteSuites(); }
     else if (e.key === 'Escape') {
       if (state.pasteArmed) { armPaste(false); setStatus(summary()); }
       else if (state.areaArmed) armArea(null);
@@ -1257,16 +1337,25 @@
     }
   });
   window.addEventListener('resize', redraw);
-  // Moved suites not saved: the browser asks before the page goes.
+  // Moved suites not saved: the browser asks before the page goes -- only
+  // when this browser could not keep them (a reload opens them again), or a
+  // change is still waiting to be written.
   window.addEventListener('beforeunload', e => {
-    if (!state.unsaved) return;
+    if (!state.unsaved || (state.remembered && !rememberTimer)) return;
     e.preventDefault();
     e.returnValue = '';
   });
 
   setStatus('Open the building\'s .draft to see its suites.');
   syncMove();
-  window.DraftSuitePlanner = { state, openFile, loadDrawing, fit, showOne, redraw, pick, undo, toS: (levelId, p) => {
+  $('close').addEventListener('click', closeFile);
+  const ready = recall().then(last => {
+    if (last && last.saved && Array.isArray(last.saved.levels) && !state.saved) {
+      loadDrawing(last.saved, last.name || 'BUILDING.draft', { unsaved: last.unsaved === true });
+      setStatus(`${state.name.toUpperCase()} opened again from last time${last.unsaved ? ', with your changes not yet saved to a file — SAVE .DRAFT keeps them' : ''}. CLOSE puts it away.`);
+    }
+  }).finally(() => { document.body.dataset.plannerRecalled = '1'; });
+  window.DraftSuitePlanner = { state, openFile, loadDrawing, closeFile, ready, fit, showOne, redraw, pick, undo, toS: (levelId, p) => {
     const pane = state.panes.find(q => q.levelId === levelId);
     return pane ? toS(pane, p) : null;
   } };

@@ -151,6 +151,7 @@
         <input id="file" type="file" accept=".draft,.zip,.json,application/json,application/zip" hidden />
         <button id="save" type="button" title="Save the building as a .draft on this computer, to send to your drafter" disabled>SAVE .DRAFT</button>
         <button id="open-3d" type="button" title="See the building in 3D in a new tab (viewing is free)" disabled>OPEN IN 3D</button>
+        <button id="close" type="button" title="Put this file away. This browser keeps the open file through a reload until it is closed or another is opened" disabled>CLOSE</button>
       </span>
       <span class="grp" role="group" aria-label="View" id="view-group">
         <span class="gl">VIEW</span>
@@ -182,6 +183,7 @@
         <button id="paste" type="button" title="Put a copy down: press, then tap the floor where it goes (Ctrl+V)" disabled>PASTE</button>
         <button id="flip" type="button" title="Mirror the picked suite side to side, along its wall" disabled>FLIP</button>
         <button id="lock" type="button" title="Lock the picked suites so they cannot be moved (press again to unlock)" disabled>LOCK</button>
+        <button id="delete-suite" type="button" title="Delete the picked suites (Delete or Backspace); UNDO puts them back" disabled>DELETE</button>
         <div id="change-to" hidden></div>
       </span>
       <!-- AREAS (jb: "leave a space with no suite and then mark it 'nurse
