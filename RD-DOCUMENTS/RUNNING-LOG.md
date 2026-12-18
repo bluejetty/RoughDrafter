@@ -35,6 +35,35 @@ Guard:  the test (or harness check) that stops it coming back.
 ## Drafting
 
 ```
+2026-12-18  SAVE AS ON A SHELF SAVED THE WHOLE PLAN OVER A SUITE (1BDEN)
+Seen:   "i accidentaly saved over my 1BDEN plan with a full plan" -- "i
+        pressed the SAVE AS upper right" instead of SAVE SHELF.
+Cause:  SAVE AS always writes the whole drawing, whatever the sheet shows;
+        standing on a shelf, the name typed was the shelf's file.
+Fix:    SAVE AS on a shelf (in a drawing with floors) now asks first:
+        SAVE THIS SHELF -- NAME (lit, the default), SAVE THE WHOLE DRAWING,
+        or CANCEL. PR: save-as-shelf-ask.
+Guard:  tests/save-as-shelf-ask.spec.js; model-html-gestures declares the
+        three new buttons.
+```
+
+```
+2026-12-18  FRONT COLUMN'S UPPER PIECE NOT SHOWING (TIMBER)
+Seen:   "the side thick line has returned but the front view column not
+        showing still" -- on E1 the left stucco column stopped at the porch
+        beam; above it the gable wall showed through.
+Cause:  the rule that hides a face behind a nearer one (cut-view.js
+        faceHidden) asked the porch roof's little front gable piece for its
+        storey's plate (19'-5"), though the piece stops at 8'-6", so it
+        "hid" the column's whole upper piece. The right column escaped only
+        because it is drawn a quarter degree off square. Same mistake as the
+        side view's (2026-12-18 COLUMN EDGE MISSING, carriesOn).
+Fix:    a gable piece hides only up to its own top. PR: fin-front-gable-piece.
+Guard:  tests/fin-corner-gable-piece.spec.js (front view, both upper
+        column pieces outlined to their top).
+```
+
+```
 2026-12-18  SUITES INSIDE A PHASE WOULD NOT COME LOOSE OR FLIP (NORTH POINT COMPILED PLAN)
 Seen:   "i can't move the suite to rest it outside the building ... and i
         can't seperate it from the exterior wall and move it to the other
