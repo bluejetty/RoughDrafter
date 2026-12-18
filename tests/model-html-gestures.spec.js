@@ -727,6 +727,14 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // TAKE OVER AND SAVE ONLINE (jb, 1 Dec 2026): the banner's TAKE
             // OVER, repeated in the card when another tab has the drawing.
             'online-take-over',
+            // ROUGH-BINDER (jb, 18 Dec 2026, model/38): SAVE AS's SAVE TO
+            // BINDER, ONLINE's BINDER tab and the binder card's presses. They
+            // send or open the drawing as SAVE AS, ONLINE and OPEN do and
+            // author nothing, so no absence row moves.
+            'save-as-binder', 'online-mode-binder', 'binder-save', 'binder-save-anyway',
+            // SAVE AS's FOLDER name, copied (18 Dec 2026).
+            'save-as-folder-copy',
+            'binder-cancel', 'binder-refresh',
             // SAVE AS ON A SHELF ASKS WHICH (jb, 18 Dec 2026: "make a prompt so
             // the user doesn't get confused as to what he's saving"): this
             // shelf, the whole drawing, or neither. Both write a file and
@@ -1254,6 +1262,8 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // A way out, like the page row; it authors nothing.
             'Rough Drafter — entry page',
             'CLICK HERE TO GO OVER THE CONSTRUCTION DETAILS / SECTIONS FOR YOUR PROJECT',
+            // The binder card's way to the binder page, in a new tab (model/38).
+            'OPEN BINDER',
           ].sort(),
           // DIM SCALE beside AUTO DIMS / HAND DIMS (Movie, 25 Oct): how big
           // the dimension figures are -- the LAYOUT sheet's scale or one he
@@ -1295,8 +1305,14 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
           // AND THE LESSON'S "Don't show this again" tick, a setting.
           inputs: ['size-w', 'size-d', 'frozen-length', 'frozen-angle',
             'file-input', 'save-as-name', 'garage-lesson-off',
+            // SAVE AS's OWNER and ADDRESS boxes, in the file name (18 Dec 2026).
+            'save-as-owner', 'save-as-address', 'save-as-start',
             // The ONLINE card's name, password and "remember" tick (28 Nov 2026).
             'online-name', 'online-password', 'online-remember',
+            // The binder card's job, file name, password and tick, and SAVE
+            // SHELF's "to the binder" tick and job (model/38, 18 Dec 2026).
+            'binder-job', 'binder-file', 'binder-password', 'binder-remember',
+            'shelf-to-binder', 'shelf-binder-job',
             // THE LENGTH HINT'S "DON'T SHOW THIS AGAIN" (12 Oct), the same
             // kind of switch as the garage lesson's: it puts a note away and
             // authors nothing.
