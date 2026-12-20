@@ -2620,12 +2620,14 @@
     return {
       hatch: R?.shapeHatchOf?.(raw.hatch) ? String(raw.hatch) : null,
       style: LS?.styleOf?.(raw.style) ? String(raw.style) : null,
+      hatchColor: /^#[0-9a-f]{6}$/i.test(String(raw.hatchColor ?? '')) ? String(raw.hatchColor).toLowerCase() : null,
     };
   })();
   // What a new shape is born with: nothing unless a chip was picked.
   const shapeStyleDefaults = () => ({
     ...(shapeDefaults.hatch ? { hatch: shapeDefaults.hatch } : {}),
     ...(shapeDefaults.style ? { style: shapeDefaults.style } : {}),
+    ...(shapeDefaults.hatchColor ? { hatchColor: shapeDefaults.hatchColor } : {}),
   });
   const keepShapeDefaults = () => {
     try {
@@ -2647,10 +2649,11 @@
       shape.layer = shape.layer === 'no-draft' ? 'no-draft' : (shape.flooring ? 'A-FL-FLOORING' : 'SHAPE');
     });
     undoStack.push({ kind: 'props', edits });
-    if ('hatch' in patch || 'style' in patch) {
+    if ('hatch' in patch || 'style' in patch || 'hatchColor' in patch) {
       shapeDefaults = { ...shapeDefaults,
         ...('hatch' in patch ? { hatch: patch.hatch ?? null } : {}),
-        ...('style' in patch ? { style: patch.style ?? null } : {}) };
+        ...('style' in patch ? { style: patch.style ?? null } : {}),
+        ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}) };
       keepShapeDefaults();
     }
     markDirty();
@@ -2776,6 +2779,47 @@
     }
     return wrap;
   };
+  // HATCH COLOUR (jb, 20 Dec 2026: "a seperate PROP. for it so the color of
+  // the hatch can be changes seperate from the hatch type"): the colour of a
+  // patterned hatch's marks -- CONC, GRASS, DOTS, the finishes. A picker
+  // that previews as it drags and writes one undo on release (as the LINE's
+  // COLOUR does), and BLACK to hand the marks back to black ink.
+  const hatchColourRow = (items, write, title) => {
+    const frag = document.createDocumentFragment();
+    frag.append(title('HATCH COLOUR'));
+    const row = document.createElement('div');
+    row.className = 'chip-row';
+    const first = items[0]?.hatchColor ?? null;
+    const now = items.every(it => (it.hatchColor ?? null) === first) ? first : undefined;
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.dataset.shapeHatchColor = '';
+    pick.value = now || '#000000';
+    pick.title = 'Hatch colour';
+    let preview = null;
+    pick.addEventListener('input', () => {
+      if (!preview) preview = items.map(it => [it, it.hatchColor ?? null]);
+      items.forEach(it => { it.hatchColor = pick.value.toLowerCase(); });
+      paint();
+    });
+    pick.addEventListener('change', () => {
+      if (preview) { preview.forEach(([it, was]) => { if (was == null) delete it.hatchColor; else it.hatchColor = was; }); preview = null; }
+      write({ hatchColor: pick.value.toLowerCase() === '#000000' ? null : pick.value.toLowerCase() });
+    });
+    row.append(pick);
+    const black = document.createElement('button');
+    black.type = 'button';
+    black.className = 'sel-chip';
+    black.dataset.shapeHatchColorBlack = '';
+    black.textContent = 'BLACK';
+    black.title = 'Black hatch marks';
+    black.setAttribute('aria-pressed', String(now === null));
+    black.classList.toggle('lit', now === null);
+    black.addEventListener('click', () => write({ hatchColor: null }));
+    row.append(black);
+    frag.append(row);
+    return frag;
+  };
   const shapePropsNode = shapes => {
     const R = window.DraftRender2D, LS = window.DraftLineStyles;
     const FMT = window.DraftDrawingFormat;
@@ -2896,6 +2940,7 @@
         }));
       });
       box.append(hatchRow);
+      box.append(hatchColourRow(shapes, patch => writeShapeProps(shapes, patch), title));
     }
     // LINETYPE: the outline's dash, from the four a LINE can wear. A shape
     // with none is DASHED, which is what it has always drawn as.
@@ -2924,6 +2969,7 @@
   const elevShapeDefaults = () => ({
     ...(shapeDefaults.hatch ? { hatch: shapeDefaults.hatch } : {}),
     ...(shapeDefaults.style ? { style: shapeDefaults.style } : {}),
+    ...(shapeDefaults.hatchColor ? { hatchColor: shapeDefaults.hatchColor } : {}),
   });
   const writeElevShapeProps = (mark, patch) => {
     const edits = [{ item: mark, before: { ...mark } }];
@@ -2933,7 +2979,8 @@
     undoStack.push({ kind: 'props', edits });
     shapeDefaults = { ...shapeDefaults,
       ...('hatch' in patch ? { hatch: patch.hatch ?? null } : {}),
-      ...('style' in patch ? { style: patch.style ?? null } : {}) };
+      ...('style' in patch ? { style: patch.style ?? null } : {}),
+      ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}) };
     keepShapeDefaults();
     markDirty();
     showElevMarkProps();
@@ -2970,6 +3017,7 @@
           () => writeElevShapeProps(mark, { hatch: h.id })));
       });
       box.append(row);
+      box.append(hatchColourRow([mark], patch => writeElevShapeProps(mark, patch), title));
     }
     if (LS?.STYLES) {
       box.append(title('LINETYPE'));
@@ -3866,14 +3914,17 @@
     let flightRows;
     if (!split) {
       flightRows = [take('risers'), tag(take('width'), 'w-all', 'WIDTH (IN)'),
-        tag(take('shift 1'), 'sh-0'), take('match stack')];
+        take('fixed 1'), tag(take('shift 1'), 'sh-0'),
+        tag(take('from wall left'), 'wall-vMax', 'LEFT FROM WALL — inches in from the outside face'),
+        tag(take('from wall right'), 'wall-vMin', 'RIGHT FROM WALL — inches in from the outside face'),
+        take('match stack')];
     } else {
       // THE GRID: ALL, then one line per flight.
       const grid = document.createElement('div');
       grid.className = 'stair-flight-grid';
       grid.dataset.stairFlightGrid = '';
       const head = (text, cls) => { const d = document.createElement('div'); d.className = cls || 'props-title'; d.textContent = text; return d; };
-      grid.append(head(''), head('WIDTH (IN)'), head('SHIFT (IN)'));
+      grid.append(head(''), head('WIDTH (IN)'), head('SHIFT (IN)'), head('FIXED'));
       // A row's box moved into a grid cell: the row element itself is the
       // cell (its data-prop-row and handlers kept), its name now the line's.
       const cell = (row, key, name) => {
@@ -3887,18 +3938,24 @@
         return row;
       };
       const widthAll = take('width');
-      grid.append(head('ALL', 'stair-grid-name'), cell(widthAll, 'w-all', 'WIDTH — every flight'), document.createElement('div'));
+      grid.append(head('ALL', 'stair-grid-name'), cell(widthAll, 'w-all', 'WIDTH — every flight'), document.createElement('div'), document.createElement('div'));
       const legCount = shape === 'U' ? 3 : 2;
       for (let leg = 0; leg < legCount; leg++) {
         const w = take(`flight width ${leg + 1}`);
         const s = take(`shift ${leg + 1}`);
+        const fx = take(`fixed ${leg + 1}`);
         if (!w && !s) continue;
         const label = legNames[shape === 'U' ? leg : leg];
         const line = head(label, 'stair-grid-name');
         line.dataset.stairGridLeg = String(leg + 1);
-        grid.append(line, cell(w, `w-${leg}`, `${label} FLIGHT WIDTH`), cell(s, `sh-${leg}`, `SHIFT ${label} FLIGHT — + / − slides it sideways`));
+        grid.append(line, cell(w, `w-${leg}`, `${label} FLIGHT WIDTH`), cell(s, `sh-${leg}`, `SHIFT ${label} FLIGHT — + / − slides it sideways`),
+          cell(fx, `fx-${leg}`, `${label} FLIGHT — WALL or WELL edge stays put when its width changes`));
       }
-      flightRows = [take('risers'), take('flights'), take('steps between'), grid];
+      // FROM WALL under the grid, keyed by the side of the stair it measures
+      // (u down the top flight, v across it toward the turn).
+      const wallRows = [[0, 'wall-vMin'], [1, 'wall-uMax'], [2, 'wall-vMax']]
+        .map(([k, key]) => tag(take(`from wall ${k}`), key, 'FROM WALL — inches in from the outside face'));
+      flightRows = [take('risers'), take('flights'), take('steps between'), grid, ...wallRows];
     }
 
     const landingRows = [];
@@ -4531,6 +4588,96 @@
         const unit = document.createElement('span');
         unit.textContent = `" (+ ${plus} \u00b7 \u2212 ${minus})`;
         chips.append(inch, unit);
+        row.append(name, chips);
+        box.append(row);
+      });
+    }
+
+    // ── WHICH EDGE HOLDS WHEN A FLIGHT'S WIDTH CHANGES (jb, 20 Dec 2026) ─
+    //
+    // "fix the side by the WALL so that the inner edge will move, but
+    // sometimes the edge may need to move on other side". One pick per
+    // flight: WALL / WELL on an L or U (WALL unless set; one chip that
+    // flips), AUTO / LEFT / RIGHT looking up on a straight flight
+    // (setStairFlightFix).
+    {
+      const flights = !split ? [[0, 'FIXED SIDE']]
+        : split.shape === 'L' ? [[0, 'FIXED SIDE TOP'], [1, 'FIXED SIDE BOTTOM']]
+        : [[0, 'FIXED SIDE TOP'], [1, 'FIXED SIDE MIDDLE'], [2, 'FIXED SIDE BOTTOM']];
+      const options = [['auto', 'AUTO'], ['left', 'LEFT'], ['right', 'RIGHT']];
+      const after = () => { showSelectionProps(); if (typeof renderObjProp === 'function') renderObjProp(); };
+      flights.forEach(([leg, label]) => {
+        const now = SG.stairFlightFix(stair, leg, !split);
+        let row;
+        if (split) {
+          // One chip in the FLIGHTS grid's narrow FIXED column, saying the
+          // side that holds; a press flips it to the other.
+          row = document.createElement('div');
+          const name = document.createElement('div');
+          name.className = 'props-title';
+          name.textContent = label;
+          const chips = document.createElement('div');
+          chips.className = 'chip-row';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sel-chip';
+          btn.dataset.propValue = now;
+          btn.dataset.stairFix = String(leg + 1);
+          btn.setAttribute('aria-pressed', 'true');
+          btn.textContent = now === 'well' ? 'WELL' : 'WALL';
+          btn.addEventListener('click', () => { setStairFlightFix(stair, leg, now === 'well' ? 'wall' : 'well'); after(); });
+          chips.append(btn);
+          row.append(name, chips);
+        } else {
+          row = propRow(label, options, now, id => { setStairFlightFix(stair, leg, id); after(); });
+          row.querySelectorAll('button').forEach(b => { b.dataset.stairFix = `${leg + 1}:${b.dataset.propValue}`; });
+        }
+        row.dataset.propRow = `fixed ${leg + 1}`;
+        row.title = !split
+          ? 'Which edge stays put when the width changes: LEFT or RIGHT looking up, or AUTO (a side on a wall holds, else both ways).'
+          : 'Which edge stays put when this flight gets wider or narrower: WALL keeps the outside edge and moves the inner one; WELL keeps the inside edge and moves the wall one. Press to switch.';
+        box.append(row);
+      });
+    }
+
+    // ── FROM THE OUTSIDE WALL (jb, 20 Dec 2026) ────────────────────────
+    //
+    // "the distance from the ext wall edge line to the edge of the stairs
+    // (would be 5.5" on 2nd fl stairs) and more in the basement (... 14"
+    // total) but i might need to adjust it". One box per flight whose wall
+    // side has the house's outside face within 6 ft, reading the inches
+    // there now; typed, the flight slides to it (setStairWallGap). The chip
+    // beside it sets the usual figure for this floor.
+    {
+      const F = window.DraftFormatters;
+      const after = () => { showSelectionProps(); if (typeof renderObjProp === 'function') renderObjProp(); };
+      stairWallSides(stair).forEach(side => {
+        const row = document.createElement('div');
+        row.dataset.propRow = `from wall ${side.key}`;
+        const name = document.createElement('div');
+        name.className = 'props-title';
+        name.textContent = `${side.label} FROM WALL (IN)`;
+        const chips = document.createElement('div');
+        chips.className = 'chip-row';
+        const inch = document.createElement('input');
+        inch.type = 'number';
+        inch.dataset.stairWallGap = String(side.key);
+        inch.min = '0';
+        inch.step = '0.5';
+        inch.value = String(side.gapIn);
+        inch.style.width = '60px';
+        inch.title = 'Inches from the outside face of the outside wall to this flight\'s edge. Type a number and the flight slides to it.';
+        inch.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Enter') inch.blur(); });
+        inch.addEventListener('change', () => { setStairWallGap(stair, side.key, inch.value); after(); });
+        const stdBtn = document.createElement('button');
+        stdBtn.type = 'button';
+        stdBtn.className = 'sel-chip';
+        stdBtn.dataset.stairWallStd = String(side.key);
+        stdBtn.textContent = F.formatInchesOnly(side.std);
+        stdBtn.title = side.std > 6 ? 'Basement: 8" concrete + 1/2" air + 5 1/2" wall' : '2x6 wall: 5 1/2"';
+        stdBtn.setAttribute('aria-pressed', String(Math.abs(side.gapIn - side.std) < 1e-3));
+        stdBtn.addEventListener('click', () => { setStairWallGap(stair, side.key, side.std); after(); });
+        chips.append(inch, stdBtn);
         row.append(name, chips);
         box.append(row);
       });
