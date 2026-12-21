@@ -2767,6 +2767,58 @@
     showSelectionProps();
     paint();
   };
+  // The words' own keys (moved / sized by hand), kept when FLAT / TRAY /
+  // VAULT / BULKHEAD or the vault's slope changes.
+  const ceilingTagOnly = now => {
+    const out = {};
+    ['tagX', 'tagZ', 'tagSize'].forEach(k => { if (now && now[k] != null) out[k] = now[k]; });
+    return out;
+  };
+  // ITS TEXT: smaller / bigger by the dimension's steps, and TEXT BACK to
+  // the middle at 100% (jb, 21 Dec 2026: "allow the user to change the
+  // size of the text for TRAY CEILING ... in OBJ PROP").
+  const ceilingTextRow = (shapes, title, same) => {
+    const box = document.createElement('div');
+    box.dataset.ceilingText = '';
+    box.append(title('TEXT'));
+    const row = document.createElement('div');
+    row.className = 'chip-row';
+    const sizeNow = same(s => Number(s.ceiling?.tagSize) > 0 ? Number(s.ceiling.tagSize) : 1) ?? 1;
+    const step = by => {
+      const at = DIM_TEXT_SIZES.indexOf(sizeNow);
+      const near = at >= 0 ? at : DIM_TEXT_SIZES.reduce((best, v, i) =>
+        Math.abs(v - sizeNow) < Math.abs(DIM_TEXT_SIZES[best] - sizeNow) ? i : best, 0);
+      const i = Math.min(DIM_TEXT_SIZES.length - 1, Math.max(0, near + by));
+      writeCeilings(shapes, now => ({ ...now, tagSize: DIM_TEXT_SIZES[i] }));
+    };
+    const button = (data, text, tip, off, act) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'sel-chip'; b.textContent = text; b.title = tip; b.disabled = off;
+      Object.entries(data).forEach(([k, v]) => { b.dataset[k] = v; });
+      b.addEventListener('click', act);
+      return b;
+    };
+    const shown = document.createElement('span');
+    shown.className = 'sel-help';
+    shown.dataset.ceilingTextSize = '';
+    shown.textContent = `${Math.round(sizeNow * 100)}%`;
+    shown.style.minWidth = '3.5em';
+    shown.style.textAlign = 'center';
+    const moved = shapes.some(s => s.ceiling && (s.ceiling.tagX || s.ceiling.tagZ || s.ceiling.tagSize));
+    row.append(
+      button({ ceilingTextStep: '-1' }, '\u2212', 'Smaller text', sizeNow <= DIM_TEXT_SIZES[0], () => step(-1)),
+      shown,
+      button({ ceilingTextStep: '1' }, '+', 'Bigger text', sizeNow >= DIM_TEXT_SIZES[DIM_TEXT_SIZES.length - 1], () => step(1)),
+      button({ ceilingTextBack: '' }, 'TEXT BACK', 'Put the words back in the middle at 100%', !moved,
+        () => writeCeilings(shapes, now => { const next = { ...now }; delete next.tagX; delete next.tagZ; delete next.tagSize; return next; })),
+    );
+    box.append(row);
+    const hint = document.createElement('div');
+    hint.className = 'sel-help';
+    hint.textContent = 'DRAG THE WORDS ON THE CEILING OR ROOF PLAN TO MOVE THEM. LAYOUT AND PRINTS FOLLOW.';
+    box.append(hint);
+    return box;
+  };
   const ceilingPropsNode = (shapes, title, chip) => {
     const wrap = document.createElement('div');
     wrap.dataset.ceilingProps = '';
@@ -2781,7 +2833,7 @@
     [['flat', 'FLAT'], ['tray', 'TRAY'], ['vault', 'VAULT'], ['drop', 'BULKHEAD'], ['hole', 'HOLE']].forEach(([id, label]) => {
       kinds.append(chip({ shapeCeiling: id }, label, kind === id, () => {
         if (kind === id) return;
-        writeCeilings(shapes, now => (id === 'flat' ? null : now?.kind === id ? now : { kind: id }));
+        writeCeilings(shapes, now => (id === 'flat' ? null : now?.kind === id ? now : { ...ceilingTagOnly(now), kind: id }));
       }));
     });
     wrap.append(kinds);
@@ -2837,7 +2889,7 @@
       row.className = 'chip-row';
       [['half', 'HALF ROOF PITCH'], ['follow', 'FOLLOW ROOF']].forEach(([id, label]) => {
         row.append(chip({ ceilingSlope: id }, label, slope === id, () => {
-          if (slope !== id) writeCeilings(shapes, () => ({ kind: 'vault', slope: id }));
+          if (slope !== id) writeCeilings(shapes, now => ({ ...ceilingTagOnly(now), kind: 'vault', slope: id }));
         }));
       });
       wrap.append(row);
@@ -2852,6 +2904,7 @@
         wrap.append(note);
       }
     }
+    if (kind && kind !== 'flat') wrap.append(ceilingTextRow(shapes, title, same));
     return wrap;
   };
   // HATCH COLOUR (jb, 20 Dec 2026: "a seperate PROP. for it so the color of
@@ -3671,8 +3724,8 @@
   };
   // A HELD AUTOMATIC HEADROOM DIMENSION (jb, 14 Dec 2026: held, OBJ / PROP
   // still said PICK ANYTHING). It has no record of its own -- the section
-  // draws it from the stair and what is over it -- so it has nothing to set:
-  // the panel says what it reads and gives DELETE. Its size is the view's
+  // draws it from the stair and what is over it -- so the panel says what it
+  // reads, gives its COLOUR (kept on the cut) and DELETE. Its size is the view's
   // dimension size (cut-view viewDimTextPx).
   const elevHeadroomPropsNode = key => {
     const box = document.createElement('div');
@@ -3686,6 +3739,57 @@
     const band = m ? { green: 'MEETS THE STANDARDS HEADROOM', yellow: 'UNDER THE STANDARDS HEADROOM', red: 'UNDER 1950 MM (6\'-4 3/4")' }[m.band] : '';
     reads.textContent = m ? `${feetLabel(m.h)} HEADROOM${band ? ` \u2014 ${band}` : ''}` : 'HEADROOM';
     box.append(reads);
+    // ITS COLOUR (jb, 21 Dec 2026: "can i also select the GREEN HEADROOM
+    // dim to change the color"): the cut keeps `headroomInk[key]`; AUTO goes
+    // back to green / yellow / red by the reading. MODEL's screen only --
+    // LAYOUT and prints stay black and white.
+    const cut = typeof activeCut === 'function' ? activeCut() : null;
+    if (cut) {
+      const cTitle = document.createElement('div');
+      cTitle.className = 'props-title';
+      cTitle.textContent = 'COLOUR';
+      box.append(cTitle);
+      const CV = window.DraftCutView;
+      const inkNow = CV && typeof CV.headroomInkOf === 'function' ? CV.headroomInkOf(cut, key) : null;
+      const bandInk = m ? { green: '#1d9a3e', yellow: '#e0b000', red: '#d8262b' }[m.band] : null;
+      const writeInk = value => {
+        if (!cut.headroomInk || typeof cut.headroomInk !== 'object') cut.headroomInk = {};
+        const map = cut.headroomInk;
+        if ((map[key] ?? null) === (value ?? null)) return;
+        undoStack.push({ kind: 'props', edits: [{ item: map, before: { ...map } }] });
+        if (value == null) delete map[key]; else map[key] = value;
+        markDirty();
+        showElevMarkProps();
+        paint();
+      };
+      const cRow = document.createElement('div');
+      cRow.className = 'chip-row';
+      const pick = document.createElement('input');
+      pick.type = 'color';
+      pick.dataset.elevHeadroomColor = '';
+      pick.value = inkNow || bandInk || '#1d9a3e';
+      pick.title = 'Colour of this headroom dimension on MODEL';
+      let was;
+      pick.addEventListener('input', () => {
+        if (!cut.headroomInk || typeof cut.headroomInk !== 'object') cut.headroomInk = {};
+        if (was === undefined) was = cut.headroomInk[key] ?? null;
+        cut.headroomInk[key] = pick.value.toLowerCase();
+        paint();
+      });
+      pick.addEventListener('change', () => {
+        if (was !== undefined) { if (was == null) delete cut.headroomInk[key]; else cut.headroomInk[key] = was; was = undefined; }
+        writeInk(pick.value.toLowerCase());
+      });
+      const auto = document.createElement('button');
+      auto.type = 'button'; auto.className = 'sel-chip'; auto.dataset.elevHeadroomColorAuto = '';
+      auto.textContent = 'AUTO';
+      auto.title = 'Green / yellow / red by the reading';
+      auto.setAttribute('aria-pressed', String(!inkNow));
+      auto.classList.toggle('lit', !inkNow);
+      auto.addEventListener('click', () => writeInk(null));
+      cRow.append(pick, auto);
+      box.append(cRow);
+    }
     const row = document.createElement('div');
     row.className = 'chip-row';
     const del = document.createElement('button');
