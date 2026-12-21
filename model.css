@@ -1044,6 +1044,11 @@
     color: var(--ink); font-family: var(--font-ui); font-size:11px;
     letter-spacing:0.02em; line-height:1.2; }
   .prop-field:focus { outline:none; border-color: var(--accent); }
+  /* A FIGURE THE PANEL WORKS OUT AND NOBODY TYPES (TO MAIN FL, jb 21 Dec
+     2026): the field's reading voice and padding, without its box, so it is
+     read like a value and never pressed like one. */
+  .prop-readout { padding:4px 5px; color: var(--ink); font-family: var(--font-ui);
+    font-size:11px; letter-spacing:0.02em; line-height:1.2; }
   /* THE BUILT-INS' SHELF LIST (jb, 29 Nov 2026): one row a shelf, top
      first -- its name, HEIGHT and DEPTH boxes side by side, and an x. */
   .built-in-shelves { display:flex; flex-direction:column; gap:3px; margin:2px 0 4px; }
@@ -2406,3 +2411,10 @@
 .program-link span { font-size:11px; line-height:1.3; opacity:0.85; }
 .program-link:hover { border-color: var(--accent); }
 .programs-foot { font-family: var(--font-ui); font-size:11px; opacity:0.7; }
+/* Clickable dims on the little stair (jb, 20 Dec 2026) */
+.stair-pick { cursor:pointer; }
+.stair-pick[data-hidden] { opacity:0; }
+.stair-pick:hover line:not([data-pick-hit]) { stroke:#f2b705; }
+.stair-pick:hover text { fill:#f2b705; }
+.stair-row-flash { animation: stair-row-flash .9s ease-out; }
+@keyframes stair-row-flash { from { background: rgba(242,183,5,.35); } to { background: transparent; } }

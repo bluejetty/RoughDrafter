@@ -1059,8 +1059,14 @@ if (!window.DraftRender2D) {
   // marks with the shape) throws its own marks from a number made of its
   // column and row. The same cell always throws the same marks, so a repaint
   // never shimmers, and no two neighbours match, so no tile repeat shows.
-  // Sized on the SCREEN like the dot screen, so the hatch reads as concrete
-  // or grass at every zoom.
+  // SIZED IN THE DRAWING'S FEET, not on the screen (jb, 20 Dec 2026: "the
+  // sidewalk conc hatch is changing scale in the construction plan as i zoom
+  // in can we lock the hatch scale (and allow that scale to be changed in
+  // the OBJ PROP please)"): a CONC cell is 1'-0" and a GRASS cell 1'-3" at
+  // HATCH SCALE 1, so the marks zoom with the drawing and print at the size
+  // they show on the sheet. Every mark is drawn to its cell; zoomed so far
+  // out a cell would be under 5 px, the cell doubles until it is not, so the
+  // hatch never closes to a blot.
   const cellRandom = (col, row) => {
     let seed = (Math.imul(col | 0, 73856093) ^ Math.imul(row | 0, 19349663) ^ 0x5bd1e995) >>> 0;
     return () => {
@@ -1071,8 +1077,21 @@ if (!window.DraftRender2D) {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
   };
-  const CONC_CELL_PX = 16;
-  const GRASS_CELL_PX = 18;
+  const CONC_CELL_FT = 1;
+  const GRASS_CELL_FT = 1.25;
+  const HATCH_SCALE_RANGE = Object.freeze([0.1, 20]);
+  // A HATCH SCALE as typed, or 1.
+  function shapeHatchScaleOf(raw) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.max(HATCH_SCALE_RANGE[0], Math.min(HATCH_SCALE_RANGE[1], n)) : 1;
+  }
+  const MIN_CELL_PX = 5;
+  const cellPxOf = (cellFt, pxPerFt, scale) => {
+    let px = cellFt * shapeHatchScaleOf(scale) * pxPerFt;
+    if (!(px > 0) || !Number.isFinite(px)) return 0;
+    while (px < MIN_CELL_PX) px *= 2;
+    return px;
+  };
   // Each visible cell of the screen, with its own random stream and corner.
   const eachScreenCell = (ctx, screenPoints, pitch, visit) => {
     const xs = screenPoints.map(p => p.x), ys = screenPoints.map(p => p.y);
@@ -1090,21 +1109,26 @@ if (!window.DraftRender2D) {
       }
     }
   };
-  // CONCRETE, as on jb's MAZ sheet: two dots a cell (r 0.8-1.2 px), and in
-  // about one cell in six a small OPEN triangle, 6-8 px a side, turned any
-  // way -- the PDF's triangle is about four dots across -- and in about one
-  // in ten a short stroke, jb's "little lines".
-  const concScreen = (ctx, screenPoints, ink) => {
+  // The marks' line: a pixel at the size they were drawn to (a 16 px cell),
+  // thinner or heavier as the cell is, inside half to two pixels.
+  const markLine = (cell, drawnAt) => Math.max(0.5, Math.min(2, cell / drawnAt));
+  // CONCRETE, as on jb's MAZ sheet: two dots a cell (r 5-7.5% of it), and in
+  // about one cell in six a small OPEN triangle, 3/8 to 1/2 of a cell a side,
+  // turned any way -- the PDF's triangle is about four dots across -- and in
+  // about one in ten a short stroke, jb's "little lines".
+  const concScreen = (ctx, screenPoints, ink, cell) => {
+    if (!(cell > 0)) return;
+    const u = cell / 16;
     const dots = new Path2D(), strokes = new Path2D();
-    eachScreenCell(ctx, screenPoints, CONC_CELL_PX, (cx, cy, rnd) => {
+    eachScreenCell(ctx, screenPoints, cell, (cx, cy, rnd) => {
       for (let k = 0; k < 2; k += 1) {
-        const x = cx + rnd() * CONC_CELL_PX, y = cy + rnd() * CONC_CELL_PX, r = 0.8 + rnd() * 0.4;
+        const x = cx + rnd() * cell, y = cy + rnd() * cell, r = Math.max(0.5, (0.8 + rnd() * 0.4) * u);
         dots.moveTo(x + r, y);
         dots.arc(x, y, r, 0, Math.PI * 2);
       }
       if (rnd() < 0.17) {
-        const x = cx + rnd() * CONC_CELL_PX, y = cy + rnd() * CONC_CELL_PX;
-        const side = 6 + rnd() * 2, turn = rnd() * Math.PI * 2, rad = side / Math.sqrt(3);
+        const x = cx + rnd() * cell, y = cy + rnd() * cell;
+        const side = (6 + rnd() * 2) * u, turn = rnd() * Math.PI * 2, rad = side / Math.sqrt(3);
         for (let k = 0; k <= 3; k += 1) {
           const a = turn + (k % 3) * (Math.PI * 2 / 3);
           const px = x + Math.cos(a) * rad, py = y + Math.sin(a) * rad;
@@ -1112,8 +1136,8 @@ if (!window.DraftRender2D) {
         }
       }
       if (rnd() < 0.1) {
-        const x = cx + rnd() * CONC_CELL_PX, y = cy + rnd() * CONC_CELL_PX;
-        const len = 3 + rnd() * 2, turn = rnd() * Math.PI;
+        const x = cx + rnd() * cell, y = cy + rnd() * cell;
+        const len = (3 + rnd() * 2) * u, turn = rnd() * Math.PI;
         strokes.moveTo(x - Math.cos(turn) * len / 2, y - Math.sin(turn) * len / 2);
         strokes.lineTo(x + Math.cos(turn) * len / 2, y + Math.sin(turn) * len / 2);
       }
@@ -1123,7 +1147,7 @@ if (!window.DraftRender2D) {
     ctx.fillStyle = ink;
     ctx.fill(dots);
     ctx.strokeStyle = ink;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = markLine(cell, 16);
     ctx.lineJoin = 'round';
     ctx.setLineDash([]);
     ctx.stroke(strokes);
@@ -1132,17 +1156,19 @@ if (!window.DraftRender2D) {
   // GRASS: a tuft of three blades in every cell, its foot thrown round the
   // cell -- jb's "little clumps of about 3 blades". The feet stand a little
   // apart and the outer two bow outward as they rise, so a tuft reads as
-  // grass and not as an arrowhead: a middle blade 6-8 px, near upright, and
-  // one either side about three quarters of it.
-  const grassScreen = (ctx, screenPoints, ink) => {
+  // grass and not as an arrowhead: a middle blade a third to near half a
+  // cell, near upright, and one either side about three quarters of it.
+  const grassScreen = (ctx, screenPoints, ink, cell) => {
+    if (!(cell > 0)) return;
+    const u = cell / 18;
     const blades = new Path2D();
-    eachScreenCell(ctx, screenPoints, GRASS_CELL_PX, (cx, cy, rnd) => {
-      const x = cx + (0.15 + rnd() * 0.7) * GRASS_CELL_PX, y = cy + (0.45 + rnd() * 0.5) * GRASS_CELL_PX;
+    eachScreenCell(ctx, screenPoints, cell, (cx, cy, rnd) => {
+      const x = cx + (0.15 + rnd() * 0.7) * cell, y = cy + (0.45 + rnd() * 0.5) * cell;
       const tilt = (rnd() - 0.5) * 0.25;
-      const middle = 6 + rnd() * 2;
+      const middle = (6 + rnd() * 2) * u;
       [[-1, 0.75], [0, 1], [1, 0.75]].forEach(([side, share]) => {
         const len = middle * share * (0.9 + rnd() * 0.2);
-        const foot = x + side * 1.6;
+        const foot = x + side * 1.6 * u;
         const lean = tilt + side * (0.45 + rnd() * 0.15);
         const tipX = foot + Math.sin(lean) * len, tipY = y - Math.cos(lean) * len;
         // Bent: the blade leaves the ground near upright and leans at the tip.
@@ -1153,11 +1179,21 @@ if (!window.DraftRender2D) {
     ctx.save();
     ctx.clip();
     ctx.strokeStyle = ink;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = markLine(cell, 18);
     ctx.lineCap = 'round';
     ctx.setLineDash([]);
     ctx.stroke(blades);
     ctx.restore();
+  };
+  const SCATTER_CELL_FT = Object.freeze({ conc: CONC_CELL_FT, grass: GRASS_CELL_FT });
+  // The drawing's px per foot under toS, and the scattered hatch drawn at it.
+  const pxPerFtOf = toS => {
+    const o = toS({ x: 0, y: 0, z: 0 }), u = toS({ x: 1, y: 0, z: 0 });
+    return Math.hypot(u.x - o.x, u.y - o.y);
+  };
+  const scatterIn = (ctx, toS, screenPoints, id, ink, scale) => {
+    const cell = cellPxOf(SCATTER_CELL_FT[id], pxPerFtOf(toS), scale);
+    SCATTER_SCREENS[id](ctx, screenPoints, ink, cell);
   };
   const SCATTER_SCREENS = Object.freeze({ conc: concScreen, grass: grassScreen });
   // THE NEWSPAPER SCREEN: black dots on a staggered grid, 6 px apart on the
@@ -1206,14 +1242,14 @@ if (!window.DraftRender2D) {
   // Fills the path the caller has just traced -- solid, dots, a finish, CONC
   // or GRASS, exactly as a SHAPE does -- with `ink` for the marks. False for
   // an id it does not know, so the caller draws nothing.
-  function shapeHatchFill2D(ctx, toS, screenPoints, id, ink) {
+  function shapeHatchFill2D(ctx, toS, screenPoints, id, ink, scale) {
     const hatch = shapeHatchOf(id);
     if (!hatch || !Array.isArray(screenPoints) || screenPoints.length < 3) return false;
     const mark = shapeHatchInk(ink);
     if (hatch.fill) { ctx.fillStyle = hatch.fill; ctx.fill(); }
     if (hatch.dots) dotScreen(ctx, screenPoints, mark);
     if (hatch.finish) finishScreen(ctx, toS, screenPoints, hatch.finish, mark);
-    if (hatch.scatter) SCATTER_SCREENS[hatch.scatter](ctx, screenPoints, mark);
+    if (hatch.scatter) scatterIn(ctx, toS, screenPoints, hatch.scatter, mark, scale);
     return true;
   }
 
@@ -1282,11 +1318,20 @@ if (!window.DraftRender2D) {
       const ink = shapeHatchInk(shape.hatchColor);
       if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink); trace(); }
       if (hatch && hatch.finish) { finishScreen(ctx, toS, flatPoints, hatch.finish, ink); trace(); }
-      if (hatch && hatch.scatter) { SCATTER_SCREENS[hatch.scatter](ctx, flatPoints, ink); trace(); }
+      if (hatch && hatch.scatter) { scatterIn(ctx, toS, flatPoints, hatch.scatter, ink, shape.hatchScale); trace(); }
     }
-    ctx.strokeStyle = preview ? atAlpha(env.shapeColor, 0.72) : env.shapeColor;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash(preview ? SHAPE_DASH : shapeDashOf(shape.style));
+    // ITS OUTLINE'S OWN WEIGHT AND COLOUR (jb, 21 Dec 2026), when picked:
+    // a weight from line-styles.js's six, the dash grown with it so a BOLD
+    // dashed edge keeps its rhythm; a #rrggbb ink. Neither picked is the
+    // 1.5 px outline in the page's shape colour every shape has drawn with.
+    const LS = typeof window !== 'undefined' ? window.DraftLineStyles : null;
+    const weight = !preview && LS && LS.weightOf ? LS.weightOf(shape.lineWeight) : null;
+    const lineInk = !preview && /^#[0-9a-f]{6}$/i.test(String(shape.lineColor ?? '')) ? shape.lineColor : null;
+    const width = weight ? weight.px : 1.5;
+    ctx.strokeStyle = preview ? atAlpha(env.shapeColor, 0.72) : (lineInk || env.shapeColor);
+    ctx.lineWidth = width;
+    const dash = preview ? SHAPE_DASH : shapeDashOf(shape.style);
+    ctx.setLineDash(width > 1.5 ? dash.map(d => d * width / 1.5) : dash);
     ctx.stroke();
     ctx.setLineDash([]);
     if (!preview && !env.isPrinting) {
@@ -4528,20 +4573,14 @@ if (!window.DraftRender2D) {
         }
         ctx.stroke();
       });
-      // Handrail bars, 3" inside the stringer on the picked side(s), running
-      // continuously through a turn: level along the landing edge between the
-      // flights, and 36" above the walking surface the whole way.
-      // A LANDING THAT RUNS TO THE WALL (jb, 4 Dec 2026; stair-geometry
-      // stairPlanWallFit): no rail level along it, no floor line along the
-      // wall, and the edges meeting the wall run on to its face.
+      // NO HANDRAIL ON THE PLAN (jb, 21 Dec 2026): "take the RAIL off the
+      // floor plan (but leave it on the sections) it kindof is confusing on
+      // the floor plan". The bars are still worked out (stair-geometry
+      // parts.rails, stairPlanWallFit) for the sections, which draw them;
+      // the plan paints none. `fit` stays for the landing outlines below:
+      // A LANDING THAT RUNS TO THE WALL (jb, 4 Dec 2026) has no floor line
+      // along the wall, and the edges meeting the wall run on to its face.
       const fit = typeof env.wallFitFor === 'function' ? env.wallFitFor(stair, parts) : null;
-      const rails = fit ? fit.rails : parts.rails;
-      if (rails && rails.length) {
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        rails.forEach(rail => path(rail.map(pt), false));
-        ctx.stroke();
-      }
       // Landing square, with winder division lines fanning from the inside
       // corner when the landing converts to 2 or 3 winders.
       // A U's TWO landings (jb, 14 Nov 2026) draw square by square, so the
@@ -4549,7 +4588,10 @@ if (!window.DraftRender2D) {
       const landings = parts.landings && parts.landings.length ? parts.landings
         : parts.landing ? [parts.landing] : [];
       landings.forEach((landing, k) => {
-        const outline = fit && fit.outlines ? fit.outlines[k] : null;
+        // On the floor it lands on (the basement under TIMBER's entry) the
+        // sides run on across the wall to its outside edge (jb, 21 Dec 2026).
+        const outlines = fit && (role === 'lands' && fit.outlinesOut ? fit.outlinesOut : fit.outlines);
+        const outline = outlines ? outlines[k] : null;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         if (outline) outline.forEach(([a, b]) => path([pt(a), pt(b)], false));
@@ -4585,34 +4627,39 @@ if (!window.DraftRender2D) {
       // heights dimension, they can get that on the stair section. just show
       // DN in the middle at the top of the stairs, or UP in the middle at the
       // bottom of the stairs ... centered within the stair width, parallel
-      // to the tread"). DN sits in the SECOND tread down -- the first is
-      // MODEL's width mark (model/03 stairWidthMarks) -- and UP in the last
-      // tread at the foot. The walk line stops short of the word so the two
+      // to the tread"). The walk line stops short of the word so the two
       // never cross.
+      //
+      // ON THE FLOOR ITSELF (jb, 21 Dec 2026: "move the DN to the very top
+      // tread (the floor level tread)" ... "move the UP to the main floor
+      // level (before the first step)", the basement's UP too). The floor a
+      // stair leaves is its top tread, so DN stands on it half a tread back
+      // from the top nosing, and UP on the floor half a tread out from the
+      // foot. Each flight's width figure keeps the tread next to the word:
+      // the first tread down at a top, the last one at a foot.
       const up = role === 'lands';
       const tag = (() => {
         const runs = parts.runs || [];
-        // A top flight of one riser has no tread (jb, 1 Dec 2026: UPPER 1):
-        // DN goes on the first flight down that has one.
+        // DN off the top of the stair: the top flight's start is the floor's
+        // nosing even when that flight has no tread (jb, 1 Dec 2026: UPPER
+        // 1); failing a top flight, the first flight down that has one.
         const run = up ? runs[runs.length - 1]
-          : [runs[0], parts.middle, runs[1]].find(r => r && r.lenFt > 0);
-        if (!run || !(run.lenFt > 0)) return null;
+          : (runs[0] && runs[0].start && runs[0].dir ? runs[0]
+            : [parts.middle, runs[1]].find(r => r && r.lenFt > 0));
+        if (!run || !run.start || !run.dir || (up && !(run.lenFt > 0))) return null;
         const step = (env.treadRunIn || 10) / 12;
-        const treads = Math.max(1, Math.round(run.lenFt / step));
-        // Along the flight from its top, in feet: the middle of tread 2
-        // (tread 1 when the flight is one tread long) or of the last one.
-        const along = up ? run.lenFt - step / 2 : (treads >= 2 ? step * 1.5 : step / 2);
+        // Along the flight from its top, in feet: half a tread back up onto
+        // the floor, or half a tread past the foot, out on the floor.
+        const along = up ? run.lenFt + step / 2 : -step / 2;
         const c = { x: run.start.x + run.dir.x * along, z: run.start.z + run.dir.z * along };
         const w = (Number(run.widthFt) || stair.widthFt || 3) / 2;
         const side = { x: -run.dir.z * w, z: run.dir.x * w };
-        // How far in from the labelled end of the walk the word reaches.
-        // The tread next to the word holds the width figure (MODEL's
-        // stairWidthMarks): tread 1 at a DN top, the one above UP at a foot.
-        const clear = treads >= 2 ? step * 2 : step;
+        // The walk line stops short of the width figure's tread, next to
+        // the word.
         return {
           a: pt({ x: c.x - side.x, z: c.z - side.z }),
           b: pt({ x: c.x + side.x, z: c.z + side.z }),
-          clearPx: clear * pxPerFt,
+          clearPx: step * pxPerFt,
         };
       })();
       const showTag = !!tag && (!env.isPrinting || std.printable);
@@ -4643,7 +4690,9 @@ if (!window.DraftRender2D) {
         ctx.lineTo(wb.x - wux * 8 + wpx * 4, wb.y - wuy * 8 + wpy * 4);
         ctx.stroke();
       }
-      if (showTag && coverSeen2D(cover, (tag.a.x + tag.b.x) / 2, (tag.a.y + tag.b.y) / 2)) {
+      // The word stands on this floor, off the stair, so the floor's cover
+      // never hides it.
+      if (showTag) {
         labelAlongLine2D(ctx, tag.a, tag.b, up ? 'UP' : 'DN', { font, offset: 0 });
       }
       ctx.restore();
@@ -4661,10 +4710,10 @@ if (!window.DraftRender2D) {
   // The figure is the flight's own drawn width in inches, centred across the
   // flight in one tread, its foot on that tread's nosing and upright to the
   // flight. Going DN: the first tread down of every flight with a tread. A
-  // stair landing here (UP): the tread above UP at its foot and the first
-  // step up of each flight above it. A broken UP stair's top, past the Z, is
-  // not drawn, so it gets no figure; nor does a tread the Z or the floor over
-  // it hides. Returns what it drew, in screen space, for MODEL's double-click.
+  // stair landing here (UP): the last tread at its foot, UP standing on the
+  // floor past it, and the first step up of each flight above it. A broken
+  // UP stair's top, past the Z, is not drawn, so it gets no figure; nor does
+  // a tread the Z or the floor over it hides. Returns what it drew, in screen space, for MODEL's double-click.
   //
   // env: shown [{ stair, role }], layoutFor, partsFor, treadRunIn, stairColor,
   //      breakFor, coverFor, paperColor (the plate under the figure).
@@ -4748,9 +4797,9 @@ if (!window.DraftRender2D) {
         // flight above, in the order they are climbed.
         const foot = runs[runs.length - 1];
         const footLeg = parts.shape === 'U' ? 2 : parts.shape === 'L' ? 1 : 0;
-        // Beside UP the walk line is already stopped short: no plate, which
-        // would only cover the word.
-        if (Math.round(foot.lenFt / step) >= 2) mark(foot, foot.lenFt - 2 * step, foot.lenFt - step, footLeg, false);
+        // In the last tread, UP being on the floor past it (jb, 21 Dec
+        // 2026); the walk line already stops short of it, so no plate.
+        if (hasTread(foot)) mark(foot, foot.lenFt - step, foot.lenFt, footLeg, false);
         const above = [...(parts.middle ? [[parts.middle, 1]] : []), ...runs.slice(0, -1).reverse().map(r => [r, 0])];
         above.forEach(([run, leg]) => { if (hasTread(run)) mark(run, run.lenFt - step, run.lenFt, leg); });
         return;
@@ -5692,9 +5741,23 @@ if (!window.DraftRender2D) {
   const NOTE_PAD_X = 6, NOTE_LINE_H = 14, NOTE_SCREEN_PX = 12;
   // DXF height is the capital's height; the font's em is about 1.4 of that.
   const NOTE_EM_PER_CAP = 1.4;
-  const noteLines = note => {
+  const noteShown = note => {
     const body = String(note?.body || '');
-    return (note?.caps === true ? body.toUpperCase() : body).split('\n');
+    return note?.caps === true ? body.toUpperCase() : body;
+  };
+  // Each line of the block as [start, end) over the shown words: one per
+  // ENTER, and more where a SIZED box wraps them (noteWrapRanges).
+  const noteBreakRanges = shown => {
+    const out = [];
+    let s = 0;
+    for (let i = 0; i <= shown.length; i += 1) {
+      if (i === shown.length || shown[i] === '\n') { out.push([s, i]); s = i + 1; }
+    }
+    return out;
+  };
+  const noteLines = (note, ranges) => {
+    const shown = noteShown(note);
+    return (ranges || noteBreakRanges(shown)).map(([a, b]) => shown.slice(a, b));
   };
   // BOLD, ITALIC AND UNDERLINE ON PART OF A NOTE (jb, 14 Dec 2026: "i'd like
   // to underline titles in the text boxes annotations can we allow CTL-U to
@@ -5703,9 +5766,9 @@ if (!window.DraftRender2D) {
   // string of b / i / u. A note with none draws exactly as it always did.
   // noteRuns gives each line as its runs: { text, b, i, u }.
   const noteHasFmt = note => Array.isArray(note?.fmt) && note.fmt.length > 0;
-  function noteRuns(note) {
+  const noteFlags = note => {
     const body = String(note?.body || '');
-    const shown = note?.caps === true ? body.toUpperCase() : body;
+    const shown = noteShown(note);
     // Capitals that change a word's length (rare) lose the marks, not the words.
     const marks = noteHasFmt(note) && shown.length === body.length ? note.fmt : [];
     const flags = new Array(shown.length).fill('');
@@ -5718,22 +5781,61 @@ if (!window.DraftRender2D) {
         flags[i] = ['b', 'i', 'u'].filter(k => flags[i].includes(k) || want.includes(k)).join('');
       }
     });
-    const lines = [];
-    let line = [], run = null;
-    for (let i = 0; i <= shown.length; i += 1) {
-      if (i === shown.length || shown[i] === '\n') {
-        if (run) line.push(run);
-        lines.push(line);
-        line = []; run = null;
-        continue;
-      }
+    return flags;
+  };
+  const runsOf = (shown, flags, a, b) => {
+    const line = [];
+    let run = null;
+    for (let i = a; i < b; i += 1) {
       if (!run || run.flags !== flags[i]) {
         if (run) line.push(run);
         run = { text: '', flags: flags[i], b: flags[i].includes('b'), i: flags[i].includes('i'), u: flags[i].includes('u') };
       }
       run.text += shown[i];
     }
-    return lines;
+    if (run) line.push(run);
+    return line;
+  };
+  function noteRuns(note, ranges) {
+    const shown = noteShown(note);
+    const flags = noteFlags(note);
+    return (ranges || noteBreakRanges(shown)).map(([a, b]) => runsOf(shown, flags, a, b));
+  }
+  // A SIZED NOTE BOX (jb, 21 Dec 2026: "can we make the annotation note boxes
+  // so i can adjust the size of the box after its placed"). `wrapEm` is the
+  // width inside the box in letters' ems (the font's size), so the box keeps
+  // its shape at any zoom, sheet scale or TEXT SIZE; the words wrap at the
+  // spaces to fit it, as a CAD paragraph does, and a word longer than the box
+  // breaks where it must. `boxHEm` is the room inside, top to bottom, and is
+  // never less than the words take. A note with neither fits its words.
+  const noteWrapEm = note => { const v = Number(note?.wrapEm); return v > 0 ? Math.max(1, v) : 0; };
+  const noteBoxHEm = note => { const v = Number(note?.boxHEm); return v > 0 ? v : 0; };
+  function noteWrapRanges(shown, maxW, measure) {
+    const out = [];
+    noteBreakRanges(shown).forEach(([a, b]) => {
+      let s = a;
+      while (s < b) {
+        if (measure(s, b) <= maxW) { out.push([s, b]); return; }
+        // The last space that still fits; else as many letters as fit.
+        let cut = -1;
+        for (let i = s + 1; i < b; i += 1) {
+          if (shown[i] === ' ' && measure(s, i) <= maxW) cut = i;
+          else if (shown[i] === ' ') break;
+        }
+        if (cut > s) {
+          out.push([s, cut]);
+          s = cut;
+          while (s < b && shown[s] === ' ') s += 1;
+          continue;
+        }
+        let e = s + 1;
+        while (e < b && measure(s, e + 1) <= maxW) e += 1;
+        out.push([s, e]);
+        s = e;
+      }
+      if (a === b) out.push([a, b]);
+    });
+    return out;
   }
   const noteRunFontCss = (note, px, run) => {
     const f = noteFontOf(note?.font);
@@ -5771,15 +5873,28 @@ if (!window.DraftRender2D) {
     const lineH = world ? fontPx * 1.2 : NOTE_LINE_H * k;
     const padX = dxf ? 0 : world ? fontPx * 0.4 : NOTE_PAD_X * k;
     const padY = dxf ? 0 : world ? fontPx * 0.25 : 4 * k;
-    const lines = noteLines(note);
-    const runs = noteHasFmt(note) ? noteRuns(note) : null;
+    const fmt = noteHasFmt(note);
+    const wrapEm = dxf ? 0 : noteWrapEm(note);
     ctx.save();
     ctx.font = noteFontCss(note, fontPx);
+    let ranges = null;
+    if (wrapEm) {
+      const shown = noteShown(note);
+      const flags = fmt ? noteFlags(note) : null;
+      const measure = (a, b) => (flags
+        ? noteRunsWidth(ctx, note, fontPx, runsOf(shown, flags, a, b))
+        : (ctx.font = noteFontCss(note, fontPx), ctx.measureText(shown.slice(a, b)).width));
+      ranges = noteWrapRanges(shown, wrapEm * fontPx + 0.5, measure);
+      ctx.font = noteFontCss(note, fontPx);
+    }
+    const lines = noteLines(note, ranges);
+    const runs = fmt ? noteRuns(note, ranges) : null;
     const widths = runs ? runs.map(line => noteRunsWidth(ctx, note, fontPx, line))
       : lines.map(line => ctx.measureText(line).width);
     ctx.restore();
-    const width = Math.max(world ? 0 : 24 * k, ...widths) + padX * 2;
-    const height = lines.length * lineH + padY * 2;
+    const width = (wrapEm ? wrapEm * fontPx : Math.max(world ? 0 : 24 * k, ...widths)) + padX * 2;
+    const boxHEm = dxf ? 0 : noteBoxHEm(note);
+    const height = Math.max(lines.length * lineH, boxHEm * fontPx) + padY * 2;
     const align = ['center', 'right'].includes(note.align) ? note.align : 'left';
     let x0, y0;
     if (dxf) {
@@ -5819,7 +5934,7 @@ if (!window.DraftRender2D) {
     return { ...(world ? { world: true } : {}), dxf, left, top, right: Math.max(...xs), bottom: Math.max(...ys),
       width: Math.max(...xs) - left, height: Math.max(...ys) - top,
       boxW: width, boxH: height, lines, ...(runs ? { runs, widths } : {}),
-      fontPx, lineH, padX, padY, align, x0, y0, angle, quad, leaderFrom };
+      fontPx, lineH, padX, padY, align, x0, y0, angle, quad, leaderFrom, ...(wrapEm || boxHEm ? { sized: true } : {}) };
   }
   // THE LEADER'S INK: a note may carry a LINE's weight and style (line-
   // styles.js); one without draws the hairline it always did.
@@ -6692,6 +6807,7 @@ if (!window.DraftRender2D) {
     shapeHatches,
     shapeHatchOf,
     shapeHatchInk,
+    shapeHatchScaleOf,
     shapeHatchFill2D,
     shapeDashOf,
     drawFixture2D,
@@ -6738,7 +6854,7 @@ if (!window.DraftRender2D) {
     counterSpans2D,
     drawNoteScreen2D,
     noteBoxScreen2D,
-    noteFonts, noteNodes, noteEnds, noteFontOf, noteRuns,
+    noteFonts, noteNodes, noteEnds, noteFontOf, noteRuns, noteWrapRanges,
     drawStairNotes2D,
     drawCutMarks2D,
     drawCutPreview2D,

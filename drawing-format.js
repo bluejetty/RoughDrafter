@@ -1502,7 +1502,24 @@ if (!window.DraftDrawingFormat) {
     const hex = String(raw ?? '').trim();
     return /^#[0-9a-f]{6}$/i.test(hex) ? { hatchColor: hex.toLowerCase() } : {};
   };
+  // THE HATCH'S SCALE (jb, 20 Dec 2026): CONC / GRASS cell size times this,
+  // 0.1 to 20; 1 or absent is the plain size and writes nothing.
+  const shapeHatchScale = raw => {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 && n !== 1 ? { hatchScale: Math.max(0.1, Math.min(20, n)) } : {};
+  };
   const SHAPE_STYLE_IDS = Object.freeze(['solid', 'dashed', 'dotdash', 'dotted']);
+  // THE OUTLINE'S WEIGHT AND COLOUR (jb, 21 Dec 2026): `lineWeight` one of
+  // line-styles.js's six (1 HAIR .. 6 XTRA-BOLD), `lineColor` a #rrggbb.
+  // Absent is the outline every shape had: 1.5 px in the page's shape ink.
+  const shapeLineProps = raw => {
+    const w = Number(raw?.lineWeight);
+    const hex = String(raw?.lineColor ?? '').trim();
+    return {
+      ...(Number.isInteger(w) && w >= 1 && w <= 6 ? { lineWeight: w } : {}),
+      ...(/^#[0-9a-f]{6}$/i.test(hex) ? { lineColor: hex.toLowerCase() } : {}),
+    };
+  };
   // A TRAY OR A VAULT ON THE CEILING PLAN (jb, 29 Nov 2026: "FLAT, TRAYS,
   // VAULTS" -- "make a shape and allow the user to raise that area for roof
   // truss builtin tray (or lower the outside edges of the area to frame down
@@ -1576,7 +1593,9 @@ if (!window.DraftDrawingFormat) {
         ...(typeof shape?.showArea === 'boolean' ? { showArea: shape.showArea } : {}),
         ...(SHAPE_HATCH_IDS.includes(String(shape?.hatch ?? '')) ? { hatch: String(shape.hatch) } : {}),
         ...shapeHatchColor(shape?.hatchColor),
+        ...shapeHatchScale(shape?.hatchScale),
         ...(SHAPE_STYLE_IDS.includes(String(shape?.style ?? '')) ? { style: String(shape.style) } : {}),
+        ...shapeLineProps(shape),
         // NO DRAFT (jb, 6 Nov: "DRAFT or NO DRAFT ... maybe can use the
         // existing layers"): a shape put on the line tool's never-printing
         // layer stays there; every other shape sits on the layer its
@@ -2353,6 +2372,7 @@ if (!window.DraftDrawingFormat) {
         ...lineStyleFields({ weight: note?.weight, style: note?.style }),
         ...noteFmtField(note?.fmt, body.length),
         ...stairInfoField(note?.stairInfo),
+        ...noteSizeFields(note),
       };
       return {
         id,
@@ -2488,6 +2508,17 @@ if (!window.DraftDrawingFormat) {
   // is placed in that view's own feet -- `u` along it, `e` the elevation --
   // which is what cut-view.js paints it by. A line is two points; a note is a
   // point and its text, and a leader arrow's tip when it has one.
+  // A NOTE BOX SIZED BY HAND (jb, 21 Dec 2026): the width inside it in ems,
+  // the words wrapping to it, and the room inside top to bottom (render-2d
+  // noteBoxScreen2D). Written only when set, so a note that fits its words
+  // saves as it always did.
+  function noteSizeFields(m) {
+    const w = Number(m?.wrapEm), h = Number(m?.boxHEm);
+    return {
+      ...(w > 0 ? { wrapEm: Math.min(400, Math.max(1, Math.round(w * 100) / 100)) } : {}),
+      ...(h > 0 ? { boxHEm: Math.min(400, Math.round(h * 100) / 100) } : {}),
+    };
+  }
   const NOTE_NODE_IDS = ['auto', 'tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'];
   // A STAIR ANNOTATION's choices (MODEL model/35): which lines it carries.
   const stairInfoField = raw => (raw && typeof raw === 'object'
@@ -2510,6 +2541,7 @@ if (!window.DraftDrawingFormat) {
       ...lineStyleFields({ weight: m.weight, style: m.style }),
       ...noteFmtField(m.fmt, body.length),
       ...stairInfoField(m.stairInfo),
+      ...noteSizeFields(m),
     };
   };
   const elevationMarks = raw => {
@@ -2562,7 +2594,9 @@ if (!window.DraftDrawingFormat) {
         return { id, cut, kind: 'shape', points,
           ...(SHAPE_HATCH_IDS.includes(String(m.hatch ?? '')) ? { hatch: String(m.hatch) } : {}),
           ...shapeHatchColor(m.hatchColor),
-          ...(SHAPE_STYLE_IDS.includes(String(m.style ?? '')) ? { style: String(m.style) } : {}) };
+          ...shapeHatchScale(m.hatchScale),
+          ...(SHAPE_STYLE_IDS.includes(String(m.style ?? '')) ? { style: String(m.style) } : {}),
+          ...shapeLineProps(m) };
       }
       if (m?.kind === 'dim') {
         const a = pt(m.a), b = pt(m.b), la = pt(m.la), lb = pt(m.lb);
@@ -3873,6 +3907,24 @@ if (!window.DraftDrawingFormat) {
       orientation: oneOf(raw?.orientation, ['landscape', 'portrait'], null),
       titleblock: tbName(raw?.titleblock) || 'roughdrafter',
       titleblockMark: tbName(raw?.titleblockMark),
+      // THE UPLOADED LOGO THE MARK NAMES, carried in the file (jb, 21 Dec
+      // 2026: "how do we make sure that doesn't happen in the future?"). An
+      // office logo lives in the browser's COMPANY STANDARDS under an id made
+      // at upload; a browser that lost it, another computer, or a re-upload
+      // (a new id) left the file naming a logo nobody had, and the sheet lost
+      // its titleblock. LAYOUT writes the picture here and puts it back into
+      // COMPANY STANDARDS on open. Kept here because MODEL writes back what
+      // this returns. Only a real image data URL, of a logo's size.
+      ...(() => {
+        const logo = raw?.titleblockLogo;
+        if (!logo || typeof logo !== 'object') return {};
+        const id = typeof logo.id === 'string' ? logo.id.trim().slice(0, 40) : '';
+        const dataUrl = typeof logo.dataUrl === 'string' ? logo.dataUrl : '';
+        if (!id || !/^data:image\/(png|jpeg|gif|webp|svg\+xml);/i.test(dataUrl) || dataUrl.length > 400 * 1024) return {};
+        const label = typeof logo.label === 'string' ? logo.label.trim().slice(0, 40) : '';
+        const seq = Number.isFinite(Number(logo.seq)) && Number(logo.seq) > 0 ? Math.floor(Number(logo.seq)) : 0;
+        return { titleblockLogo: { id, label, dataUrl, ...(seq ? { seq } : {}) } };
+      })(),
       // ON UNLESS THE DRAWING SAYS OFF (9 Nov, the review: "north arrow off
       // by default"). A record that never carried the field is one the
       // LAYOUT page never wrote, and it opens the way a new drawing does.

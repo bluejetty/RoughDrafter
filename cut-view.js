@@ -3763,7 +3763,9 @@ if (!window.DraftCutView) {
         if (!isLive && m.id && opts && Array.isArray(opts.notePlates)) {
           const b = elevNoteBox(ctx, m, X, Y, pxPerFt, TEXT_SCALE);
           if (b) opts.notePlates.push({ id: m.id, quad: b.quad, from: b.leaderFrom,
-            tip: m.tip ? { x: X(m.tip.u), y: Y(m.tip.e) } : null });
+            tip: m.tip ? { x: X(m.tip.u), y: Y(m.tip.e) } : null,
+            // Its box as measured, and how, for the size handles (MODEL model/13).
+            box: b, pxPerFt, inkScale: TEXT_SCALE });
         }
         return;
       }
@@ -3839,7 +3841,10 @@ if (!window.DraftCutView) {
       // NONE is no fill here, not the plan's faint wash: a line over the
       // building should not tint what it rings.
       hatch: !m.hatch || mask ? 'transparent' : m.hatch, style: m.style || 'solid',
-      ...(m.hatchColor ? { hatchColor: m.hatchColor } : {}) };
+      ...(m.hatchColor ? { hatchColor: m.hatchColor } : {}),
+      ...(m.hatchScale ? { hatchScale: m.hatchScale } : {}),
+      ...(m.lineWeight ? { lineWeight: m.lineWeight } : {}),
+      ...(m.lineColor ? { lineColor: m.lineColor } : {}) };
     const toS = p => ({ x: X(p.x), y: Y(p.z) });
     if (mask && !preview && shape.points.length >= 3) {
       ctx.save();

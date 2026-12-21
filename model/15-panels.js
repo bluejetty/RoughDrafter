@@ -1211,6 +1211,11 @@
       wrap.append(titled(propField(label, mains[key],
         feet => setWallMain(group, kin, key, feet), showSelectionProps), `${label}${tail(key)}`));
     });
+    // TO MAIN FL for the walls that follow MAIN (a SPECIAL CASE height is its own).
+    const followers = kin.filter(wall => ['baseHeight', 'topHeight']
+      .every(key => mains[key] != null && Math.abs((Number(wall[key]) || 0) - mains[key]) < 1 / 192));
+    const mainToMain = followers.length ? wallToMainFlNode(followers) : null;
+    if (mainToMain) wrap.append(mainToMain);
     wrap.append(titled(wallOffsetField('OFFSET', mains.offsetFt,
       feet => setWallMain(group, kin, 'offsetFt', feet)), `OFFSET${tail('offsetFt')}`));
     if (!lone) {
@@ -1307,7 +1312,67 @@
       row.append(name, line);
       wrap.append(row);
     });
+    const loneToMain = wallToMainFlNode([lone]);
+    if (loneToMain) { loneToMain.dataset.propRow = 'special to main fl'; wrap.append(loneToMain); }
     return wrap;
+  };
+
+  // ── TO MAIN FL (jb, 21 Dec 2026) ────────────────────────────────────────
+  // BASE and TOP stay measured from the wall's own floor; under them, on
+  // every floor but MAIN, the same two heights off MAIN FL 0'-0" -- "TO MAIN
+  // FL (10'-3 7/8") bottom, (19'-5") top", negative in the basement. The
+  // datum each wall is measured from is the one the elevations and 3D build
+  // it on (cut-view stackWallSpanFt): a storey's floor top, the basement
+  // slab top for a basement wall, the bottom of the pour for a foundation
+  // wall. Garage walls stand on their own concrete and eave walls are typed
+  // off MAIN FL already, so neither gets the line.
+  const wallMainFlDatumFt = (wall, stack, env, cache) => {
+    if (!wall || wall.hoodOf != null || wall.pony) return null;
+    const CV = window.DraftCutView;
+    if (CV.garageOfWall && CV.garageOfWall(wall, env, cache)) return null;
+    const fdn = stack.foundation;
+    if ((wall.view || 'plan') === 'foundation') return fdn ? fdn.wallBottom : null;
+    if (Number(wall.levelId) === 1) return fdn && Number.isFinite(fdn.slabTop) ? fdn.slabTop : null;
+    const storey = (stack.floors || []).find(level => Number(level.id) === Number(wall.levelId));
+    return storey ? storey.floorTop : null;
+  };
+  const wallToMainFlNode = walls => {
+    let stack = null;
+    let env = null;
+    try {
+      const CV = window.DraftCutView;
+      env = CV && CV.sectionLevelStack ? cutEnv() : null;
+      stack = env ? CV.sectionLevelStack(env) : null;
+    } catch (error) {
+      stack = null;
+    }
+    if (!stack) return null;
+    const cache = {};
+    const spans = walls.map(wall => {
+      const datum = wallMainFlDatumFt(wall, stack, env, cache);
+      return datum == null ? null : {
+        datum,
+        base: datum + (Number(wall.baseHeight) || 0),
+        top: datum + (Number(wall.topHeight) || 0),
+      };
+    });
+    // Only where every picked wall has a datum, and not on MAIN FL itself,
+    // where the two figures would only say BASE and TOP again.
+    if (spans.some(span => !span) || spans.every(span => Math.abs(span.datum) < 1 / 192)) return null;
+    const F = window.DraftFormatters;
+    const agreed = key => (spans.every(span => Math.abs(span[key] - spans[0][key]) < 1 / 192)
+      ? F.formatArchitecturalInches(spans[0][key] * 12) : 'VARIES');
+    const row = document.createElement('div');
+    row.dataset.propRow = 'to main fl';
+    const name = document.createElement('div');
+    name.className = 'props-title';
+    name.textContent = 'TO MAIN FL';
+    const value = document.createElement('div');
+    value.className = 'prop-readout';
+    value.dataset.wallToMainFl = '';
+    value.textContent = `(${agreed('base')}) BOTTOM, (${agreed('top')}) TOP`;
+    row.append(name, value);
+    return row;
   };
 
   const wallPropsNode = walls => {
@@ -1394,7 +1459,11 @@
       }, showSelectionProps);
     // A PONY WALL'S HEIGHTS ARE ITS OWN ROWS (model/27): the stair sets its
     // base and top, so BASE and TOP would edit numbers nothing draws from.
-    if (!walls.every(wall => wall.pony)) box.append(height('base', 'BASE'), height('top', 'TOP'));
+    if (!walls.every(wall => wall.pony)) {
+      box.append(height('base', 'BASE'), height('top', 'TOP'));
+      const toMain = wallToMainFlNode(walls);
+      if (toMain) box.append(toMain);
+    }
     // A SUITE'S HEIGHT IS SET WHERE IT IS PLACED, and PROPERTIES says so over
     // the stand-in it is drawn at (Movie, 20 Oct).
     const standIn = drawing?.suiteKind && walls.every(wall => Number(wall.levelId) < 0)
@@ -2621,6 +2690,8 @@
       hatch: R?.shapeHatchOf?.(raw.hatch) ? String(raw.hatch) : null,
       style: LS?.styleOf?.(raw.style) ? String(raw.style) : null,
       hatchColor: /^#[0-9a-f]{6}$/i.test(String(raw.hatchColor ?? '')) ? String(raw.hatchColor).toLowerCase() : null,
+      lineWeight: LS?.weightOf?.(raw.lineWeight) ? Number(raw.lineWeight) : null,
+      lineColor: /^#[0-9a-f]{6}$/i.test(String(raw.lineColor ?? '')) ? String(raw.lineColor).toLowerCase() : null,
     };
   })();
   // What a new shape is born with: nothing unless a chip was picked.
@@ -2628,6 +2699,8 @@
     ...(shapeDefaults.hatch ? { hatch: shapeDefaults.hatch } : {}),
     ...(shapeDefaults.style ? { style: shapeDefaults.style } : {}),
     ...(shapeDefaults.hatchColor ? { hatchColor: shapeDefaults.hatchColor } : {}),
+    ...(shapeDefaults.lineWeight ? { lineWeight: shapeDefaults.lineWeight } : {}),
+    ...(shapeDefaults.lineColor ? { lineColor: shapeDefaults.lineColor } : {}),
   });
   const keepShapeDefaults = () => {
     try {
@@ -2649,11 +2722,13 @@
       shape.layer = shape.layer === 'no-draft' ? 'no-draft' : (shape.flooring ? 'A-FL-FLOORING' : 'SHAPE');
     });
     undoStack.push({ kind: 'props', edits });
-    if ('hatch' in patch || 'style' in patch || 'hatchColor' in patch) {
+    if (['hatch', 'style', 'hatchColor', 'lineWeight', 'lineColor'].some(key => key in patch)) {
       shapeDefaults = { ...shapeDefaults,
         ...('hatch' in patch ? { hatch: patch.hatch ?? null } : {}),
         ...('style' in patch ? { style: patch.style ?? null } : {}),
-        ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}) };
+        ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}),
+        ...('lineWeight' in patch ? { lineWeight: patch.lineWeight ?? null } : {}),
+        ...('lineColor' in patch ? { lineColor: patch.lineColor ?? null } : {}) };
       keepShapeDefaults();
     }
     markDirty();
@@ -2820,6 +2895,93 @@
     frag.append(row);
     return frag;
   };
+  // HATCH SCALE (jb, 20 Dec 2026: "lock the hatch scale (and allow that
+  // scale to be changed in the OBJ PROP please)"): CONC and GRASS are drawn
+  // to the drawing's feet, and this sizes them -- 1 the plain size, 2 twice
+  // as big, 0.5 half. 0.1 to 20.
+  const hatchScaleRow = (items, write) => {
+    const R = window.DraftRender2D;
+    if (!window.ModelGroundNumberField || !R?.shapeHatchScaleOf) return document.createDocumentFragment();
+    const first = R.shapeHatchScaleOf(items[0]?.hatchScale);
+    const now = items.every(it => R.shapeHatchScaleOf(it.hatchScale) === first) ? first : '';
+    const field = window.ModelGroundNumberField('HATCH SCALE', now, 0.1, 20, 0.1, v => {
+      if (v === null || !(v > 0)) {
+        sayOnStrip('HATCH SCALE runs from 0.1 to 20 (1 is the plain size).');
+        return now;
+      }
+      write({ hatchScale: v === 1 ? null : v });
+      return v;
+    });
+    field.dataset.shapeHatchScale = '';
+    return field;
+  };
+  // THE OUTLINE'S THICKNESS AND COLOUR (jb, 21 Dec 2026: "on the SHAPE
+  // i'd like to be able to change the line thickness and color .. the
+  // outline of the shape line"). LINE WEIGHT is the LINE's six weights,
+  // each chip a stroke of its own thickness; no weight is the 1.5 px every
+  // shape has drawn with, which is MEDIUM, so MEDIUM is lit for those.
+  // LINE COLOUR is a picker that previews as it drags and writes one undo
+  // on release, and DEFAULT hands the outline back to the page's own shape
+  // colour (the skin's green on MODEL, the sheet's on LAYOUT).
+  const SHAPE_PLAIN_WEIGHT = 3;
+  const shapeOutlineRows = (items, write, title) => {
+    const LS = window.DraftLineStyles;
+    const frag = document.createDocumentFragment();
+    if (!LS?.WEIGHTS) return frag;
+    const weightOfIt = it => (LS.weightOf(it.lineWeight) ? Number(it.lineWeight) : SHAPE_PLAIN_WEIGHT);
+    const weightNow = items.every(it => weightOfIt(it) === weightOfIt(items[0])) ? weightOfIt(items[0]) : undefined;
+    frag.append(title('LINE WEIGHT'));
+    const weights = document.createElement('div');
+    weights.className = 'chip-row';
+    LS.WEIGHTS.forEach(w => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sel-chip';
+      b.dataset.shapeLineWeight = String(w.id);
+      b.title = `${w.name} \u2014 ${w.px} px`;
+      b.setAttribute('aria-pressed', String(weightNow === w.id));
+      b.classList.toggle('lit', weightNow === w.id);
+      const bar = document.createElement('span');
+      bar.style.cssText = `display:inline-block;width:22px;height:${w.px}px;background:currentColor;vertical-align:middle;margin-right:5px;`;
+      b.append(bar, document.createTextNode(w.name));
+      b.addEventListener('click', () => write({ lineWeight: w.id === SHAPE_PLAIN_WEIGHT ? null : w.id }));
+      weights.append(b);
+    });
+    frag.append(weights);
+    frag.append(title('LINE COLOUR'));
+    const row = document.createElement('div');
+    row.className = 'chip-row';
+    const first = items[0]?.lineColor ?? null;
+    const now = items.every(it => (it.lineColor ?? null) === first) ? first : undefined;
+    const pick = document.createElement('input');
+    pick.type = 'color';
+    pick.dataset.shapeLineColor = '';
+    pick.value = now || '#000000';
+    pick.title = 'Outline colour';
+    let preview = null;
+    pick.addEventListener('input', () => {
+      if (!preview) preview = items.map(it => [it, it.lineColor ?? null]);
+      items.forEach(it => { it.lineColor = pick.value.toLowerCase(); });
+      paint();
+    });
+    pick.addEventListener('change', () => {
+      if (preview) { preview.forEach(([it, was]) => { if (was == null) delete it.lineColor; else it.lineColor = was; }); preview = null; }
+      write({ lineColor: pick.value.toLowerCase() });
+    });
+    row.append(pick);
+    const plain = document.createElement('button');
+    plain.type = 'button';
+    plain.className = 'sel-chip';
+    plain.dataset.shapeLineColorDefault = '';
+    plain.textContent = 'DEFAULT';
+    plain.title = 'The page\'s own shape colour';
+    plain.setAttribute('aria-pressed', String(now === null));
+    plain.classList.toggle('lit', now === null);
+    plain.addEventListener('click', () => write({ lineColor: null }));
+    row.append(plain);
+    frag.append(row);
+    return frag;
+  };
   const shapePropsNode = shapes => {
     const R = window.DraftRender2D, LS = window.DraftLineStyles;
     const FMT = window.DraftDrawingFormat;
@@ -2941,6 +3103,7 @@
       });
       box.append(hatchRow);
       box.append(hatchColourRow(shapes, patch => writeShapeProps(shapes, patch), title));
+      box.append(hatchScaleRow(shapes, patch => writeShapeProps(shapes, patch)));
     }
     // LINETYPE: the outline's dash, from the four a LINE can wear. A shape
     // with none is DASHED, which is what it has always drawn as.
@@ -2956,6 +3119,7 @@
       });
       box.append(styleRow);
     }
+    box.append(shapeOutlineRows(shapes, patch => writeShapeProps(shapes, patch), title));
     return box;
   };
 
@@ -2970,6 +3134,8 @@
     ...(shapeDefaults.hatch ? { hatch: shapeDefaults.hatch } : {}),
     ...(shapeDefaults.style ? { style: shapeDefaults.style } : {}),
     ...(shapeDefaults.hatchColor ? { hatchColor: shapeDefaults.hatchColor } : {}),
+    ...(shapeDefaults.lineWeight ? { lineWeight: shapeDefaults.lineWeight } : {}),
+    ...(shapeDefaults.lineColor ? { lineColor: shapeDefaults.lineColor } : {}),
   });
   const writeElevShapeProps = (mark, patch) => {
     const edits = [{ item: mark, before: { ...mark } }];
@@ -2980,7 +3146,9 @@
     shapeDefaults = { ...shapeDefaults,
       ...('hatch' in patch ? { hatch: patch.hatch ?? null } : {}),
       ...('style' in patch ? { style: patch.style ?? null } : {}),
-      ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}) };
+      ...('hatchColor' in patch ? { hatchColor: patch.hatchColor ?? null } : {}),
+      ...('lineWeight' in patch ? { lineWeight: patch.lineWeight ?? null } : {}),
+      ...('lineColor' in patch ? { lineColor: patch.lineColor ?? null } : {}) };
     keepShapeDefaults();
     markDirty();
     showElevMarkProps();
@@ -3018,6 +3186,7 @@
       });
       box.append(row);
       box.append(hatchColourRow([mark], patch => writeElevShapeProps(mark, patch), title));
+      box.append(hatchScaleRow([mark], patch => writeElevShapeProps(mark, patch)));
     }
     if (LS?.STYLES) {
       box.append(title('LINETYPE'));
@@ -3030,6 +3199,7 @@
       });
       box.append(row);
     }
+    if (mark.hatch !== 'white') box.append(shapeOutlineRows([mark], patch => writeElevShapeProps(mark, patch), title));
     return box;
   };
 
@@ -3640,7 +3810,56 @@
   // Every dimension is drawn hidden; the box the cursor is in (or over)
   // lights its one, gold, with the box's own number on it.
   const STAIR_DIM_GOLD = '#f2b705';
-  const stairDisplayNode = (stair, layout) => {
+  // (jb, 20 Dec 2026) "can we show dims like this on the stair sidebar
+  // drawing so i can click which one i need to change". Every dimension
+  // that has a box is drawn too, quiet blue, all at once, like a plan; a
+  // pointer over one turns it gold and a click puts the cursor in its box.
+  // `opts.keys` is the set of keys the panel has boxes for, `opts.valueOf`
+  // a key's number now, `opts.pick` what a click does.
+  const STAIR_DIM_QUIET = '#7fa3d1';
+  // A closed ring moved in (toward its inside) by d feet, each corner the
+  // meeting of its two edges moved in; null if it can't be made.
+  const stairRingOffset = (pts, d) => {
+    const n = pts.length;
+    const area = pts.reduce((a, p, i) => { const q = pts[(i + 1) % n]; return a + p.x * q.z - q.x * p.z; }, 0);
+    if (!n || Math.abs(area) < 1e-6) return null;
+    const k = area > 0 ? 1 : -1;
+    const edge = i => {
+      const a = pts[i], b = pts[(i + 1) % n];
+      const L = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+      const nx = -(b.z - a.z) / L * k, nz = (b.x - a.x) / L * k;
+      return { a: { x: a.x + nx * d, z: a.z + nz * d }, dx: (b.x - a.x) / L, dz: (b.z - a.z) / L };
+    };
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const e1 = edge((i - 1 + n) % n), e2 = edge(i);
+      const den = e1.dx * e2.dz - e1.dz * e2.dx;
+      if (Math.abs(den) < 1e-9) { out.push(e2.a); continue; }
+      const t = ((e2.a.x - e1.a.x) * e2.dz - (e2.a.z - e1.a.z) * e2.dx) / den;
+      out.push({ x: e1.a.x + e1.dx * t, z: e1.a.z + e1.dz * t });
+    }
+    return out;
+  };
+  // The outside walls of the stair's storey for its picture: the house
+  // outline there (the walls' exterior face) and how thick they are.
+  const stairExtWalls = stair => {
+    try {
+      const B = window.DraftBuildingBodies, WT = window.DraftWallTypes, G = window.DraftGeometry2D;
+      const outline = B && B.houseOutlineOn ? B.houseOutlineOn(drawing, stair.levelId) : null;
+      const pts = outline && Array.isArray(outline.points) && outline.points.length >= 3 ? outline.points : null;
+      if (!pts) return null;
+      const on = q => pts.some((a, i) => G.pointToSegment(q, { start: a, end: pts[(i + 1) % pts.length] }).d < 1);
+      const thick = (drawing.walls || [])
+        .filter(w => Number(w.levelId) === Number(stair.levelId) && (w.view || 'plan') === 'plan' && w.start && w.end
+          && on(w.start) && on(w.end) && on({ x: (w.start.x + w.end.x) / 2, z: (w.start.z + w.end.z) / 2 }))
+        .map(w => (WT && WT.wallThicknessFt ? WT.wallThicknessFt(w) : 0))
+        .filter(t => t > 0.2 && t < 2.5)
+        .sort((a, b) => a - b);
+      return { points: pts, thickFt: thick.length ? thick[Math.floor(thick.length / 2)] : 6.5 / 12 };
+    } catch (_) { return null; }
+  };
+  const stairDisplayNode = (stair, layout, opts = {}) => {
+    const hasKey = k => !opts.keys || opts.keys.has(k);
     const SG = window.DraftStairGeometry;
     const NS = 'http://www.w3.org/2000/svg';
     let parts = null;
@@ -3667,12 +3886,40 @@
     const range = (pts, f) => { const vals = pts.map(f); return [Math.min(...vals), Math.max(...vals)]; };
     const [uMin, uMax] = range(all, U), [vMin, vMax] = range(all, V);
     const M = 1.4; // feet out from the stair for an outside dimension
+    // The outside walls' inside face, and how far each side of the stair
+    // stands from it (6 ft or less). A side with a wall that close has its
+    // dimension strings stood out past the wall, not drawn over it.
+    const wallsOn = opts.walls && Array.isArray(opts.walls.points) && opts.walls.points.length >= 3;
+    const wallThick = wallsOn ? (opts.walls.thickFt || 0.5) : 0;
+    const inn = wallsOn ? stairRingOffset(opts.walls.points, wallThick) : null;
+    const hit = (from, dir) => {
+      let best = Infinity;
+      (inn || []).forEach((a, i) => {
+        const b = inn[(i + 1) % inn.length];
+        const ex = b.x - a.x, ez = b.z - a.z;
+        const den = dir.x * ez - dir.z * ex;
+        if (Math.abs(den) < 1e-9) return;
+        const t = ((a.x - from.x) * ez - (a.z - from.z) * ex) / den;
+        const s2 = ((a.x - from.x) * dir.z - (a.z - from.z) * dir.x) / den;
+        if (t > 1e-3 && s2 >= -1e-6 && s2 <= 1 + 1e-6) best = Math.min(best, t);
+      });
+      return best;
+    };
+    const sides = [
+      ['vMin', W((uMin + uMax) / 2, vMin), { x: -dv.x, z: -dv.z }], ['vMax', W((uMin + uMax) / 2, vMax), dv],
+      ['uMin', W(uMin, (vMin + vMax) / 2), { x: -du.x, z: -du.z }], ['uMax', W(uMax, (vMin + vMax) / 2), du],
+    ].map(([side, from, dir]) => ({ side, from, dir, gap: inn ? hit(from, dir) : Infinity }));
+    const shift = side => { const g = sides.find(x => x.side === side).gap; return g < 6 ? g + wallThick : 0; };
+    const oVmin = vMin - shift('vMin'), oVmax = vMax + shift('vMax');
+    const oUmin = uMin - shift('uMin'), oUmax = uMax + shift('uMax');
+    // The frame takes in the strings so stood out.
+    all.push(W(oUmin, oVmin), W(oUmax, oVmax), W(oUmin, oVmax), W(oUmax, oVmin));
 
     // Plan space to the picture: x east, z south (down), fitted with room
     // for the outside dimensions and their figures.
     const [xMin, xMax] = range(all, q => q.x), [zMin, zMax] = range(all, q => q.z);
-    const PAD = M + 1.1;
-    const BW = 280, BH = 160;
+    const PAD = M * 2 + 1.3;
+    const BW = 280, BH = 190;
     const scale = Math.min(BW / (xMax - xMin + PAD * 2), BH / (zMax - zMin + PAD * 2));
     const ox = (BW - (xMax - xMin) * scale) / 2, oz = (BH - (zMax - zMin) * scale) / 2;
     const P = q => [ox + (q.x - xMin) * scale, oz + (q.z - zMin) * scale];
@@ -3699,6 +3946,19 @@
       const [x1, y1] = P(a), [x2, y2] = P(b);
       return el('line', { x1, y1, x2, y2, ...attrs }, parent);
     };
+    // THE HOUSE'S OUTSIDE WALLS (jb, 20 Dec 2026): "draw the ext wall line
+    // on the sidebar stair - show the entire ext wall outline, but allow
+    // the part that isn't near the stair to go out of frame". The storey's
+    // house outline is the walls' exterior face; the inside face is that
+    // ring offset in by the walls' thickness. The frame stays fitted to the
+    // stair: what is farther off runs past the picture's edge.
+    if (wallsOn) {
+      const out = opts.walls.points;
+      const ring = pts => pts.map((q, i) => `${i ? 'L' : 'M'}${P(q).join(' ')}`).join(' ') + 'Z';
+      const g = el('g', { 'data-stair-ext-walls': '', 'pointer-events': 'none' }, svg);
+      el('path', { d: `${ring(out)} ${inn ? ring(inn) : ''}`, 'fill-rule': 'evenodd',
+        fill: 'rgba(143,155,176,0.28)', stroke: '#8f9bb0', 'stroke-width': 1.1 }, g);
+    }
     // THE STAIR ITSELF, every piece tagged so a lit box can fill it.
     const pieceOf = new Map();
     const drawRun = (r, key) => {
@@ -3732,37 +3992,49 @@
     }
 
     // THE DIMENSIONS, all hidden until lit.
-    const lit = el('g', { 'data-stair-dims': '', filter: 'url(#stair-dim-glow)' }, svg);
-    const figure = (x, y, text) => {
-      const t = el('text', { x, y: y + 3.5, fill: STAIR_DIM_GOLD, 'font-size': 10, 'font-weight': 700,
-        'text-anchor': 'middle', 'data-dim-figure': '' }, lit);
+    const lit = el('g', { 'data-stair-dims': '', filter: 'url(#stair-dim-glow)', 'pointer-events': 'none' }, svg);
+    const figure = (x, y, text, into = lit, colour = STAIR_DIM_GOLD) => {
+      const quiet = into !== lit;
+      const t = el('text', { x, y: y + (quiet ? 3 : 3.5), fill: colour, 'font-size': quiet ? 8 : 10, 'font-weight': 700,
+        'text-anchor': 'middle', [quiet ? 'data-pick-figure' : 'data-dim-figure']: '' }, into);
       t.textContent = text;
       // The dark back sits behind the words, sized once they are drawn.
-      const back = el('rect', { fill: '#14181f', rx: 2 });
-      lit.insertBefore(back, t);
+      const back = el('rect', { fill: '#14181f', rx: 2, 'data-figure-back': '' });
+      into.insertBefore(back, t);
       try {
         const b = t.getBBox();
         if (b.width) { back.setAttribute('x', b.x - 3); back.setAttribute('y', b.y - 1); back.setAttribute('width', b.width + 6); back.setAttribute('height', b.height + 2); }
       } catch (_) { /* not laid out yet: the words still read */ }
     };
     const gold = { stroke: STAIR_DIM_GOLD, 'stroke-width': 2, 'stroke-linecap': 'round' };
-    const dim = (a, b, text) => {
+    const quietInk = { stroke: STAIR_DIM_QUIET, 'stroke-width': 1, 'stroke-linecap': 'round' };
+    const dim = (a, b, text, into = lit) => {
       if (Math.hypot(b.x - a.x, b.z - a.z) < 1e-4) return;
-      line(a, b, gold, lit);
+      const quiet = into !== lit;
+      const ink2 = quiet ? quietInk : gold;
+      const colour = quiet ? STAIR_DIM_QUIET : STAIR_DIM_GOLD;
+      // A quiet one is easy to hit: a wide clear stroke under its line.
+      if (quiet) line(a, b, { stroke: 'transparent', 'stroke-width': 9, 'data-pick-hit': '' }, into);
+      line(a, b, ink2, into);
       const [x1, y1] = P(a), [x2, y2] = P(b);
       const L = Math.hypot(x2 - x1, y2 - y1) || 1;
-      const nx = -(y2 - y1) / L * 5, ny = (x2 - x1) / L * 5;
+      const T = quiet ? 3.5 : 5;
+      const nx = -(y2 - y1) / L * T, ny = (x2 - x1) / L * T;
       const sx = (x2 - x1) / L * 3.5, sy = (y2 - y1) / L * 3.5;
       [[x1, y1], [x2, y2]].forEach(([x, y]) => {
-        el('line', { x1: x - nx, y1: y - ny, x2: x + nx, y2: y + ny, ...gold }, lit);
-        el('line', { x1: x - sx - nx * 0.6, y1: y - sy - ny * 0.6, x2: x + sx + nx * 0.6, y2: y + sy + ny * 0.6, ...gold }, lit);
+        el('line', { x1: x - nx, y1: y - ny, x2: x + nx, y2: y + ny, ...ink2 }, into);
+        el('line', { x1: x - sx - nx * 0.6, y1: y - sy - ny * 0.6, x2: x + sx + nx * 0.6, y2: y + sy + ny * 0.6, ...ink2 }, into);
       });
       // The figure beside the line, on the side away from the stair's middle.
       const [cx, cy] = P(W((uMin + uMax) / 2, (vMin + vMax) / 2));
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
       const away = (mx - cx) * nx + (my - cy) * ny >= 0 ? 1 : -1;
       const horiz = Math.abs(x2 - x1) >= Math.abs(y2 - y1);
-      figure(mx + (horiz ? 0 : away * Math.sign(nx || 1) * 18), my + (horiz ? away * Math.sign(ny || 1) * 9 : 0), text);
+      // A quiet figure sits ON its line (its dark back breaks the line), so
+      // strings a tier apart never lay one's figure over the next.
+      const off = quiet ? 0 : 1;
+      figure(mx + (horiz ? 0 : away * Math.sign(nx || 1) * 18 * off), my + (horiz ? away * Math.sign(ny || 1) * 9 * off : 0),
+        text, into, colour);
     };
     const arrow = (r, text) => {
       const n = { x: -r.dir.z, z: r.dir.x }, hw = r.widthFt / 2 + 0.8;
@@ -3800,6 +4072,8 @@
     // What each key draws; `text` is the box's own number.
     const draw = (key, text) => {
       const k = String(key);
+      // A size with a quiet dimension lights in the same place, gold.
+      if (quietDraw.has(k) && !['split', 'between', 'risers'].includes(k)) { quietDraw.get(k)(lit, say(text)); return; }
       if (k === 'w-all') legs.forEach(r => { if (r) dim(...across(r), say(Math.round(r.widthFt * 12 * 8) / 8)); });
       else if (/^w-\d$/.test(k)) { const r = legs[Number(k.slice(2))]; if (r) dim(...across(r), say(text)); }
       else if (/^sh-\d$/.test(k)) { const r = legs[Number(k.slice(3))]; if (r) arrow(r, say(text)); }
@@ -3816,10 +4090,10 @@
       } else if (/^ldg-\d$/.test(k)) fillPiece(k);
       else if (k === 'land-u' && landings.length) {
         const [a, b] = range(landings.flatMap(l => l.poly), U);
-        dim(W(a, vMax + M), W(b, vMax + M), say(text));
+        dim(W(a, oVmax + M), W(b, oVmax + M), say(text));
       } else if (k === 'land-v' && landings.length) {
         const [a, b] = range(landings.flatMap(l => l.poly), V);
-        dim(W(uMax + M, a), W(uMax + M, b), say(text));
+        dim(W(oUmax + M, a), W(oUmax + M, b), say(text));
       } else if (k === 'lx-u' && landings[0] && runs[1]) {
         const [a, b] = pastFlight(landings[0], runs[1], U);
         fillPiece('ldg-0');
@@ -3835,9 +4109,146 @@
         fillPiece('ldg-0');
         const u = atLanding(landings[0], U);
         dim(W(u, a), W(u, b), say(text));
-      } else if (k === 'ov-u') dim(W(uMin, vMin - M), W(uMax, vMin - M), say(text));
-      else if (k === 'ov-v') dim(W(uMax + M, vMin), W(uMax + M, vMax), say(text));
+      } else if (k === 'ov-u') dim(W(uMin, oVmin - M), W(uMax, oVmin - M), say(text));
+      else if (k === 'ov-v') dim(W(oUmax + M, vMin), W(oUmax + M, vMax), say(text));
     };
+    // THE QUIET DIMENSIONS, one clickable group per box. Outside the stair
+    // they stand in tiers like a plan's strings: the flights' runs and the
+    // landings first, OVERALL past them.
+    const picks = el('g', { 'data-stair-picks': '' });
+    svg.insertBefore(picks, lit);
+    const flightAlongU = r => Math.abs(r.dir.x * du.x + r.dir.z * du.z) > 0.7;
+    const riserSay = r => `${Math.max(0, Number(r.treads) || 0) + 1}R`;
+    const pickDims = [];
+    const quietDraw = new Map();
+    const addPick = (key, drawIt) => {
+      if (!hasKey(key) || !opts.pick) return;
+      const g = el('g', { 'data-stair-pick': key, class: 'stair-pick' }, picks);
+      const t = el('title', {}, g);
+      t.textContent = (opts.nameOf && opts.nameOf(key)) || key;
+      drawIt(g);
+      quietDraw.set(key, drawIt);
+      g.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); opts.pick(key); });
+      // Hover lights the same as pointing at the box: the hint names it.
+      g.addEventListener('mouseenter', () => { if (opts.hover) opts.hover(key); });
+      g.addEventListener('mouseleave', () => { if (opts.hover) opts.hover(null); });
+      pickDims.push(g);
+    };
+    const val = k => (opts.valueOf ? opts.valueOf(k) : '') || '';
+    const sayIn = k => { const v = val(k); return v === '' ? '' : say(v); };
+    // The run of a flight along the stair's side, on its outside.
+    const runDim = (r, key, tier, g) => {
+      const n = { x: -r.dir.z, z: r.dir.x };
+      const e = { x: r.start.x + r.dir.x * r.lenFt, z: r.start.z + r.dir.z * r.lenFt };
+      const mid = W((uMin + uMax) / 2, (vMin + vMax) / 2);
+      const c = { x: (r.start.x + e.x) / 2, z: (r.start.z + e.z) / 2 };
+      const side = ((c.x - mid.x) * n.x + (c.z - mid.z) * n.z) >= 0 ? 1 : -1;
+      // Out to the stair's own edge on that side, then a tier past it.
+      let a, b;
+      if (flightAlongU(r)) {
+        const v = (V(c) + side * (n.x * dv.x + n.z * dv.z) >= V(mid) ? vMax : vMin);
+        const sgn = v === vMax ? 1 : -1;
+        const ov = v === vMax ? oVmax : oVmin;
+        a = W(U(r.start), ov + sgn * M * tier); b = W(U(e), ov + sgn * M * tier);
+      } else {
+        const u = (U(c) >= (uMin + uMax) / 2 ? uMax : uMin);
+        const sgn = u === uMax ? 1 : -1;
+        const ou = u === uMax ? oUmax : oUmin;
+        a = W(ou + sgn * M * tier, V(r.start)); b = W(ou + sgn * M * tier, V(e));
+      }
+      dim(a, b, riserSay(r), g);
+    };
+    if (parts.shape === 'U') {
+      ['w-0', 'w-1', 'w-2'].forEach((k, i) => { const r = legs[i]; if (r) addPick(k, (g, t) => dim(...across(r), t ?? sayIn(k), g)); });
+      if (runs[0]) addPick('split', g => { runDim(runs[0], 'split', 1, g); if (runs[1]) runDim(runs[1], 'split', 1, g); });
+      if (parts.middle) addPick('between', g => runDim(parts.middle, 'between', 1, g));
+      if (landings.length) {
+        // LANDING LENGTH beside the bottom flight's run, one string along
+        // that side; LANDING WIDTH past the middle flight's.
+        const [a, b] = range(landings.flatMap(l => l.poly), U);
+        const vSide = runs[1] && V(runs[1].start) >= (vMin + vMax) / 2 ? oVmax + M : oVmin - M;
+        // (jb, 20 Dec 2026, marked up) on both sides: beside the top
+        // flight's run too.
+        const vOther = vSide > (vMin + vMax) / 2 ? oVmin - M : oVmax + M;
+        addPick('land-u', (g, t) => {
+          dim(W(a, vSide), W(b, vSide), t ?? sayIn('land-u'), g);
+          dim(W(a, vOther), W(b, vOther), t ?? sayIn('land-u'), g);
+        });
+        // Each landing's own width, down the far end either side of the
+        // middle flight's run: how the landing room splits, which UPPER
+        // LANDING EXTRA sets (shown only when there is room to split; else
+        // LANDING WIDTH is the box that changes them). Their figures are
+        // the drawn inches.
+        addPick(hasKey('upx') ? 'upx' : 'land-v', g => landings.forEach(l => {
+          const [c, d] = range(l.poly, V);
+          dim(W(oUmax + M, c), W(oUmax + M, d), say(Math.round((d - c) * 12 * 8) / 8), g);
+        }));
+        const [c, d] = range(landings.flatMap(l => l.poly), V);
+        addPick('land-v', (g, t) => dim(W(oUmax + M * 2, c), W(oUmax + M * 2, d), t ?? sayIn('land-v'), g));
+      }
+      const ovSide = runs[1] && V(runs[1].start) >= (vMin + vMax) / 2 ? oVmin - M * 2 : oVmax + M * 2;
+      addPick('ov-u', (g, t) => dim(W(uMin, ovSide), W(uMax, ovSide), t ?? sayIn('ov-u'), g));
+      addPick('ov-v', (g, t) => dim(W(oUmin - M, vMin), W(oUmin - M, vMax), t ?? sayIn('ov-v'), g));
+    } else if (parts.shape === 'L') {
+      ['w-0', 'w-1'].forEach((k, i) => { const r = legs[i]; if (r) addPick(k, (g, t) => dim(...across(r), t ?? sayIn(k), g)); });
+      addPick('split', g => { runs.forEach(r => runDim(r, 'split', 1, g)); });
+      if (landings[0] && runs[1]) addPick('lx-u', (g, t) => {
+        const [a, b] = pastFlight(landings[0], runs[1], U);
+        dim(W(a, atLanding(landings[0], V)), W(b, atLanding(landings[0], V)), t ?? sayIn('lx-u'), g);
+      });
+      if (landings[0]) addPick('lx-v', (g, t) => {
+        const [a, b] = pastFlight(landings[0], runs[0], V);
+        dim(W(atLanding(landings[0], U), a), W(atLanding(landings[0], U), b), t ?? sayIn('lx-v'), g);
+      });
+      addPick('ov-u', (g, t) => dim(W(uMin, oVmin - M * 2), W(uMax, oVmin - M * 2), t ?? sayIn('ov-u'), g));
+      addPick('ov-v', (g, t) => dim(W(oUmax + M * 2, vMin), W(oUmax + M * 2, vMax), t ?? sayIn('ov-v'), g));
+    } else if (runs[0]) {
+      addPick('w-all', (g, t) => dim(...across(runs[0]), t ?? sayIn('w-all'), g));
+      addPick('risers', g => runDim(runs[0], 'risers', 1, g));
+    }
+    // STAIR TO WALL (jb's sketch, 20 Dec 2026): from each side of the stair
+    // straight out to an outside wall within 6 ft. Where the panel has a
+    // FROM WALL box for that side it is a clickable dimension to the house
+    // outline (the wall's outside face, as the box measures); where it has
+    // none, a grey gap to the inside face, read-only.
+    // The boxes name v toward the turn (straight: v = the flight's left-
+    // hand normal, as here); on a stair turning the other way, swap.
+    const mid = r => r && (r.start ? { x: r.start.x + r.dir.x * r.lenFt / 2, z: r.start.z + r.dir.z * r.lenFt / 2 } : null);
+    const turnSign = runs[1] ? Math.sign(V(mid(runs[1])) - V(mid(runs[0]))) || 1 : 1;
+    const wallKey = side => `wall-${turnSign < 0 && side[0] === 'v' ? (side === 'vMin' ? 'vMax' : 'vMin') : side}`;
+    if (inn) {
+      const wallDims = el('g', { 'data-stair-wall-dims': '', 'pointer-events': 'none' });
+      svg.insertBefore(wallDims, picks);
+      const grey = '#aab3c2';
+      sides.forEach(({ side, from, dir, gap: t }) => {
+        if (!(t < 6) || t < 0.04) return;
+        const key = wallKey(side);
+        if (hasKey(key) && opts.pick && opts.keys) {
+          const out = { x: from.x + dir.x * (t + wallThick), z: from.z + dir.z * (t + wallThick) };
+          addPick(key, (g, txt) => dim(from, out, txt ?? sayIn(key), g));
+          return;
+        }
+        const to = { x: from.x + dir.x * t, z: from.z + dir.z * t };
+        const [x1, y1] = P(from), [x2, y2] = P(to);
+        el('line', { x1, y1, x2, y2, stroke: grey, 'stroke-width': 1, 'stroke-dasharray': '3 2' }, wallDims);
+        const L = Math.hypot(x2 - x1, y2 - y1) || 1, nx = -(y2 - y1) / L * 3.5, ny = (x2 - x1) / L * 3.5;
+        [[x1, y1], [x2, y2]].forEach(([x, y]) => el('line', { x1: x - nx, y1: y - ny, x2: x + nx, y2: y + ny, stroke: grey, 'stroke-width': 1 }, wallDims));
+        const fig = el('text', { x: (x1 + x2) / 2 + (Math.abs(nx) > Math.abs(ny) ? 0 : 0), y: (y1 + y2) / 2 + 3,
+          fill: grey, 'font-size': 8, 'font-weight': 700, 'text-anchor': 'middle', 'data-wall-figure': '' }, wallDims);
+        fig.textContent = say(Math.round(t * 12 * 8) / 8);
+        const back = el('rect', { fill: '#14181f', rx: 2 });
+        wallDims.insertBefore(back, fig);
+      });
+    }
+    // The back behind each quiet figure, sized now the words are laid out.
+    const sizeBacks = () => svg.querySelectorAll('[data-stair-picks] text, [data-stair-wall-dims] text').forEach(t => {
+      const back = t.previousSibling;
+      if (!back || back.tagName !== 'rect') return;
+      try {
+        const b = t.getBBox();
+        if (b.width) { back.setAttribute('x', b.x - 2); back.setAttribute('y', b.y - 0.5); back.setAttribute('width', b.width + 4); back.setAttribute('height', b.height + 1); }
+      } catch (_) { /* not laid out */ }
+    });
     const reset = () => {
       lit.replaceChildren();
       pieceOf.forEach(g => {
@@ -3851,15 +4262,22 @@
     const hint = document.createElement('div');
     hint.className = 'stair-display-hint';
     hint.dataset.stairDisplayHint = '';
-    const IDLE = 'POINT AT A BOX — ITS DIMENSION LIGHTS UP HERE';
+    const IDLE = pickDims.length ? 'CLICK A DIMENSION TO CHANGE IT — OR POINT AT A BOX'
+      : 'POINT AT A BOX — ITS DIMENSION LIGHTS UP HERE';
     hint.textContent = IDLE;
     wrap.append(svg, hint);
+    // The figures' backs need the words laid out: once the picture is in
+    // the page (the panel is built off-page).
+    requestAnimationFrame(sizeBacks);
     return {
       node: wrap,
+      sizeBacks,
       // Light `key` with `text`, named `name` under the picture; no key = idle.
+      // The quiet one for that key steps aside while the gold one shows.
       light: (key, text, name) => {
         reset();
         svg.dataset.lit = key || '';
+        pickDims.forEach(g => g.toggleAttribute('data-hidden', !!key && g.dataset.stairPick === String(key)));
         if (!key) { hint.textContent = IDLE; hint.removeAttribute('data-lit'); return; }
         draw(key, text);
         hint.textContent = name || '';
@@ -3876,7 +4294,8 @@
   // sections -- the shape, its FLIGHTS, its LANDINGS, OVERALL, and how it
   // LOOKS -- under the little stair, and each one that changes a size is
   // told which dimension to light there. An L or U's flights stand in a
-  // grid, one line per flight, its WIDTH and SHIFT side by side.
+  // grid, one line per flight, its WIDTH and SHIFT side by side (no ALL
+  // line: each flight's width is typed on its own).
   const arrangeStairPanel = (box, stair, layout, split) => {
     const shape = split ? split.shape : 'straight';
     const kids = [...box.children];
@@ -3919,7 +4338,7 @@
         tag(take('from wall right'), 'wall-vMin', 'RIGHT FROM WALL — inches in from the outside face'),
         take('match stack')];
     } else {
-      // THE GRID: ALL, then one line per flight.
+      // THE GRID: one line per flight.
       const grid = document.createElement('div');
       grid.className = 'stair-flight-grid';
       grid.dataset.stairFlightGrid = '';
@@ -3937,8 +4356,12 @@
         tag(row, key, name || full);
         return row;
       };
+      // No ALL line (jb, 21 Dec 2026: "when there are more than 1 flight can
+      // we take that off the user can put each in induvidually"). It showed
+      // one figure while the flights each read their own, so the WIDTH row
+      // is dropped here and each flight is typed on its own line below.
       const widthAll = take('width');
-      grid.append(head('ALL', 'stair-grid-name'), cell(widthAll, 'w-all', 'WIDTH — every flight'), document.createElement('div'), document.createElement('div'));
+      if (widthAll) widthAll.remove();
       const legCount = shape === 'U' ? 3 : 2;
       for (let leg = 0; leg < legCount; leg++) {
         const w = take(`flight width ${leg + 1}`);
@@ -3972,10 +4395,43 @@
     }
     const overallRows = [tag(take('overall length'), 'ov-u'), tag(take('overall width'), 'ov-v')];
     const lookRows = ['rail', 'riser boards', 'soffit', 'backing'].map(take);
+    // Rows by the dimension they light, for the little stair's own figures.
+    const byKeyDim = new Map();
+    kids.forEach(k => { if (k.dataset && k.dataset.stairDim && !byKeyDim.has(k.dataset.stairDim)) byKeyDim.set(k.dataset.stairDim, k); });
+    const textOfRow = row => {
+      const input = row.querySelector('input[type="number"]');
+      if (input) return input.value;
+      const said = row.querySelector('[data-stair-step-said], [data-stair-risers-said]');
+      return said ? said.textContent : '';
+    };
     const rest = kids.filter(k => !used.has(k));
 
-    const display = stairDisplayNode(stair, layout);
     const out = document.createElement('div');
+    const rowFor = key => out.querySelector(`[data-stair-dim="${key}"]`);
+    let showRow = () => {};
+    const display = stairDisplayNode(stair, layout, {
+      walls: stairExtWalls(stair),
+      keys: new Set(kids.filter(k => k.dataset && k.dataset.stairDim).map(k => k.dataset.stairDim)),
+      valueOf: key => { const r = byKeyDim.get(key); return r ? textOfRow(r) : ''; },
+      nameOf: key => { const r = byKeyDim.get(key); return r ? r.dataset.stairDimName : ''; },
+      // A click on a dimension: the cursor into its box, the number picked
+      // so typing replaces it, the box brought into view.
+      pick: key => {
+        const r = rowFor(key);
+        if (!r) return;
+        const box = r.querySelector('input[type="number"], input:not([type]), input[type="text"], select, button');
+        pickedAt = performance.now();
+        r.scrollIntoView({ block: 'nearest' });
+        if (box) {
+          box.focus();
+          if (typeof box.select === 'function' && box.tagName === 'INPUT') box.select();
+        }
+        r.classList.remove('stair-row-flash');
+        void r.offsetWidth;
+        r.classList.add('stair-row-flash');
+      },
+      hover: key => showRow(key ? rowFor(key) : null, key),
+    });
     out.className = 'stair-props';
     if (display) out.append(display.node);
     out.append(...topRows.filter(Boolean));
@@ -3999,6 +4455,13 @@
       if (!el) { display.light(null); return; }
       display.light(el.dataset.stairDim, textOf(el), el.dataset.stairDimName);
     };
+    // Pointing at a quiet dimension lights it like pointing at its box;
+    // leaving puts back the box being typed in. While the pointer is on
+    // one, the rows' own hovers wait: a click scrolls its box into view,
+    // and the row that slides under the pointer must not take the light.
+    let onPick = null, pickedAt = 0;
+    const rowsWait = () => onPick || performance.now() - pickedAt < 600;
+    showRow = (el, key) => { onPick = key || null; show(el || focused); };
     out.addEventListener('focusin', ev => {
       const el = ev.target.closest && ev.target.closest('[data-stair-dim]');
       focused = el && out.contains(el) ? el : null;
@@ -4013,11 +4476,13 @@
       if (el) show(el);
     });
     out.addEventListener('mouseover', ev => {
+      if (rowsWait()) return;
       const el = ev.target.closest && ev.target.closest('[data-stair-dim]');
       if (el && out.contains(el)) show(el);
     });
-    out.addEventListener('mouseleave', () => show(focused));
+    out.addEventListener('mouseleave', () => { onPick = null; show(focused); });
     out.addEventListener('mouseout', ev => {
+      if (rowsWait()) return;
       const to = ev.relatedTarget && ev.relatedTarget.closest && ev.relatedTarget.closest('[data-stair-dim]');
       if (!to || !out.contains(to)) show(focused);
     });
@@ -8120,7 +8585,8 @@
       if (stairViews) stairViews.hidden = false;
       const SG = window.DraftStairGeometry, F = window.DraftFormatters;
       const layout = SG.stairCurrentLayout(stair, stairLevels());
-      title.textContent = `STAIR \u2014 ${layout.risers}R @ ${F.formatInchesOnly(layout.riserIn)} \u00b7 ${stairWidthsSaid(stair, layout)}" WIDE`;
+      const floorWord = window.ModelStairInfo?.floorName ? window.ModelStairInfo.floorName(stair) : null;
+      title.textContent = `${floorWord ? `${floorWord} STAIRS` : 'STAIR'} \u2014 ${layout.risers}R @ ${F.formatInchesOnly(layout.riserIn)} \u00b7 ${stairWidthsSaid(stair, layout)}" WIDE`;
       props.replaceChildren(stairPropsNode(stair));
       drawObjStairViews(stair);
       return;
@@ -9761,7 +10227,12 @@
       chip({ noteOutline: '' }, 'BORDER', outlineNow === true, () => write({ outline: outlineNow === true ? false : true }),
         'A line round the text block.'),
       chip({ noteCaps: '' }, 'CAPS', capsNow === true, () => write({ caps: capsNow === true ? false : true }),
-        'Letter the note in capitals.')));
+        'Letter the note in capitals.'),
+      // A BOX SIZED BY ITS HANDLES (jb, 21 Dec 2026) goes back to fitting
+      // its words, lines breaking only where ENTER was pressed.
+      ...(notes && notes.some(n => Number(n.wrapEm) > 0 || Number(n.boxHEm) > 0)
+        ? [chip({ noteFit: '' }, 'FIT TO WORDS', false, () => write({ wrapEm: null, boxHEm: null }),
+          'Drop the size you dragged the box to: it fits the words again.')] : [])));
     // INSIDE THE BOX (jb, 14 Dec 2026): TRANSPARENT, the default, or OPAQUE
     // WHITE -- solid paper that covers the lines behind the block. Was the
     // MASK chip (an 85% wash); a note with MASK on reads OPAQUE WHITE.
