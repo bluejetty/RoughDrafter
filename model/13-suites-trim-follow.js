@@ -265,6 +265,50 @@
   };
   window.addEventListener('pointerup', elevDimDragEnd);
   window.addEventListener('pointercancel', elevDimDragEnd);
+  // ── MOVING A LINE OR SHAPE ON THE VIEW (jb, 21 Dec 2026) ─────────────
+  //
+  // "i'm trying to move this short line, i can select it, but not seem to
+  // move it". Lines and shapes drawn over a view were pick + Delete only. A
+  // press on one with SELECT now drags the whole mark with the hand, every
+  // corner by the same amount, so it keeps its length and turn. 3 px before
+  // it moves, so a click only picks; one 'props' undo step.
+  let elevMarkDrag = null;
+  const elevMarkDragStart = (m, e) => {
+    const rect = canvas.getBoundingClientRect();
+    const grab = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!grab) return;
+    const copy = p => ({ ...p });
+    elevMarkDrag = { m, grab, sx: e.clientX, sy: e.clientY, moved: false,
+      a: m.a ? copy(m.a) : null, b: m.b ? copy(m.b) : null, points: (m.points || []).map(copy),
+      before: { ...m, ...(m.a ? { a: copy(m.a) } : {}), ...(m.b ? { b: copy(m.b) } : {}),
+        ...(m.points ? { points: m.points.map(copy) } : {}) } };
+  };
+  window.addEventListener('pointermove', e => {
+    const d = elevMarkDrag;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) return;
+    const rect = canvas.getBoundingClientRect();
+    const raw = elevAt(e.clientX - rect.left, e.clientY - rect.top);
+    if (!raw) return;
+    d.moved = true;
+    const du = raw.u - d.grab.u, de = raw.e - d.grab.e;
+    const clean = v => Math.round(v * 1e6) / 1e6;
+    const off = p => ({ ...p, u: clean(p.u + du), e: clean(p.e + de) });
+    if (d.m.kind === 'line') { d.m.a = off(d.a); d.m.b = off(d.b); }
+    else d.m.points = d.points.map(off);
+    paint();
+  });
+  const elevMarkDragEnd = () => {
+    const d = elevMarkDrag;
+    elevMarkDrag = null;
+    if (!d || !d.moved) return;
+    undoStack.push({ kind: 'props', edits: [{ item: d.m, before: d.before }] });
+    markDirty();
+    sayOnStrip((d.m.kind === 'line' ? 'Line' : 'Shape') + ' moved \u2014 UNDO puts it back.');
+    paint();
+  };
+  window.addEventListener('pointerup', elevMarkDragEnd);
+  window.addEventListener('pointercancel', elevMarkDragEnd);
   // ── CARRYING A DIMENSION'S FIGURE ON THE VIEW (jb, 12 Dec 2026) ───────
   //
   // "i meant able to move the NUMBER for the dimension (the 1 1/2" sill
@@ -345,6 +389,50 @@
   };
   window.addEventListener('pointerup', elevDimTextDragEnd);
   window.addEventListener('pointercancel', elevDimTextDragEnd);
+  // ── CARRYING A HEADROOM DIMENSION'S WORDS (jb, 21 Dec 2026) ──────────
+  //
+  // "can we allow the user to select the dimension text on that top autodim
+  // so the user cn move it around a bit". The section draws the headroom
+  // dimension itself, so where its words stand is kept on the cut, with its
+  // other picks: `headroomLook[key].textAt = { up, side }`, feet from their
+  // own spot (cut-view paintStairHeadroom). 3 px before they move; one
+  // 'props' undo step on the map.
+  let elevHeadroomTextDrag = null;
+  const elevHeadroomTextDragStart = (plate, e) => {
+    const cut = activeCut();
+    if (!cut) return;
+    if (!cut.headroomLook || typeof cut.headroomLook !== 'object') cut.headroomLook = {};
+    const map = cut.headroomLook;
+    const CV = window.DraftCutView;
+    const look = (CV && typeof CV.headroomLookOf === 'function' ? CV.headroomLookOf(cut, plate.key) : null) || {};
+    elevHeadroomTextDrag = { map, key: plate.key, look, sx: e.clientX, sy: e.clientY, moved: false,
+      pxPerFt: Number(plate.pxPerFt) > 0 ? Number(plate.pxPerFt) : 1,
+      up: Number(look.textAt?.up) || 0, side: Number(look.textAt?.side) || 0, before: { ...map } };
+  };
+  window.addEventListener('pointermove', e => {
+    const d = elevHeadroomTextDrag;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) return;
+    d.moved = true;
+    const clean = v => Math.round(v * 1e4) / 1e4;
+    const up = clean(d.up - (e.clientY - d.sy) / d.pxPerFt), side = clean(d.side + (e.clientX - d.sx) / d.pxPerFt);
+    const next = { ...d.look };
+    if (Math.abs(up) > 1e-6 || Math.abs(side) > 1e-6) next.textAt = { up, side }; else delete next.textAt;
+    if (Object.keys(next).length) d.map[d.key] = next; else delete d.map[d.key];
+    paint();
+  });
+  const elevHeadroomTextDragEnd = () => {
+    const d = elevHeadroomTextDrag;
+    elevHeadroomTextDrag = null;
+    if (!d || !d.moved) return;
+    undoStack.push({ kind: 'props', edits: [{ item: d.map, before: d.before }] });
+    markDirty();
+    sayOnStrip('Headroom words moved \u2014 TEXT BACK in OBJ / PROP puts them by the line again; UNDO puts them back.');
+    showElevMarkProps();
+    paint();
+  };
+  window.addEventListener('pointerup', elevHeadroomTextDragEnd);
+  window.addEventListener('pointercancel', elevHeadroomTextDragEnd);
   // ── TAKING OUT THE POINT BETWEEN TWO DIMENSIONS (jb, 13 Dec 2026) ─────
   //
   // "remove that node between then so the dim will be 8-1.5" total". As on
@@ -816,7 +904,11 @@
         if (elevTagSelected) elevTagSelected = null;
         if (selection.length) setSelection([]);
         elevHeadroomHeld = room.key;
-        sayOnStrip('Headroom dimension held \u2014 DELETE takes it off this section; UNDO brings it back.');
+        // ITS WORDS, pressed, drag on their own (jb, 21 Dec 2026).
+        if (room.text) elevHeadroomTextDragStart(room, e);
+        sayOnStrip(room.text
+          ? 'Headroom dimension held \u2014 drag the words to move them; TEXT BACK in OBJ / PROP puts them back; DELETE takes it off this section.'
+          : 'Headroom dimension held \u2014 DELETE takes it off this section; UNDO brings it back.');
         showElevMarkProps();
         paint();
         return true;
@@ -901,9 +993,10 @@
       elevSelected = hit.id;
       if (hit.kind === 'dim') elevDimDragStart(hit, e);
       if (hit.kind === 'note') elevNoteDragStart(hit, e);
+      if (hit.kind === 'line' || hit.kind === 'shape') elevMarkDragStart(hit, e);
       sayOnStrip(hit.kind === 'dim' ? 'Dimension held — drag it to slide its row in or out; Delete removes it.'
         : hit.kind === 'note' ? 'Note held — drag it (or its pointer\'s tip) to move it, double-click to retype; OBJ / PROP for its box; Delete removes it.'
-          : { line: 'Line', shape: 'Shape' }[hit.kind] + ' held — Delete removes it.');
+          : { line: 'Line', shape: 'Shape' }[hit.kind] + ' held — drag it to move it; Delete removes it.');
       showElevMarkProps();
       paint();
       return true;
