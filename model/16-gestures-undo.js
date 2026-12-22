@@ -1590,6 +1590,20 @@
       const md = moveDrag;
       if (!md.active && Math.hypot(e.clientX - md.sx, e.clientY - md.sy) > DRAG_ARM_PX) {
         md.active = true;
+        // A PRESS ON A PICKED LINE PIECE'S MIDDLE DIAMOND that turns into a
+        // drag bends that piece (model/19); a plain click there still picks,
+        // as any click on the line does.
+        const bend = lineBendPress && lineBendPress.sx === md.sx && lineBendPress.sy === md.sy ? lineBendPress.line : null;
+        if (bend && (md.kind === 'wall' || md.kind === 'items' || md.kind === 'group')) {
+          moveDrag = { ...lineBendBegin(bend), grab: md.grab, sx: md.sx, sy: md.sy, active: true };
+          lineBendPress = null;
+          const rect = canvas.getBoundingClientRect();
+          const raw = toWorld(e.clientX - rect.left, e.clientY - rect.top);
+          lineBendDragTo(moveDrag, raw);
+          cursorWorld = raw;
+          paint();
+          return;
+        }
         // §4: unshare any corner this wall shares with a COLLINEAR neighbour,
         // before the first delta lands, so the connector grows with the drag
         // instead of appearing at the end of it.
@@ -1608,6 +1622,7 @@
         if (md.kind === 'sign') { window.ModelSigns.dragTo(md, raw); paint(); return; }
         if (md.kind === 'electric') { window.ModelElectricHand.dragTo(md, raw); paint(); return; }
         if (md.kind === 'electricwire') { window.ModelElectricHand.wireDragTo(md, raw); paint(); return; }
+        if (md.kind === 'linebend') { lineBendDragTo(md, raw); cursorWorld = raw; paint(); return; }
         if (md.kind === 'ceilingtag') {
           // Half an inch of travel; a new record each event, so the undo
           // step's `before` keeps the old one.
@@ -2187,7 +2202,7 @@
       pointerScreen = { x: e.clientX, y: e.clientY, type: e.pointerType };
       stripRefresh();
       const corner = cornerAt(at);
-      canvas.classList.toggle('over-corner', !!corner || loopGripUnder(at));
+      canvas.classList.toggle('over-corner', !!corner || loopGripUnder(at) || !!lineBendGripAt(at, corner));
       canvas.classList.toggle('over-wall', !corner && !!segmentBodyAt(at));
       // REPAINT ONLY WHEN THE ANSWER CHANGES, and identity is what decides:
       // cornerAt hands back the POOLED VERTEX OBJECT, so `!==` is "a different
@@ -2362,6 +2377,14 @@
         moveDrag = null;
         if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
         if (md.active) window.ModelElectricHand.dragEnd(md);
+        paint();
+        return;
+      }
+      // A LINE PIECE BENT BY ITS MIDDLE (model/19), or only pressed.
+      if (md.kind === 'linebend') {
+        moveDrag = null;
+        if (e && canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+        if (md.active) lineBendEnd(md);
         paint();
         return;
       }
@@ -2866,18 +2889,24 @@
         // so the removal the help line promises was the one shift-click that
         // failed, and only on a selection worth trimming.
         const rect = canvas.getBoundingClientRect();
-        shiftToggle(hitAt(toWorld(e.clientX - rect.left, e.clientY - rect.top)));
+        const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
+        const shiftHit = hitAt(toWorld(sx, sy));
+        // SHIFT ON THE WHOLE DIMENSION LINE IN HAND TAKES ONE LEG (jb, 21
+        // Dec 2026): dimRowPick; anything else is the shift toggle.
+        const leg = (md.kind === 'dimrow' || md.kind === 'dimtext') ? dimRowPick(shiftHit, sx, sy, true) : null;
+        if (leg) {
+          setSelection(leg.pick);
+          sayOnStrip(leg.says);
+          showSelectionProps();
+        } else shiftToggle(shiftHit);
         paint();
       } else if (e && !e.shiftKey && activeTool !== 'assembly') {
         // A PRESS ON WHAT IS ALREADY IN HAND, let go where it was, IS THE
         // CLICK AGAIN: it takes the next thing under it (pickUnder).
         const rect = canvas.getBoundingClientRect();
-        // A DIMENSION CLICKED AGAIN TAKES ITS WHOLE LINE (jb, 5 Dec 2026:
-        // "1 click is one peice / 2 clicks whole thing / on the same peice",
-        // and "if they select a 2nd peice on the line switch to the 2nd
-        // peice (not whole line unless they click same peice twice in a
-        // row"). dimRowPick says what this click does to a dimension in hand;
-        // null leaves it to the click again below.
+        // A DIMENSION CLICKED IN HAND (jb, 21 Dec 2026: a click takes the
+        // whole chain, SHIFT one leg). dimRowPick says what this click does
+        // to a dimension in hand; null leaves it to the click again below.
         if (md.kind === 'dimrow' || md.kind === 'dimtext') {
           const sx = e.clientX - rect.left, sy = e.clientY - rect.top;
           const next = dimRowPick(hitAt(toWorld(sx, sy)), sx, sy);
@@ -2902,8 +2931,10 @@
         if ((under.again || !handle) && under.hit
           && (under.again || !selection.some(entry => entry.item === under.hit.item))) {
           wallPicked = under.hit.type === 'wall' ? under.hit.item : null;
-          setSelection(withGroup(under.hit));
-          sayPickUnder(under);
+          // A DIMENSION OF ANOTHER LINE stepped onto takes its chain.
+          const chain = !selection.some(entry => entry.item === under.hit.item) ? dimChainPick(under.hit) : null;
+          setSelection(chain || withGroup(under.hit));
+          if (chain && under.of < 2) sayOnStrip(dimChainSays(chain.length)); else sayPickUnder(under);
           paint();
         }
       }
@@ -3027,8 +3058,12 @@
         // The wall a click landed on, for WALL OFF: a click on a WC wall now
         // picks the whole WC, and the verb still needs to know which wall.
         wallPicked = hit?.type === 'wall' ? hit.item : null;
-        setSelection(roofHit && !hit ? [{ type: 'roof', item: roofHit }] : withGroup(hit));
-        if (under) sayPickUnder(under);
+        // A CLICK ON A DIMENSION TAKES ITS WHOLE CHAIN (jb, 21 Dec 2026);
+        // SHIFT-click takes one leg (the shiftToggle above).
+        const chain = roofHit && !hit ? null : dimChainPick(hit);
+        setSelection(roofHit && !hit ? [{ type: 'roof', item: roofHit }] : (chain || withGroup(hit)));
+        if (chain && under && under.of < 2) sayOnStrip(dimChainSays(chain.length));
+        else if (under) sayPickUnder(under);
       }
       paint();
     }
