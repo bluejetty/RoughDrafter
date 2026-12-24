@@ -1366,7 +1366,9 @@
     if (!footOn || !kind.casework) return placement.along;
     const len = placement.frame.len;
     const datum = placement.along <= len / 2 ? 0 : len;
-    const onGrain = datum + Math.round((placement.along - datum) / 0.5) * 0.5;
+    // At 1" the light is finer than the half foot, and casework goes with it.
+    const grain = Math.min(0.5, footStepFt());
+    const onGrain = datum + Math.round((placement.along - datum) / grain) * grain;
     return Math.max(0, Math.min(len, onGrain));
   };
   // ── A SHELF OR ROD IN A SMALL CLOSET (jb, 1 Dec 2026: "i'm having a hard
@@ -2279,6 +2281,32 @@
     return true;
   };
   const setStandoff = (item, standoff) => { if (standoff > 0) item.standoff = standoff; else delete item.standoff; };
+  // PAST ITS WALL'S END on to the next (jb, 24 Dec 2026): a corner piece and a
+  // shelf, rod or side panel keep their middles on their own wall.
+  const slidesPast = f => f.kind !== 'cornerbase' && f.kind !== 'tub' && !window.DraftFixtureGeometry.isBuiltIn(f);
+  const nextWallBlocks = (fixture, host, frame, runs) => {
+    const FG = window.DraftFixtureGeometry;
+    return FG.flushRun(fixtureWallsHere(), host, fixture.side).parts.flatMap(part => fixtures()
+      .filter(o => o !== fixture && String(o.wallId) === String(part.wall.id) && (o.side === -1 ? -1 : 1) === part.side
+        && o.kind !== 'island' && o.kind !== 'tub' && !runs(o))
+      .flatMap(o => {
+        // Where it is DRAWN, which its own wall's ends may have a say in.
+        const ring = FG.fixtureGeometry(fixtureWallsHere(), o)?.corners;
+        if (!ring) return [];
+        const at = ring.map(p => (p.x - host.start.x) * frame.ux + (p.z - host.start.z) * frame.uz);
+        return [[Math.min(...at), Math.max(...at)]];
+      }));
+  };
+  // LET GO WITH ITS MIDDLE PAST ITS WALL'S END, it is the next wall's piece.
+  const rehostSlid = fixture => {
+    const to = slidesPast(fixture) ? window.DraftFixtureGeometry.rehostAlong(fixtureWallsHere(), fixture) : null;
+    if (!to) return;
+    fixture.wallId = to.wallId;
+    fixture.offset = to.offset;
+    fixture.side = to.side;
+    // Run the other way, a sink slid off centre stays where it is.
+    if (to.reversed && Number(fixture.sinkShift)) fixture.sinkShift = -Number(fixture.sinkShift);
+  };
   const fixtureMoveTo = (md, raw) => {
     const FG = window.DraftFixtureGeometry;
     const K = window.DraftFixtureKinds;
@@ -2358,10 +2386,12 @@
       // where its wall's face runs on (FG.pieceEnds).
       const bounds = md.island
         ? [Number(md.island.offset) - Number(md.island.width) / 2, Number(md.island.offset) + Number(md.island.width) / 2]
-        : fixture.wallId != null ? FG.pieceSlideEnds(fixtureWallsHere(), fixture) : [0, frame.len];
+        : fixture.wallId != null ? FG.pieceSlideEnds(fixtureWallsHere(), fixture, { past: slidesPast(fixture) }) : [0, frame.len];
       const blocks = runs(fixture) ? []
         : FG.runMates(fixtures(), fixture).filter(o => o.kind !== 'island' && !runs(o))
           .map(o => [Number(o.offset) - FG.alongWidth(o) / 2, Number(o.offset) + FG.alongWidth(o) / 2]);
+      // NOR OVER ONE ON THE NEXT WALL its face carries on to (FG.flushRun).
+      if (!runs(fixture) && fixture.wallId != null && !md.island) blocks.push(...nextWallBlocks(fixture, md.host, frame, runs));
       // NOR OVER ITS ISLAND'S OWN SINK (jb, 2 Dec 2026).
       const islandSink = md.island && !runs(fixture) ? FG.islandSinkSpan(md.island) : null;
       if (islandSink) blocks.push(islandSink);
@@ -3091,7 +3121,7 @@
         + `${laundry.mateOffset != null ? ` -- the ${fixtureLabel(laundry.mate)} slid over to make room` : ''}. UNDO puts it back.`);
       return;
     }
-    if (md.moved && !md.free) { gapIn(); carryFixtureLinks(md); }
+    if (md.moved && !md.free) { if (!md.island && !md.endDrag) rehostSlid(md.fixture); gapIn(); carryFixtureLinks(md); }
     if (md.moved && md.free) {
       const onto = freeFixtureLand(md);
       gapIn();
@@ -3793,6 +3823,44 @@
     syncFixturePanel();
   });
 
+  // ── RIGHT IN THE MIDDLE (jb, 24 Dec 2026: "then i can plop a door right in
+  // the middle easy"). DOOR or WINDOW up, the middle of every wall longer
+  // than 2' shows; a press near it along the wall puts the opening's centre
+  // on it. SNAP off or Ctrl held, the opening goes where the hand is.
+  const MID_PRESS_PX = 16, MID_PRESS_FT = 0.5;
+  // NOT WHERE A DOOR OR WINDOW ALREADY STANDS: the ring would sit on top of it
+  // (and on the brush's TOO BIG glow), and nothing more fits there. And not
+  // under a brush that is not holding an opening: its press places nothing.
+  const midIsTaken = w => {
+    const half = Math.hypot(w.end.x - w.start.x, w.end.z - w.start.z) / 2;
+    return (drawing.fenestrations || []).some(f => f.wallId === w.id
+      && Math.abs((Number(f.offset) || 0) - half) <= (Number(f.width) || 0) / 2);
+  };
+  const openingMidsShow = () => activeTool === 'fenestration' && !holeHost && snapLive()
+    && (!brushOn || brushLoad?.kind === 'fenestration');
+  const openingMidAt = at => {
+    if (!at || !openingMidsShow()) return null;
+    const best = wallForOpening(at);
+    const mid = best && !midIsTaken(best.wall) && midNodeOf(best.wall);
+    if (!mid) return null;
+    const { start, end } = best.wall;
+    const off = Math.abs(best.t - 0.5) * Math.hypot(end.x - start.x, end.z - start.z);
+    return off <= Math.min(MID_PRESS_PX / view.scale, MID_PRESS_FT) ? { wall: best.wall, pt: mid } : null;
+  };
+  const paintOpeningMids = () => {
+    if (!openingMidsShow()) { canvas.removeAttribute('data-opening-mid'); return; }
+    ctx.save();
+    ctx.strokeStyle = skin['draw-selected'] || '#2f6fd6';
+    ctx.lineWidth = 1.5;
+    walls().filter(w => !midIsTaken(w)).map(midNodeOf).filter(Boolean).forEach(m => {
+      const p = toS(m);
+      ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.restore();
+    const lit = openingMidAt(cursorWorld);
+    if (lit) { paintDonut(lit.pt, 'orange'); canvas.setAttribute('data-opening-mid', String(lit.wall.id)); }
+    else canvas.removeAttribute('data-opening-mid');
+  };
   const placeOpening = at => {
     const G = window.DraftGeometry2D;
     const best = wallForOpening(at);
@@ -3826,7 +3894,7 @@
     // slides along until its bearing fits. clampOpeningToWall returns null
     // only when the wall cannot carry the width AT ALL, which is a different
     // answer and gets a different sentence.
-    const clamped = G.clampOpeningToWall(wall, best.t * length, width, {
+    const clamped = G.clampOpeningToWall(wall, openingMidAt(at) ? length / 2 : best.t * length, width, {
       walls: walls(),
       thicknessFt: openingThicknessFt(),
     });

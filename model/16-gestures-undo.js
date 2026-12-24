@@ -529,7 +529,7 @@
     const plate = dimTextPlates.find(p => p.dimension === dim && typeof p.figure === 'string');
     if (plate) return plate.figure;
     const was = Math.hypot(dim.end.x - dim.start.x, dim.end.z - dim.start.z);
-    return window.DraftFormatters.formatDimension(was, drawing?.units, dim.units);
+    return window.DraftFormatters.formatDimension(was, drawing?.units, dim.units, dim.round);
   };
   const editDimensionAt = (dim, clientX, clientY) => {
     const figure = planDimFigure(dim);
@@ -2232,6 +2232,8 @@
         const key = snap.pt ? `${snap.pt.x},${snap.pt.z},${snap.node ? 'n' : snap.bullseye ? 'b' : 'r'}` : '';
         if (key !== lastSnapKey) { lastSnapKey = key; paint(); }
       }
+      // AND DOOR / WINDOW, when the middle under the hand changes (model/11).
+      else if (activeTool === 'fenestration' && (openingMidAt(at)?.wall.id ?? '') !== (canvas.getAttribute('data-opening-mid') ?? '')) paint();
       // AND WITH MOVE ARMED, when what the hand would catch changes, or the
       // hand has gone a few pixels -- the faint glow around it follows at
       // that grain, not per pixel.
@@ -3564,6 +3566,43 @@
     return true;
   };
   const historyStep = by => historyJump(versions.cursor + by);
+  // ── THE SHELVES MADE AGAIN FROM THE PLAN (jb, 24 Dec 2026) ─────────────
+  // "when i REFRESH it should replace the wider previous 1BDphase2 hologram
+  // with the new one ... it looks like the update happened on the actual plan,
+  // but the suite file still looks like the old wider one". A suite's shelf is
+  // made as the file is read, so the plan is read again as it now stands, the
+  // way a step through the versions does. A shelf he had changed and not saved
+  // no longer has its suite in the plan, so it stays, as his own shelf. One he
+  // had closed stays closed, but for `name`'s: that is the one he refreshed.
+  // UNDO after it steps back a version.
+  const reshelveHolograms = async name => {
+    const HS = window.DraftHologramShelves;
+    if (!HS || !holoShelves || !drawing || versions.muted) return false;
+    const up = new Set(shelves().map(sh => Number(sh.id)));
+    const fresh = new Set(HS.linksNamed(holoShelves, name));
+    const closed = new Set(holoShelves.list.filter(link => !up.has(link.shelfId) && !fresh.has(link)).map(link => link.path));
+    historyTake();
+    const json = JSON.stringify(serializeDrawing({ trim: false }));
+    versions.muted = true;
+    try {
+      if (!await adoptFile(new File([json], 'reshelve.json', { type: 'application/json' }))) return false;
+      (holoShelves?.list || []).filter(link => closed.has(link.path)).forEach(link => {
+        LEVEL_OWNED_COLLECTIONS.forEach(field => {
+          if (Array.isArray(drawing[field])) drawing[field] = drawing[field].filter(item => item?.levelId !== -link.shelfId);
+        });
+        drawing.boneyardShelves = shelves().filter(sh => Number(sh.id) !== link.shelfId);
+      });
+      bumpModelEpoch();
+      paint();
+      syncShell();
+      syncBuildBar();
+      buildChrome();
+      loadUnderlayImages();
+      markDirty();
+    } finally { versions.muted = false; }
+    renderHistory();
+    return true;
+  };
 
   // ONE UNDO, whichever control did the pressing. Until audit C4 the only
   // control was Ctrl+Z, and an iPad has no Ctrl key: a drafter there had no

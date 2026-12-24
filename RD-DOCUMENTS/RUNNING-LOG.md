@@ -35,6 +35,19 @@ Guard:  the test (or harness check) that stops it coming back.
 ## Drafting
 
 ```
+2026-12-24  A SHOWER STUCK WHERE THE 2X4 MEETS THE 2X6 (NORTH POINT)
+Seen:   "i am trying to move this shower so it is back against the hallway
+        wall (to the left) but it is getting stuck where the 2x4 wall meets
+        the 2x6 wall ... make it so it can go past that point".
+Cause:  a piece was held between the ends of the one wall it stands on,
+        though the next wall carries the same flat face on; and a piece held
+        by its side was drawn no further than its own wall's end.
+Fix:    it slides on along the next wall when the faces are flush, up to the
+        wall that stops it, and belongs to that wall once its middle is on
+        it (fixture-geometry.js flushRun). Branch:
+        claude/slide-past-wall-joint.
+Guard:  tests/fixture-slide-past-joint.spec.js
+
 2026-12-24  2ND FLOOR DIDN'T SHOW THE FLOOR AND ROOF BELOW (NORTH POINT)
 Seen:   "on the second floor can we show the outline of the main floor in a
         grey, light line (or maybe should show a light line for the roof too
@@ -51,6 +64,20 @@ Guard:  tests/hologram-below.spec.js.
 ```
 
 ```
+2026-12-24  REFRESH LEFT THE SUITE'S SHELF ON THE OLD DRAWING (NORTH POINT)
+Seen:   "when i REFRESH it should replace the wider previous 1BDphase2
+        hologram with the new one ... it looks like the update happened on
+        the actual plan, but the suite file still looks like the old wider
+        one".
+Cause:  a suite's shelf was only filled when the plan was opened; REFRESH
+        changed the copies on the plan and never the shelf.
+Fix:    REFRESH makes the shelves again from the plan (model/16
+        reshelveHolograms). A shelf changed and not saved is kept beside the
+        new one. Branch: claude/refresh-updates-shelf.
+Guard:  tests/hologram-shelves.spec.js
+```
+
+```
 2026-12-18  SAVE AS DID NOTHING IN THE WIREFRAME (NORTH POINT)
 Seen:   "can we allow the user to SAVE AS in the wireframe too".
 Cause:  the WIREFRAME page (BONEYARD.html) never wired its top bar's file
@@ -60,6 +87,19 @@ Fix:    the page wires them through file-row.js, as SPECS does: SAVE AS
         NEW goes through MODEL's blank and comes back. PR: wireframe-save-as.
 Guard:  tests/boneyard-file-row.spec.js (a wall pushed, then SAVE AS: the
         pushed wall is in the file).
+```
+
+```
+2026-12-24  A DOOR HELD OFF THE WALL IT IS BESIDE (NORTH POINT)
+Seen:   "this door i'd like to push closer to the top / seperation wall. but
+        something is blocking it" -- a 2'-0" door stopped 7" short.
+Cause:  its wall is butted into the side of the separation wall, sharing no
+        corner with it, so that end read as free and kept a 6x6 post and the
+        bearing back.
+Fix:    an end that runs into another wall's side is met by it, and the door
+        goes up to its face (geometry-2d.js teeReserveFt). Branch:
+        claude/door-to-tee-wall.
+Guard:  tests/opening-to-the-edge.spec.js; proto/opening-geometry-harness.js
 ```
 
 ```
@@ -85,6 +125,18 @@ Fix:    SAVE AS on a shelf (in a drawing with floors) now asks first:
         or CANCEL. PR: save-as-shelf-ask.
 Guard:  tests/save-as-shelf-ask.spec.js; model-html-gestures declares the
         three new buttons.
+```
+
+```
+2026-12-24  A SHOWER'S SIZE MARK WRONG, WHATEVER WAS TYPED (NORTH POINT)
+Seen:   "the shower is marked wrong, and im not able to change the numbers"
+        -- a 36 x 72 shower marked 36X36.
+Cause:  it is attached by its side, so its depth lies along the wall, and the
+        mark read the run along the wall as its width.
+Fix:    the mark says the piece's own width (render-2d.js
+        drawFixtureSizeMarks2D); vanities, cabinets and sinks attached by
+        their side too. Branch: claude/shower-size-words.
+Guard:  tests/size-marks.spec.js
 ```
 
 ```
