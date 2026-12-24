@@ -144,7 +144,10 @@
   // shelf saved as a suite is filed under the shelf's name), or none.
   const shelfColourOf = shelf => {
     if (!shelf || !H()?.colourOf) return null;
-    const name = String(shelf.name || `SHELF ${shelf.id}`).trim().toUpperCase();
+    // One put on by the open (hologram-shelves.js) is its type's, by the
+    // type's own name: `/1BD` right on the plan, `/PHASE1/1BD` inside one.
+    const link = window.DraftHologramShelves?.linkOf(holoShelves, shelf.id);
+    const name = String(link ? link.path.slice(1) : shelf.name || `SHELF ${shelf.id}`).trim().toUpperCase();
     const twin = holograms().find(holo => String(H().fileOf(holo) || '').trim().toUpperCase() === name);
     return twin ? H().colourOf(twin, drawing) : null;
   };
@@ -274,6 +277,11 @@
     // (Its consts may still be ahead of us on the first paint.)
     try { setHologramChip(); } catch { /* not wired yet */ }
     if (!H()) return;
+    // THE STOREY BELOW OF EACH BUILDING BROUGHT IN, light, under them (jb, 24
+    // Dec 2026): its outline and the lower roofs, as the sheets print it.
+    if (hologramShow.existing !== false && activeLevelId() != null) {
+      H().paintBelow(ctx, toS, drawing, activeLevelId(), { paperColor: skin['surface-page'] });
+    }
     const drew = H().paint(ctx, toS, drawing, activeLevelId(),
       { view: activeViewId(), show: hologramShow, paperColor: skin['surface-page'],
         pictures: true, pictureKey: String(modelEpoch) });
