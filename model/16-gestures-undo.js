@@ -614,6 +614,7 @@
     const F = window.DraftFormatters;
     const ftIn = feet => F.formatArchitecturalInches((Number(feet) || 0) * 12);
     const it = hit.item;
+    if (hit.type === 'wctile') return 'WC FLOORING';
     const shared = shortName(hit.type, it);
     if (shared) return shared;
     if (hit.type === 'hologram') return `${it.mode === 'suite' ? 'SUITE' : 'HOLOGRAM'} ${it.name || ''}`.trim();
@@ -676,7 +677,7 @@
     const says = endOver ? 'GABLE END -- drag out or in to change the overhang'
       : gableOver ? 'GABLE WALL -- press and drag in or out'
       : grip ? (grip.kind === 'corner' ? 'CORNER -- press and drag to move it' : 'NEW CORNER -- press and drag to add one')
-      : hitSays(hitAt(overAt));
+      : hitSays(hitsAt(overAt, true, activeTool === RESTING_TOOL)[0]);
     if (!says) { hideHoverName(); return; }
     hoverName.textContent = says;
     // BESIDE THE CURSOR, not under it, and flipped near the right edge so the
@@ -1415,7 +1416,7 @@
       const host = openingWallsHere().find(wall => String(wall.id) === String(slide.wallId));
       if (host) {
         moveDrag = {
-          kind: 'opening', opening: slide, host,
+          kind: 'opening', opening: slide, host, grab: { x: at.x, z: at.z },
           // THE OFFSET IT STARTED AT, for the undo. One number, because that
           // is the whole of what a slide changes: an opening is a width and
           // an offset along a wall, and nothing else about it moves.
@@ -1932,7 +1933,11 @@
           const G = window.DraftGeometry2D;
           // PAST A JOINT IN A STRAIGHT WALL, onto the next piece (jb, 29 Nov
           // 2026; openingHostFor): the hand's spot on the wall's line decides.
-          { const f = openingSlideFrame(md.host); if (f) openingHostFor(md, f.at(f.along(raw))); }
+          // With the 1' light lit it goes by whole steps from the press
+          // (openingSlidePoint), not to the hand.
+          const line = footOn ? openingSlideLine(md) : null;
+          const stepped = line ? openingSlidePoint(md, (raw.x - md.grab.x) * line.u.x + (raw.z - md.grab.z) * line.u.z) : null;
+          { const f = openingSlideFrame(md.host); if (f) openingHostFor(md, stepped || f.at(f.along(raw))); }
           const wall = md.host;
           const dx = wall.end.x - wall.start.x, dz = wall.end.z - wall.start.z;
           const length = Math.hypot(dx, dz);
@@ -1954,7 +1959,7 @@
           // off the end and be pulled back on release would be a drawing that
           // was briefly impossible -- and would stay impossible if the drag
           // ended off-canvas.
-          const clamped = caught ? { offset: caught.offset } : G.clampOpeningToWall(wall, along, md.opening.width, {
+          const clamped = caught ? { offset: caught.offset } : G.clampOpeningToWall(wall, stepped ? openingSlideFrame(wall).along(stepped) : along, md.opening.width, {
             walls: openingHostSiblings(wall),
             thicknessFt: openingThicknessFt(),
           });
@@ -3015,7 +3020,7 @@
       // A PLAIN CLICK AGAIN ON THE SAME SPOT TAKES THE NEXT THING UNDER IT
       // (pickUnder); a shift-click or an ASSEMBLY click keeps the top one.
       const plainClick = !e.shiftKey && activeTool !== 'assembly';
-      const under = plainClick ? pickUnder(e.clientX - rect.left, e.clientY - rect.top) : null;
+      const under = plainClick ? pickUnder(e.clientX - rect.left, e.clientY - rect.top, activeTool === RESTING_TOOL) : null;
       const hit = plainClick ? under.hit : hitAt(toWorld(e.clientX - rect.left, e.clientY - rect.top));
       // SHIFT ADDS OR REMOVES, which is what the mode help line promises and
       // the only way to build a selection of more than one by clicking. A
@@ -3067,12 +3072,16 @@
         // The wall a click landed on, for WALL OFF: a click on a WC wall now
         // picks the whole WC, and the verb still needs to know which wall.
         wallPicked = hit?.type === 'wall' ? hit.item : null;
+        // THE TILE A WC LAID ITSELF is taken up as flooring (model/11).
+        if (hit?.type === 'wctile') lastPick.item = takeUpTile(hit.item);
+        else {
         // A CLICK ON A DIMENSION TAKES ITS WHOLE CHAIN (jb, 21 Dec 2026);
         // SHIFT-click takes one leg (the shiftToggle above).
         const chain = roofHit && !hit ? null : dimChainPick(hit);
         setSelection(roofHit && !hit ? [{ type: 'roof', item: roofHit }] : (chain || withGroup(hit)));
         if (chain && under && under.of < 2) sayOnStrip(dimChainSays(chain.length));
         else if (under) sayPickUnder(under);
+        }
       }
       paint();
     }

@@ -90,6 +90,22 @@ Guard:  tests/boneyard-file-row.spec.js (a wall pushed, then SAVE AS: the
 ```
 
 ```
+2026-12-24  AN OLD SUITE WOULD NOT GO, OR COME BACK NEW (NORTH POINT)
+Seen:   "is there an easy way to delete holograms so i can see that it is
+        gone before i bring in another one", and the one brought in did not
+        look updated. "delete all of one certain TYPE of hologram and take
+        them all out of the drawing".
+Cause:  the X on a shelf square closed the shelf and left its copies on the
+        plan; copies deleted one by one left the old shelf up, and BRING IN
+        never made it again.
+Fix:    DELETE ALL on a file's HOLOGRAM card, and DELETE IT AND ALL ITS
+        COPIES on the X's question, take the copies and the shelf together;
+        BRING IN puts the new file on its shelf. Branch:
+        claude/remove-suite-file.
+Guard:  tests/hologram-shelves.spec.js
+```
+
+```
 2026-12-24  A DOOR HELD OFF THE WALL IT IS BESIDE (NORTH POINT)
 Seen:   "this door i'd like to push closer to the top / seperation wall. but
         something is blocking it" -- a 2'-0" door stopped 7" short.
@@ -112,6 +128,17 @@ Cause:  a wall with doors or windows on it writes the drag to UNDO as a
 Fix:    it watches the step on the stack, and settles the doors and windows
         again for where the typed distance leaves the end.
 Guard:  tests/typed-drag.spec.js, an end node with windows on its wall.
+```
+
+```
+2026-12-24  A WINDOW SLID PAST THE 1' LIGHT (NORTH POINT)
+Seen:   "the 1' button doesn't work for when i move windows i noticed (it
+        slides at 1/16" rate when its clicked)". 9'-0" became 9'-5 1/16".
+Cause:  a door's or window's slide has its own code, for SELECT and for MOVE,
+        and neither read the 1' light.
+Fix:    lit, it goes by whole steps from where it stood; a snap still wins.
+        Branch: claude/window-foot-steps.
+Guard:  tests/opening-slide-snap.spec.js
 ```
 
 ```
@@ -153,6 +180,47 @@ Cause:  the rule that hides a face behind a nearer one (cut-view.js
 Fix:    a gable piece hides only up to its own top. PR: fin-front-gable-piece.
 Guard:  tests/fin-corner-gable-piece.spec.js (front view, both upper
         column pieces outlined to their top).
+```
+
+```
+2026-12-24  MIRROR LEFT A TOILET AND VANITY BEHIND (NORTH POINT)
+Seen:   a washroom's fixtures wanted on the wall round the corner: "select
+        the 1st point of the 'reflection line' ... then make a 45 line down
+        to the right and press the mouse button and it mirrors to the other
+        wall". "flip might work but we need a 45".
+Cause:  MIRROR (J) refused a fixture whose wall was not picked with it, and
+        FLIP only went left / right and up / down.
+Fix:    the pieces come off their wall, mirror, and go onto the wall their
+        back then stands against; FLIP has LINE / 45, which moves them.
+        Branch: claude/mirror-fixtures.
+Guard:  tests/mirror-wall-fixtures.spec.js
+```
+
+```
+2026-12-24  THE WC TILE WENT OUTSIDE THE ROOM (NORTH POINT)
+Seen:   "the flooring goes outside the WC" -- a thin wedge of tile under the
+        bathroom's bottom wall.
+Cause:  the room's ring is traced through wall ends welded up to 0.7' apart.
+        A 2x4 partition ends beside a 2x6 corner, so the side between the
+        welds leaned off the partition.
+Fix:    the tile's corners are where its walls' own lines cross
+        (geometry-2d.js loopOnWalls, used by render-2d.js wcTileRooms: the
+        plan, the sheets and the 3D). Branch: claude/wc-tile-on-walls.
+Guard:  tests/model-wc-tile.spec.js
+```
+
+```
+2026-12-24  THE WC TILE COULD NOT BE PICKED (NORTH POINT)
+Seen:   "i'm trying to select it but i'm not able to grab it", then "the
+        flooring should lay itself but then be editable later by the user, he
+        should be able to select it".
+Cause:  the tile is found from the walls and fixtures, never stored, so there
+        was nothing to pick. NO FLOORING on a WC's tag laid it straight back.
+Fix:    a click takes it up as FLOORING (a room tag, its name off); put down
+        untouched it lays itself again. Flooring picks from anywhere on it,
+        and NO FLOORING in a WC stays bare (`bare` on the tag).
+        Branch: claude/wc-tile-select.
+Guard:  tests/wc-tile-select.spec.js
 ```
 
 ```

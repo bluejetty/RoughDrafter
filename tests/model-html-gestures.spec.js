@@ -943,8 +943,9 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             '\u221A', 'x\u00B2',
             // ROTATE's own row: two quarter turns, a half, and DONE.
             '\u27F2 90', '\u27F3 90', '180', 'DONE',
-            // FLIP's own row: left for right, top for bottom, and DONE.
-            '\u21C6 L/R', '\u21C5 U/D', 'DONE',
+            // FLIP's own row: left for right, top for bottom, across a
+            // drawn line (jb, 24 Dec 2026), and DONE.
+            '\u21C6 L/R', '\u21C5 U/D', '\u2921 LINE / 45\u00B0', 'DONE',
             // RESCALE's own row (Movie, 23 Oct): its hint is words, its one
             // press DONE.
             'DONE',
@@ -980,6 +981,9 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // close without save". Three answers about a shelf already
             // there; none makes anything, so no absence row moves.
             'SAVE SHELF FIRST', 'CLOSE WITHOUT SAVING', 'CANCEL',
+            // And a suite's copies with its shelf (jb, 24 Dec 2026), shown
+            // only for a suite standing on the plan.
+            'DELETE IT AND ITS COPIES ON THE PLAN',
             // TOO BIG (Movie, 20 Oct: "a popup warning good idea"): the
             // brush's refusal said where he is looking, and its one answer.
             // It changes nothing in the drawing, so no absence row moves.

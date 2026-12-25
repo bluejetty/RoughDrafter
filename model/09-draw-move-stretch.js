@@ -546,6 +546,22 @@
     sayOnStrip(`Flipped ${axis === 'x' ? 'left for right' : 'top for bottom'} about its middle.${stairFramingSaid(reframed)} UNDO flips it back.`);
   };
   const setFlipOpen = open => { flipState.open = !!open; paint(); };
+  // ITS LETTER ON THE BUTTON'S TIP, read from the drafter's own keys.
+  flipButton?.addEventListener('pointerenter', () => {
+    const key = window.DraftKeyboard?.keyBindingLabel(window.DraftToolRoster?.bindings().flip || '') || '';
+    flipButton.title = `Mirror what is selected about its middle${key ? ` (${key})` : ''}`;
+  });
+  const flipByKey = () => {
+    if (flipState.open) { setFlipOpen(false); return; }
+    if (!drawing || modalUp() || activeCut()) return;
+    if (!selection.length) { sayOnStrip('FLIP: pick what to flip first \u2014 click it, or box it \u2014 then press the key again.'); return; }
+    // Only where its button stands, not in the middle of another command.
+    if (rotateState?.open) rotateState.open = false;
+    if (orderState?.open) orderState.open = false;
+    paint();
+    if (!flipButton || flipButton.hidden) return;
+    setFlipOpen(true);
+  };
   // ── ORDER: TO FRONT / TO BACK (Movie, 6 Nov) ─────────────────────────
   //
   // "we should have a feature to bring a item, or group 'to the top' so it
@@ -2455,15 +2471,17 @@
       // reasons, the same bearing kept under the lintel.
       // FROM WHERE IT STOOD AT THE PRESS, along the wall's line, so a slide
       // across a joint onto the next piece (openingHostFor) keeps going.
-      const f0 = (d.line ||= (() => { const f = openingSlideFrame(d.host); return { o: f.at(d.was), u: f.u }; })());
+      const f0 = openingSlideLine(d);
       const k = dx * f0.u.x + dz * f0.u.z;
-      openingHostFor(d, { x: f0.o.x + f0.u.x * k, z: f0.o.z + f0.u.z * k });
+      // By whole steps with the 1' light lit (openingSlidePoint).
+      const stepped = openingSlidePoint(d, k);
+      openingHostFor(d, stepped);
       const wall = d.host;
       const along = openingSlideFrame(wall).along({ x: f0.o.x + f0.u.x * k, z: f0.o.z + f0.u.z * k });
       // AND IT CATCHES as it slides (jb, 29 Nov 2026; openingSlideSeek).
       const caught = openingSlideSeek(d, along, at);
       d.lit = caught ? caught.lit : null;
-      const clamped = caught ? { offset: caught.offset } : window.DraftGeometry2D.clampOpeningToWall(wall, along, d.opening.width, {
+      const clamped = caught ? { offset: caught.offset } : window.DraftGeometry2D.clampOpeningToWall(wall, openingSlideFrame(wall).along(stepped), d.opening.width, {
         walls: openingHostSiblings(wall), thicknessFt: openingThicknessFt(),
       });
       if (clamped && clamped.offset !== d.opening.offset) {

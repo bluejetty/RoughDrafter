@@ -4044,7 +4044,7 @@ if (!window.DraftRender2D) {
     const middle = pts => ({ x: pts.reduce((a, p) => a + p.x, 0) / pts.length, z: pts.reduce((a, p) => a + p.z, 0) / pts.length });
     const allTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
     const own = [...allTags, ...(Array.isArray(shapes) ? shapes.filter(Boolean) : [])]
-      .filter(t => t.flooring && t.flooring.type && ringOf(t.points))
+      .filter(t => ((t.flooring && t.flooring.type) || t.bare === true) && ringOf(t.points))
       .flatMap(t => [t.at, middle(ringOf(t.points))].filter(ok));
     let loops = [];
     const lined = (Array.isArray(walls) ? walls : []).filter(w => w && ok(w.start) && ok(w.end));
@@ -4062,6 +4062,7 @@ if (!window.DraftRender2D) {
     });
     allTags.filter(t => WC_ROOM_NAME.test(String(t.name || ''))).forEach(t => {
       const ring = ringOf(t.points);
+      if (ring && t.bare === true) return;
       if (ring && !(t.flooring && t.flooring.type)) { shaped.push(ring); return; }
       const l = smallestRound(t.at);
       if (l) wet.add(l);
@@ -4072,7 +4073,9 @@ if (!window.DraftRender2D) {
     wet.forEach(loop => {
       if (!(loop.area <= WC_MAX_SQFT)) return;
       if (own.some(p => pointInLoop(p, loop.points))) return;
-      rooms.push({ points: loop.points.map(p => ({ x: p.x, z: p.z })), flooring: { type: 'tile' }, wcTile: true });
+      // ON ITS WALLS, not on the welds between them (geometry-2d loopOnWalls).
+      const ring = window.DraftGeometry2D?.loopOnWalls?.(loop) || loop.points;
+      rooms.push({ points: ring.map(p => ({ x: p.x, z: p.z })), flooring: { type: 'tile' }, wcTile: true });
     });
     shaped.forEach(ring => rooms.push({ points: ring, flooring: { type: 'tile' }, wcTile: true }));
     return rooms;
