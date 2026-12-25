@@ -138,6 +138,8 @@
     const before = points.map(vtx => ({ vtx, x: vtx.x, z: vtx.z,
       ...(vtx.offX !== undefined ? { offX: vtx.offX, offZ: vtx.offZ } : {}) }));
     points.forEach(map.pt);
+    // A MIRROR'S MAP (it carries its line's angle) turns the arcs over.
+    const arcs = map.theta === undefined ? [] : turnArcsOver(entries, points);
     linked.forEach(pt => {
       const was = before.find(b => b.vtx === pt);
       if (was) was.link = { ...pt.link };
@@ -148,7 +150,7 @@
     framing.forEach(map.pt);
     const wells = recutWells(entries, map.pt);
     points.forEach(relinkVertex);
-    const moved = { kind: 'rotate', before, detached, wells };
+    const moved = { kind: 'rotate', before, detached, wells, arcs };
     const edits = holos.map(h => {
       const was = { ...h };
       const p = hologramPivotPlaced(h);
@@ -158,6 +160,7 @@
       if (holo) holo(h);
       return { item: h, before: was };
     });
+    edits.push(...carryElevators(entries, map.vec));
     if (after) edits.push(...(after(entries, holos) || []));
     const reframed = entries.filter(e => e.type === 'stair').map(({ item }) => reframeStair(item));
     const heldWells = holdMovedWells(before);
@@ -198,6 +201,7 @@
       edits.push({ item: o, before: { ...o } });
       o.swingFlip = o.swingFlip !== true;
     });
+    edits.push(...crossHung(wallIds));
     entries.filter(e => e.type === 'stair').forEach(({ item }) => {
       if (item.turn !== 'left' && item.turn !== 'right') return;
       edits.push({ item, before: { ...item } });
@@ -554,6 +558,19 @@
       sayOnStrip(mirrorKeep ? 'MIRROR: the original stays and a mirrored copy is made.' : 'MIRROR: the original itself is mirrored.');
     });
   }
+  // LINE / 45 LIGHTS THE PROTRACTOR AT 45 (the same words of jb's), and what
+  // was lit before is handed back when the line is done -- unless he touched
+  // an instrument himself on the way.
+  let litBeforeFlip = null;
+  toolListeners.push(() => {
+    if (activeTool === 'mirror' || !litBeforeFlip) return;
+    const was = litBeforeFlip;
+    litBeforeFlip = null;
+    if (!protractorOn || protractorStep !== 45) return;
+    lightInstrument(was.lit);
+    protractorStep = was.step;
+    stripRefresh();
+  });
   toolListeners.push(() => {
     if (activeTool === 'mirror' || mirrorKeepBeforeFlip == null) return;
     setMirrorKeep(mirrorKeepBeforeFlip);
@@ -566,11 +583,21 @@
     setMirrorKeep(false);
     setTool('mirror');
     mirrorKeepBeforeFlip = was;
+    litBeforeFlip = { step: protractorStep,
+      lit: tsquareOn ? 'tsquare' : protractorOn ? 'protractor' : angleOn ? 'angle' : null };
+    protractorStep = 45;
+    lightInstrument('protractor');
+    stripRefresh();
+    paint();
   });
   const paintMirror = () => {
     const st = draftCmd.mirror;
     if (activeTool !== 'mirror' || !st.a) return;
-    const b = cursorWorld ? squareTo(st.a, cursorWorld) : null;
+    // WHERE THE PRESS WOULD LAND, protractor and all (jb, 24 Dec 2026: "i
+    // can't lock into the angle (45 or 30) it is just locking on on 90's
+    // still"): this read the T-SQUARE alone, so the line shown was not the
+    // line pressed.
+    const b = cursorWorld ? draftPickAt(cursorWorld, st.a) : null;
     strokeGuide(st.a, b);
     if (b && Math.hypot(b.x - st.a.x, b.z - st.a.z) > 1e-6) strokeGhost(ghostSegs(selection, reflectAcross(st.a, b)));
   };

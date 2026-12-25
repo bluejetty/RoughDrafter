@@ -306,6 +306,8 @@
       tag.points = tag.points.map(p => {
         const v = G.mergeVertex(vertexPool, p, tag.levelId, 'plan', 'house');
         if (p.link && !v.link) v.link = { ...p.link };
+        // Joined to the very end it is linked to, it stands off nothing.
+        if (v.link && linkWall(v)?.[v.link.end] === v) ownCornerLink(v);
         return v;
       });
     });
@@ -2508,7 +2510,9 @@
       tool: () => activeTool,
     });
   }
-  boot().then(() => {
+  // EVERY PART IN FIRST (model/01 wholePage): what follows the opening calls
+  // into parts that load after this one.
+  boot().then(() => wholePage).then(() => {
     // CARRY ON WITH THIS BROWSER'S RECORDING (or start one), measured against
     // the drawing in the store: one MODEL did not save last is taken in as a
     // checkpoint. A start above (NEW, a first blank) has already won.
