@@ -432,6 +432,19 @@ Guard:  proto/suite-plan-harness.js (compiled plan and LOCK checks),
 ```
 
 ```
+25 Dec 2026 -- THE REAL ESTATE PLAN DREW AN EMPTY SHELL (NORTH POINT)
+Seen:  in the full audit, a building with its suites and care rooms placed
+       showed bare walls on the REAL ESTATE PLAN. jb: "Show suites there".
+Cause: the suites are holograms, and that page never loaded hologram.js. A
+       drawing made of holograms alone was offered no plan at all.
+Fix:   hologram.js paintListing draws each as the house is drawn there: solid
+       walls, no sizes, the page's own ink. The page frames them and gives
+       their floors a plan. A customer's copy keeps TEXT OFF off
+       (sheet-styles.js record).
+Guard: tests/realestate-holograms.spec.js.
+```
+
+```
 2026-12-24  THE WHOLE PLAN CAME IN WHERE A SUITE WAS PICKED (NORTH POINT)
 Seen:  LAYOUT, + ADD VIEWPORT, OPEN A .DRAFT FILE, a suite's file, then a
        click on the sheet: the plan open here went down, twice.
@@ -441,6 +454,20 @@ Cause: nothing on the other file's list was picked yet, and a press with
 Fix:   that press puts nothing down and says to pick. Every suite of the
        plan is offered under SHELVES, and its window follows the suite.
 Guard: tests/layout-from-other-file.spec.js
+```
+
+```
+25 Dec 2026 -- ROOM NAMES PILED UP ON A SMALL SCALE SHEET (NORTH POINT)
+Seen:  at 1" = 30' and smaller the room names cover the plan. jb: "don't take
+       out tight names automatically, allow the user to adjust it or turn it
+       off if he wants too".
+Fix:   TEXT SIZE on a viewport's right-click menu, CONSTRUCTION LAYOUT and REAL
+       ESTATE PLAN: room names, dimensions, notes and marks, and an elevation's
+       window sizes, each - / + and ON / OFF. Saved on the viewport
+       (`textSize`). Nothing is hidden or resized unless the user does it.
+Also:  a hologram's words did not follow the sheet's zoom on screen, and its
+       pass under an elevation reset the elevation's own text scale.
+Guard: tests/sheet-text-size.spec.js.
 ```
 
 ```
