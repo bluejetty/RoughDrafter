@@ -119,6 +119,18 @@ Guard:  tests/opening-to-the-edge.spec.js; proto/opening-geometry-harness.js
 ```
 
 ```
+2026-12-24  A CLOSET DOOR HELD OFF THE CORNER ABOVE IT (NORTH POINT)
+Seen:   "can't move it too close to the upper wall but it will go all the
+        way down to the lower wall" -- stopped 7" short at the top.
+Cause:  the closet's thin front wall butts in at a corner, past where the
+        upper wall's own line ends though inside its drawn body, so that end
+        still read as free and kept a post back.
+Fix:    a wall counts as solid out to its corner's outside face
+        (geometry-2d.js teeReserveFt). Branch: claude/door-to-corner-tee.
+Guard:  tests/opening-to-the-edge.spec.js
+```
+
+```
 2026-12-24  A TYPED DISTANCE WAS DROPPED ON A WALL'S END NODE
 Seen:   drag the node, M, 2', ENTER: it "only moves it to where the cursor
         position is (not the distance that was specified)".
@@ -128,6 +140,18 @@ Cause:  a wall with doors or windows on it writes the drag to UNDO as a
 Fix:    it watches the step on the stack, and settles the doors and windows
         again for where the typed distance leaves the end.
 Guard:  tests/typed-drag.spec.js, an end node with windows on its wall.
+```
+
+```
+2026-12-24  MOVE COULD NOT LEAVE A COPY BEHIND
+Seen:   "in archicad if i press C (copy i can MOVE and item and leave one
+        behind in the original position". Here it was COPY, PASTE, MOVE, and a
+        door or fixture copied without its wall did not paste at all.
+Fix:    K (COPY's key) tapped while a move is in hand: the copy lands where it
+        is let go, the original stays. Not CTRL, SHIFT or ALT: in a drag they
+        are SNAP OFF, the T-square and letting a corner go. model/41.
+        Branch: claude/move-leaves-copy.
+Guard:  tests/move-leave-copy.spec.js
 ```
 
 ```
@@ -248,6 +272,17 @@ Fix:    the open file (and whether it has unsaved changes) is kept in the
         reload; CLOSE puts it away. PR: planner-remember-file.
 Guard:  tests/suite-planner-compiled.spec.js (F5 keeps a slide; CLOSE
         asks, then stays closed; OPEN FILE replaces it).
+```
+
+```
+2026-12-24  THE TOILET KEY GAVE A SHELF, AND BUILT-INS WOULD NOT GO OFF
+Seen:   "if i select toilet it gives me a shelf instead"; "can't turn off
+        the built in".
+Cause:  the BUILD key with the toilet on it armed whatever fixture was used
+        last, and a lit fixture button only ever armed itself again.
+Fix:    that key gives a toilet; any lit fixture button pressed again goes
+        back to SELECT. Branch: claude/fixture-buttons-off.
+Guard:  tests/fixture-buttons-off.spec.js
 ```
 
 ```

@@ -44,6 +44,25 @@
     // when the pointer leaves the chip and the pop-up both, on Esc, or on a
     // press anywhere else. A press on the chip itself arms the SINK CABINET;
     // a tablet's press does that AND puts the pop-up up.
+    // A LIT BUTTON PRESSED AGAIN GOES OFF (jb, 24 Dec 2026: "can't turn off
+    // the built in"), back to SELECT, as the tool keys do. A chip with a
+    // pop-up is lit for any of its kinds, so it puts any of them down.
+    const fixturePutDown = ids => {
+      if (selectPicking || activeTool !== 'fixture' || washroomPreset || kitchenPreset || !ids.includes(fixtureKindId)) return false;
+      fixtureRunStart = null;
+      setTool(RESTING_TOOL);
+      syncFixturePanel();
+      return true;
+    };
+    // A whole washroom or kitchen in hand likewise.
+    const presetPutDown = id => {
+      if (activeTool !== 'fixture' || (washroomPreset !== id && kitchenPreset !== id)) return false;
+      washroomPreset = null;
+      kitchenPreset = null;
+      setTool(RESTING_TOOL);
+      syncFixturePanel();
+      return true;
+    };
     const armFixtureKind = id => {
       if (selectPicking) { pickKind('fixture', id); return; }
       fixtureKindId = id;
@@ -87,7 +106,7 @@
         btn.setAttribute('role', 'menuitem');
         btn.textContent = popLabels[id] || kind.label;
         btn.title = kind.note;
-        btn.addEventListener('click', () => { close(); armFixtureKind(id); });
+        btn.addEventListener('click', () => { close(); if (!fixturePutDown([id])) armFixtureKind(id); });
         pop.append(btn);
       });
       pop.addEventListener('pointerenter', () => clearTimeout(timer));
@@ -114,7 +133,7 @@
           leave();
         });
         btn.addEventListener('pointerup', e => { if (e.pointerType === 'touch') setTimeout(open, 0); });
-        btn.addEventListener('click', () => armFixtureKind(ids[0]));
+        btn.addEventListener('click', () => { if (!fixturePutDown(ids)) armFixtureKind(ids[0]); });
         chipEl = btn;
         return btn;
       };
@@ -148,6 +167,9 @@
       fixturePopChip({ ids: K.VANITY_KIND_IDS || [], popId: 'vanity-pop', popKey: 'vanityPop',
         chipText: 'VANITY', menuLabel: 'Vanities', popLabels: K.VANITY_POP_LABELS || {} }),
     ].filter(p => p.ids.length);
+
+    // THE BUILD KEY WITH THE TOILET ON IT IS A TOILET (model/14, its click).
+    pressFixtureKey = () => { if (!fixturePutDown(['toilet'])) armFixtureKind('toilet'); };
 
     K.GROUPS.forEach(group => {
       const box = document.createElement('div');
@@ -192,6 +214,7 @@
         btn.title = kind.note;
         btn.addEventListener('click', () => {
           if (selectPicking) { pickKind('fixture', kind.id); return; }
+          if (fixturePutDown([kind.id])) return;
           fixtureKindId = kind.id;
           washroomPreset = null;
           kitchenPreset = null;
@@ -229,6 +252,7 @@
           : `${preset.label} — press to drop it; [ and ] turn it, F mirrors it, Esc puts it down. `
             + 'The tub end joins an exterior wall it is dropped against.';
         btn.addEventListener('click', () => {
+          if (presetPutDown(id)) return;
           washroomPreset = id;
           kitchenPreset = null;
           fixtureRunStart = null;
@@ -253,6 +277,7 @@
         btn.textContent = preset.name;
         btn.title = `${preset.label} — press to drop it: into a corner two walls make, or with its own two walls anywhere else; [ ] turn it, F swaps the legs, Esc puts it down.`;
         btn.addEventListener('click', () => {
+          if (presetPutDown(id)) return;
           kitchenPreset = id;
           washroomPreset = null;
           fixtureRunStart = null;
@@ -8176,6 +8201,38 @@
         row.dataset.builtInPanel = key === 'panelL' ? 'left' : 'right';
         box.append(row);
       });
+    }
+    // ITS WORDS ON THE PLAN (jb, 24 Dec 2026: "an option to turn on a text
+    // ... and the user can change the text if he wants"): ON or OFF, and
+    // while on a box with the words; emptied, it goes back to its own.
+    if (shelfKinds) {
+      const row = propRow('TEXT', [['on', 'ON'], ['off', 'OFF']],
+        agreedOn(items, f => (FG.builtInText(f).on ? 'on' : 'off')), id => {
+          commitFixtureEdits(items.map(f => ({ item: f,
+            patch: { textOn: (id === 'on') === (f.kind === 'pantryshelf') ? null : id === 'on' } })));
+        });
+      row.dataset.builtInText = '';
+      if (items.every(f => FG.builtInText(f).on)) {
+        const now = agreedOn(items, f => FG.builtInText(f).words);
+        const words = document.createElement('input');
+        words.type = 'text';
+        words.className = 'prop-field';
+        words.dataset.builtInWords = '';
+        words.setAttribute('aria-label', 'TEXT ON THE SHELF');
+        words.maxLength = 40;
+        words.value = now || '';
+        if (!now) words.placeholder = 'VARIES';
+        const was = words.value;
+        words.addEventListener('blur', () => {
+          const text = words.value.trim().toUpperCase();
+          if (text === was) return;
+          commitFixtureEdits(items.map(f => ({ item: f, patch: {
+            text: text && text !== FG.builtInText({ ...f, text: null }).words ? text : null } })));
+        });
+        words.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); words.blur(); } });
+        row.append(words);
+      }
+      box.append(row);
     }
     // MIDDLE SUPPORT (jb, 2 Dec 2026): 0 to 3 more 3/4" boards between the
     // ends, the space split evenly; a pantry's only.
