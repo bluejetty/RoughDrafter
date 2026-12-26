@@ -604,8 +604,16 @@
   const saveBgLayers = () => {
     try { localStorage.setItem(BG_KEY, JSON.stringify([...bgLayers])); } catch { /* private window */ }
   };
+  // ALL OF THEM AT ONCE (jb, 26 Dec 2026: "near the toggle to turn stuff on
+  // on off in the suites we should put something there to turn off all the BG
+  // layers"): which are lit is kept, so ON brings the same ones back. For this
+  // sitting only; a page opened again shows what is lit.
+  var bgAllOff = false;
   // THE ONES TO DRAW HERE: every lit layer but the one in view.
   function bgEntries() {
+    return bgAllOff ? [] : bgLit();
+  }
+  function bgLit() {
     if (!drawing) return [];
     const ids = new Set((drawing.levels || []).map(l => Number(l.id)));
     return [...bgLayers].map(key => {
@@ -1682,9 +1690,9 @@
   // EVERY placed suite on every level, so a suite on another storey, or
   // far off on another floor, pulled the frame away from what is on the
   // sheet and left this level's own suite small in a corner. The walls
-  // hologramWallsHere hands the painter are the walls this level shows.
+  // hologramWallsOn gives here are the walls this level shows.
   const hologramFramePoints = () => holograms()
-    .flatMap(holo => hologramWallsHere(holo).flatMap(w => [w.start, w.end]))
+    .flatMap(holo => hologramWallsOn(holo, activeLevelId()).flatMap(w => [w.start, w.end]))
     .filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.z));
   const thumbHologramPoints = () => {
     const H = window.DraftHologram;
@@ -2845,13 +2853,30 @@
   // THE BG LAYERS, faded, under everything this layer draws.
   // AND THE HOLOGRAMS' SHELLS ON THAT LAYER: a compiled plan has no walls of
   // its own, so its BG was blank. The buildings only, no suites and no words.
+  // NOR THEIR FLOORING (jb, 26 Dec 2026, a 2nd floor's layout with its plan lit
+  // behind: "we won't need to show the FLOORING on that page, only on the
+  // plans for the flooring"): the drawing's own is not in its BG either.
+  const BG_LAYERS_OFF = new Set(['A-FL-FLOORING']);
   const paintBgHolograms = entry => {
     const H = window.DraftHologram;
     if (!H || !drawing || !(drawing.holograms || []).length) return;
-    const shells = { ...drawing, holograms: drawing.holograms.map(holo => ({ ...holo,
-      source: { ...(holo.source || {}), holograms: [] } })) };
+    // THE SAME SHELLS EVERY PAINT, so what hologram.js keeps against them (its
+    // pictures, the shell's share) is still theirs the next time.
+    if (bgShells.of !== drawing) { bgShells.of = drawing; bgShells.saved = {}; }
+    Object.keys(bgShells.saved).forEach(k => { if (!(k in drawing)) delete bgShells.saved[k]; });
+    const shells = Object.assign(bgShells.saved, drawing, { holograms: drawing.holograms.map(holo => ({ ...holo,
+      source: shellSource(holo.source) })) });
     H.paint(ctx, toS, shells, Number(entry.levelId), { view: entry.viewId, show: { demo: false },
-      paperColor: skin['surface-page'], noWords: true });
+      paperColor: skin['surface-page'], noWords: true, viewportLayersOff: BG_LAYERS_OFF,
+      pictures: true, pictureKey: String(modelEpoch), pictureSet: `bg:${entry.levelId}:${entry.viewId}`, soft: zoomSoft });
+  };
+  const bgShells = { of: null, saved: null };
+  const shellSources = new WeakMap();
+  const shellSource = source => {
+    if (!source || typeof source !== 'object') return { holograms: [] };
+    if (!(source.holograms || []).length) return source;
+    if (!shellSources.has(source)) shellSources.set(source, { ...source, holograms: [] });
+    return shellSources.get(source);
   };
   const paintBackgrounds = () => {
     bgEntries().forEach(entry => withBg(entry, () => {

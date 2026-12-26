@@ -88,6 +88,9 @@
     if (env && env.noWords) set = new Set([...(set || []), ...TEXT_OFF]);
     return set;
   };
+  // A SUITE AT ITS WALLS (`env.suites` 'walls', the SUITES switch by the
+  // shelves on MODEL): walls, doors and windows; no fixtures, tile or words.
+  const WALLS_ALONE = Object.freeze([...new Set([...LAYER_GROUPS.find(g => g.id === 'fixtures').layers, 'A-FL-FLOORING', ...TEXT_OFF])]);
   const cleanOff = raw => [...new Set((Array.isArray(raw) ? raw : []).map(v => String(v ?? '').trim()).filter(Boolean))];
   // WHICH SET A HOLOGRAM WEARS: its own (THIS ONE ONLY), else its file's
   // (THIS TYPE ONLY), else the drawing's main set. `{ off, from }`, `from`
@@ -162,10 +165,21 @@
   // hologram has always been. A level mapped to nothing is not shown. What
   // every painter reads, so plan, elevation, the shell's windows and the
   // snap all move with it.
+  // KEPT, as is `parts` below: both are asked for every suite many times a
+  // paint, and a file's records are never changed in place (REFRESH puts a new
+  // file in), so the same file cut the same way is the same answer.
+  const movedKept = new WeakMap();
   const levelsMoved = holo => {
     const source = holo?.source || {};
     const map = holo?.levelMap;
     if (!map || typeof map !== 'object' || !Object.keys(map).length) return source;
+    const key = JSON.stringify(map);
+    if (!movedKept.has(source)) movedKept.set(source, new Map());
+    const kept = movedKept.get(source);
+    if (!kept.has(key)) kept.set(key, levelsMovedFresh(source, map));
+    return kept.get(key);
+  };
+  const levelsMovedFresh = (source, map) => {
     const to = id => (Object.prototype.hasOwnProperty.call(map, String(id)) ? map[String(id)] : id);
     const out = { ...source };
     Object.keys(source).forEach(key => {
@@ -181,8 +195,17 @@
     return out;
   };
 
+  const partsKept = new WeakMap();
   const parts = holo => {
     const source = levelsMoved(holo);
+    const key = holo.demo ? JSON.stringify(holo.demo) : '';
+    const kept = partsKept.get(source);
+    if (kept && kept.key === key) return kept.out;
+    const out = partsFresh(holo, source);
+    partsKept.set(source, { key, out });
+    return out;
+  };
+  const partsFresh = (holo, source) => {
     const marked = kind => new Set(holo.demo?.[kind] || []);
     const walls = marked('walls');
     const fens = marked('fenestrations');
@@ -581,8 +604,13 @@
   // one line" -- and ONLY across: "sometimes the suite will jog in or out so
   // will need to slide back and forth to allow that", the along-the-line
   // place being the shell wall's to set ("lock into the ext wall to ext
-  // wall (to show the windows and doors)"). The nearest pair wins. Returns
-  // { dx, dz, mine, line, other } or null.
+  // wall (to show the windows and doors)"). The nearest pair wins.
+  // AND THE ENDS MEET (jb, 26 Dec 2026: "can we make the end of the colored
+  // lines snapable it will be easier to snap those together if i'm zoomed
+  // out"): two lines that meet, with an end of one within `reachFt` of an end
+  // of the other, slide along too, so the ends land on each other. An end
+  // further off than that is a jog, and is kept. Returns
+  // { dx, dz, mine, line, other, holo, ends } or null.
   const suiteLineSnap = (holo, others, levelId, reachFt = 0.25) => {
     const mine = suiteEndLines(holo, levelId);
     if (!mine.length) return null;
@@ -595,7 +623,13 @@
       const t0 = (M.a.x - L.a.x) * u.x + (M.a.z - L.a.z) * u.z;
       const t1 = (M.b.x - L.a.x) * u.x + (M.b.z - L.a.z) * u.z;
       if (Math.min(L.len, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1)) <= 0.01) return;
-      if (!best || Math.abs(d) < Math.abs(best.d)) best = { d, dx: L.n.x * d, dz: L.n.z * d, mine: L, line: M, other };
+      const along = [t0, t1, t0 - L.len, t1 - L.len].reduce((p, q) => (Math.abs(q) < Math.abs(p) ? q : p));
+      const ends = Math.abs(along) <= reachFt;
+      const e = ends ? along : 0;
+      const off = Math.abs(d) - (best ? Math.abs(best.d) : Infinity);
+      if (off < -1e-6 || (off < 1e-6 && ends && (!best.ends || Math.abs(e) < Math.abs(best.e)))) {
+        best = { d, e, ends, dx: L.n.x * d + u.x * e, dz: L.n.z * d + u.z * e, mine: L, line: M, other, holo };
+      }
     })));
     return best;
   };
@@ -838,13 +872,36 @@
   // on it) is drawn straight on, as before, rather than kept. MODEL's plan
   // asks for pictures (`env.pictures`); a sheet, a print or a DXF does not,
   // and is drawn line by line as it always was.
+  //
+  // WHILE THE WHEEL TURNS THE PICTURES STRETCH (jb, 26 Dec 2026, NORTH POINT's
+  // suites: "its getting a bit choppy and hard to zoom in and out"). Every
+  // notch is a new size, so every suite was drawn again on every notch.
+  // `env.soft` is `{ budgetMs, spent, pending }`: a picture that is out by its
+  // size alone is laid on stretched, up to PICTURE_STRETCH either way, once
+  // `budgetMs` of drawing is spent, and `pending` says some still are. The page
+  // brings the budget up when the wheel rests (model/16) until none is left.
+  // `env.pictureSet` names a second set for the same canvas: a BG layer's.
+  const PICTURE_STRETCH = 4;
+  // One off the screen is kept if it is small, so zooming back out has it.
+  const PICTURE_KEEP_PX = 4e5;
   const PICTURE_PAD_FT = 8;
   const PICTURE_PAD_PX = 48;
   const PICTURE_MAX_PX = 8e6;
   const pictureStore = new WeakMap();
-  const picturesFor = target => {
+  const picturesFor = (target, set = '') => {
     if (!pictureStore.has(target)) pictureStore.set(target, new Map());
-    return pictureStore.get(target);
+    const sets = pictureStore.get(target);
+    if (!sets.has(set)) sets.set(set, new Map());
+    return sets.get(set);
+  };
+  // HOW MANY TIMES BIGGER the plan stands than the picture was drawn, or null
+  // where more than the size changed (a turn, a mirror) or it is too far off.
+  const stretchOf = (pic, axes) => {
+    const was = Math.hypot(pic.axes[0], pic.axes[1]), now = Math.hypot(axes[0], axes[1]);
+    if (!(was > 0) || !(now > 0)) return null;
+    const k = now / was;
+    if (k > PICTURE_STRETCH || k < 1 / PICTURE_STRETCH) return null;
+    return axes.every((v, i) => Math.abs(v - pic.axes[i] * k) < 1e-6 * now) ? k : null;
   };
   const suiteBox = (existing, levelId, toDev) => {
     const pts = [];
@@ -925,13 +982,21 @@
     const night = darkGround(env.paperColor);
     const { ink: inkCanvas } = canvasesFor(ctx.canvas);
     const w = inkCanvas.width, h = inkCanvas.height;
-    const ink = inkCanvas.getContext('2d');
-    ink.setTransform(1, 0, 0, 1, 0, 0);
-    ink.globalCompositeOperation = 'source-over';
-    ink.clearRect(0, 0, w, h);
-    ink.setTransform(ctx.getTransform());
+    // STRAIGHT ONTO THE PAGE: the scratch is only there for a faded pass laid
+    // on as one, and for a sheet's night invert; clearing and copying a whole
+    // screen of it is most of the cost with no graphics card. At night each
+    // picture is turned over once, when it is drawn, not the screen each paint.
+    const direct = !!env.pictures && ctx.globalAlpha === 1;
+    const ink = direct ? ctx : inkCanvas.getContext('2d');
+    if (!direct) {
+      ink.setTransform(1, 0, 0, 1, 0, 0);
+      ink.globalCompositeOperation = 'source-over';
+      ink.clearRect(0, 0, w, h);
+      ink.setTransform(ctx.getTransform());
+    }
     let drew = false;
-    const pictures = picturesFor(ctx.canvas);
+    const pictures = picturesFor(ctx.canvas, env.pictureSet);
+    const soft = env.pictures ? env.soft : null;
     const used = new Set();
     const T = ctx.getTransform();
     const dev = p => ({ x: T.a * p.x + T.c * p.y + T.e, y: T.b * p.x + T.d * p.y + T.f });
@@ -941,18 +1006,41 @@
         const own = parts(holo).existing;
         const existing = suiteExisting(holo, own, info);
         const gone = info.hidden.get(holo.id), cuts = info.cuts.get(holo.id);
-        const layersOff = wordless(layersOffFor(holo, env.saved), env);
+        const worn = wordless(layersOffFor(holo, env.saved), env);
+        const layersOff = env.suites === 'walls' ? new Set([...(worn || []), ...WALLS_ALONE]) : worn;
         const paperColor = night ? '#ffffff' : (env.paperColor || '#ffffff');
         const draw = target => {
           const plan = withoutWords(target, layersOff, () => LP.drawPlan(target, place, existing, levelId,
             { view, hologram: true, paperColor, layersOff, inkScale: env.inkScale, textSize: env.textSize }));
           return paintOutlines(target, place, existing, levelId, layersOff) || plan;
         };
+        // ONE TOO BIG TO KEEP, at night: through the scratch, turned over.
+        const drawBig = () => {
+          if (!direct || !night) return draw(ink);
+          const sc = inkCanvas.getContext('2d');
+          sc.setTransform(1, 0, 0, 1, 0, 0);
+          sc.clearRect(0, 0, w, h);
+          sc.setTransform(T);
+          const any = draw(sc);
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.filter = 'invert(1)';
+          ctx.drawImage(inkCanvas, 0, 0);
+          ctx.restore();
+          sc.setTransform(1, 0, 0, 1, 0, 0);
+          sc.clearRect(0, 0, w, h);
+          return any;
+        };
         // OFF THE SCREEN, NOT DRAWN; ON IT, DRAWN ONCE AND LAID ON AFTER.
         const box = suiteBox(existing, levelId, pt => dev(place(pt)));
-        if (env.pictures && box && (box.x1 < 0 || box.y1 < 0 || box.x0 > w || box.y0 > h)) return;
-        if (!env.pictures || !box || (box.x1 - box.x0) * (box.y1 - box.y0) > PICTURE_MAX_PX) {
-          drew = draw(ink) || drew;
+        if (env.pictures && box && (box.x1 < 0 || box.y1 < 0 || box.x0 > w || box.y0 > h)) {
+          const c = pictures.get(holo.id)?.canvas;
+          if (c && c.width * c.height <= PICTURE_KEEP_PX) used.add(holo.id);
+          return;
+        }
+        const big = !box || (box.x1 - box.x0) * (box.y1 - box.y0) > PICTURE_MAX_PX;
+        if (!env.pictures || (big && !(soft && soft.spent >= soft.budgetMs && pictures.has(holo.id)))) {
+          drew = drawBig() || drew;
           return;
         }
         const anchor = dev(place({ x: 0, z: 0 }));
@@ -960,11 +1048,29 @@
         // WHERE IT STANDS IS NOT IN THE KEY: a move slides the picture.
         const key = [holoKey({ ...holo, x: 0, z: 0 }), gone ? [...gone].sort().join(',') : '',
           cuts ? JSON.stringify([...cuts].map(([id, c]) => [id, c.runs, [...c.given]])) : '',
-          levelId, view, paperColor, [...(layersOff || [])].join(','), env.pictureKey || '',
-          [ux.x - anchor.x, ux.y - anchor.y, uz.x - anchor.x, uz.y - anchor.y].map(v => v.toFixed(6)).join(',')].join('|');
+          levelId, view, paperColor, [...(layersOff || [])].join(','), env.pictureKey || '', direct && night,
+        ].join('|');
+        const axes = [ux.x - anchor.x, ux.y - anchor.y, uz.x - anchor.x, uz.y - anchor.y];
+        const turn = axes.map(v => v.toFixed(6)).join(',');
         used.add(holo.id);
         let pic = pictures.get(holo.id);
-        if (!pic || pic.key !== key) {
+        if (soft && soft.spent >= soft.budgetMs && pic && pic.key === key && pic.turn !== turn) {
+          const k = stretchOf(pic, axes);
+          if (k) {
+            soft.pending = true;
+            if (!pic.any) return;
+            ink.save();
+            ink.setTransform(1, 0, 0, 1, 0, 0);
+            ink.drawImage(pic.canvas, anchor.x + (pic.x0 - pic.anchor.x) * k, anchor.y + (pic.y0 - pic.anchor.y) * k,
+              pic.canvas.width * k, pic.canvas.height * k);
+            ink.restore();
+            drew = true;
+            return;
+          }
+        }
+        if (big) { drew = drawBig() || drew; return; }
+        if (!pic || pic.key !== key || pic.turn !== turn) {
+          const t0 = soft ? performance.now() : 0;
           const x0 = Math.floor(box.x0), y0 = Math.floor(box.y0);
           const c = pic?.canvas || document.createElement('canvas');
           c.width = Math.max(1, Math.ceil(box.x1) - x0);
@@ -972,8 +1078,15 @@
           const pc = c.getContext('2d');
           pc.setTransform(T.a, T.b, T.c, T.d, T.e - x0, T.f - y0);
           const any = draw(pc);
-          pic = { key, canvas: c, any, x0, y0, anchor };
+          if (any && direct && night) {
+            pc.setTransform(1, 0, 0, 1, 0, 0);
+            pc.globalCompositeOperation = 'copy';
+            pc.filter = 'invert(1)';
+            pc.drawImage(c, 0, 0);
+          }
+          pic = { key, turn, axes, canvas: c, any, x0, y0, anchor };
           pictures.set(holo.id, pic);
+          if (soft) soft.spent += performance.now() - t0;
         }
         if (!pic.any) return;
         ink.save();
@@ -986,6 +1099,7 @@
       }
     });
     [...pictures.keys()].forEach(id => { if (!used.has(id)) pictures.delete(id); });
+    if (direct) return drew;
     if (drew) {
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1035,8 +1149,16 @@
     && !lotShown(String(holo.id).split('/')[0], saved)
     ? { ...existing, outlines: (existing.outlines || []).filter(o => !o?.site) } : existing);
 
+  // NO FLOORING ON A FLOOR LAYOUT (jb, 26 Dec 2026: "we won't need to show the
+  // FLOORING on that page, only on the plans for the flooring"): the joists
+  // and beams are read there, on screen and on its sheet.
+  const LAYOUT_OFF = 'A-FL-FLOORING';
   const paint = (ctx, toS, saved, levelId, env = {}) => {
-    const list = drawn(saved);
+    if (env.view === 'floor') {
+      env = { ...env, viewportLayersOff: new Set([...(env.viewportLayersOff || []), LAYOUT_OFF]) };
+    }
+    // `env.suites` 'off': every suite left out, a building kept.
+    const list = env.suites === 'off' ? drawn(saved).filter(holo => !isSuite(holo)) : drawn(saved);
     const LP = window.DraftLayoutPlan;
     const F = window.DraftDrawingFormat;
     if (!list.length || !LP || !F) return false;
@@ -1045,10 +1167,6 @@
     const { ink: inkCanvas, mask: maskCanvas } = canvasesFor(ctx.canvas);
     const w = inkCanvas.width, h = inkCanvas.height;
     const ink = inkCanvas.getContext('2d');
-    ink.setTransform(1, 0, 0, 1, 0, 0);
-    ink.globalCompositeOperation = 'source-over';
-    ink.clearRect(0, 0, w, h);
-    ink.setTransform(ctx.getTransform());
     const view = planViewFor(env.view);
     const info = shared(saved);
     // THE SUITES FIRST, straight onto the target in the drawing's own inks.

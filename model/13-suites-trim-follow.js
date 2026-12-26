@@ -4908,6 +4908,8 @@
     // ITS FILE'S MADE WALL TYPES, so its walls draw their slices here too.
     if (window.DraftWallTypes?.adoptDrawing) window.DraftWallTypes.adoptDrawing(holo.source);
     addItem(drawing.holograms, holo);
+    // ONE BROUGHT IN IS SEEN: the SUITES switch back on if it was OFF.
+    if (suitesSeen === 'off') setSuitesSeen('full');
     // ── AND IT ARRIVES IN HAND ────────────────────────────────────────────
     //
     // Movie, 14 Oct: "i need a better way to place the hologram too".
@@ -4930,12 +4932,14 @@
     paint();
     return { holo, registeredAt };
   };
-  [hologramAsk?.querySelector('[data-hologram-ask-upload]')].forEach(b => b?.addEventListener('click', () => {
+  // The card's BRING IN .DRAFT, and + ADD SHELF beside the shelf squares.
+  function pickHologramFiles() {
     closeHologramCards();
     hologramRefreshing = null;
     hologramFile.multiple = true;
     hologramFile.click();
-  }));
+  }
+  hologramAsk?.querySelector('[data-hologram-ask-upload]')?.addEventListener('click', pickHologramFiles);
   // ── MARKING DEMO ON THE PLAN ─────────────────────────────────────────────
   //
   // While a hologram is being marked, a press on the plan finds the thing of
@@ -5165,7 +5169,7 @@
     const r = canvas.getBoundingClientRect();
     const p = { x: event.clientX - r.left, y: event.clientY - r.top };
     let best = null;
-    holograms().filter(holo => !holo.hidden).forEach(holo => H().suiteEndLines(holo, activeLevelId()).forEach(L => {
+    holograms().filter(holo => !holoOut(holo)).forEach(holo => H().suiteEndLines(holo, activeLevelId()).forEach(L => {
       const a = toS(L.ea), b = toS(L.eb);
       const dx = b.x - a.x, dy = b.y - a.y;
       const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
@@ -5186,7 +5190,7 @@
     const at = tracePoint(event);
     // A SELECTED FLIGHT'S CORNER rings cyan the same way (stairCornerAt).
     const g = armed ? suiteGrabAt(traceMoving.underlay, at)
-      : holograms().filter(h => !h.hidden).map(h => suiteGrabAt(h, at)).find(Boolean)
+      : holograms().filter(h => !holoOut(h)).map(h => suiteGrabAt(h, at)).find(Boolean)
         || selection.filter(e => e.type === 'stair').map(e => stairCornerAt(e.item, at)).find(Boolean);
     const key = g ? `${g.x},${g.z}` : '';
     if (key !== suiteHoverKey) { suiteHoverKey = key; requestAnimationFrame(() => paint()); }
@@ -5194,8 +5198,11 @@
   window.addEventListener('pointerdown', event => {
     if (traceMoving || event.target !== canvas || event.button !== 0) return;
     if (activeTool !== RESTING_TOOL) return;
+    // MOVE WITH SEVERAL THINGS PICKED takes them all (model/09 moveGrabAt):
+    // this drag would carry the one suite off and leave the rest behind.
+    if (moveState?.on && selection.length > 1) return;
     const at = tracePoint(event);
-    const holo = suiteLineAt(event) || holograms().filter(h => !h.hidden).find(h => suiteGrabAt(h, at));
+    const holo = suiteLineAt(event) || holograms().filter(h => !holoOut(h)).find(h => suiteGrabAt(h, at));
     if (!holo) return;
     traceMoving = { underlay: holo, from: null, before: null, hologram: true, grabbed: true };
     sayOnStrip(traceMoveWord(traceMoving));
@@ -5207,13 +5214,17 @@
   // a house node or face corner it is brought to (suitePointLock), before
   // the end lines and the shell are asked -- a point beats a line. A press
   // away from the corners holds the suite loosely, as before.
+  // BY THE END OF ITS COLOURED LINE since 26 Dec 2026, not the corner itself
+  // (suiteLineTips): anywhere in the tip's ring takes it, and the corner that
+  // tip belongs to is what lands on the house.
+  const SUITE_TIP_GRAB_PX = 9;
   const suiteGrabAt = (holo, at) => {
-    if (!holo || !at || !H()?.suiteSuperNodes) return null;
-    const r = reachFt(NODE_REACH);
+    if (!holo || !at) return null;
+    const r = Math.max(reachFt(NODE_REACH), SUITE_TIP_GRAB_PX / view.scale);
     let best = null;
-    H().suiteSuperNodes(holo, activeLevelId()).forEach(n => {
-      const d = Math.hypot(n.point.x - at.x, n.point.z - at.z);
-      if (d <= r && (!best || d < best.d)) best = { d, p: { x: n.point.x, z: n.point.z } };
+    suiteLineTips(holo).forEach(t => {
+      const d = Math.hypot(t.point.x - at.x, t.point.z - at.z);
+      if (d <= r && (!best || d < best.d)) best = { d, p: { x: t.point.x, z: t.point.z, corner: t.corner } };
     });
     return best ? best.p : null;
   };
@@ -5221,7 +5232,8 @@
   // null. The house's points only: suite meets suite by the end lines.
   const suitePointLock = m => {
     if (!m.grab || !snapLive()) return null;
-    const at = { x: m.grab.x + (m.underlay.x - m.before.x), z: m.grab.z + (m.underlay.z - m.before.z) };
+    const own = m.grab.corner || m.grab;
+    const at = { x: own.x + (m.underlay.x - m.before.x), z: own.z + (m.underlay.z - m.before.z) };
     m.magnet ||= { nodes: nodeEnds({ faces: false }), corners: actLikeNodes(), segs: [] };
     const hit = pointCatch(at, m.magnet);
     return hit ? { dx: hit.land.x - at.x, dz: hit.land.z - at.z, lit: hit } : null;
@@ -5291,8 +5303,8 @@
     }
     m.lineLock = null;
     if (m.hologram && !m.pointLock && H()?.suiteLineSnap) {
-      const lock = H().suiteLineSnap(m.underlay, holograms().filter(o => o !== m.underlay && !o.hidden),
-        activeLevelId(), reachFt('suite'));
+      const lock = H().suiteLineSnap(m.underlay, holograms().filter(o => o !== m.underlay && !holoOut(o)),
+        activeLevelId(), suiteLineReachFt());
       if (lock) {
         const held = squaredAxis(m.from, at);
         m.underlay.x += held === 'x' ? 0 : lock.dx;

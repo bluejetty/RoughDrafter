@@ -704,12 +704,18 @@ test.describe('MODEL.html gestures — parity by driving, not by reading', () =>
             // SHELVES tab that puts the row away. Entering a shelf is what
             // the LEVELS panel's shelf row already did; no absence row moves.
             'shelf-tab', 'SHELF 1',
+            // SUITES and BG either side of the tab (jb, 26 Dec 2026): what
+            // the plan shows of what it already holds; nothing is made.
+            'seen-suites', 'seen-bg',
             // OPEN SUITE and SAVE AS SUITE beside the tab (23 Oct): a file
             // picker and the kind question, nothing on the house.
             'shelf-open-suite', 'shelf-save-suite',
             // + ADD SHELF between OPEN SHELF and the tab (jb, 10 Nov): the
             // LEVELS pane's + SHELF press again, so no absence row moves.
             'shelf-add',
+            // + ADD SHELF after the last shelf square (jb, 26 Dec 2026): the
+            // HOLOGRAM card's own file picker, pressed from the shelves.
+            'shelf-load',
             // THE DETAILS TAB right of the bone (jb, 20 Nov 2026): it opens
             // the panel of the library loaded into the house; loading one is
             // a copy kept on the drawing, not an entity, so no absence row

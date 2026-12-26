@@ -1853,8 +1853,13 @@
     const entries = selectionEntries();
     const pts = carriedPoints(entries).map(v => ({ x: v.x, z: v.z, node: true }));
     // A HOLOGRAM IS TAKEN BY ITS CORNERS -- on SITE, its lot's (Movie, 28 Oct).
-    entries.filter(e => e.type === 'hologram').forEach(({ item }) => hologramCorners(item)
-      .forEach(v => pts.push({ x: v.x, z: v.z, node: true })));
+    // A SUITE BY THE ENDS OF ITS COLOURED LINES (jb, 26 Dec 2026), clear of
+    // its own walls; what they land is the corner (suiteLineTips).
+    entries.filter(e => e.type === 'hologram').forEach(({ item }) => {
+      const tips = suiteLineTips(item);
+      if (tips.length) tips.forEach(t => pts.push({ x: t.point.x, z: t.point.z, node: true, corner: t.corner }));
+      else hologramCorners(item).forEach(v => pts.push({ x: v.x, z: v.z, node: true }));
+    });
     // A STAIR BY ITS OUTLINE'S CORNERS, any shape (jb, 15 Nov 2026).
     entries.filter(e => e.type === 'stair').forEach(({ item }) => stairCorners(item)
       .forEach(v => pts.push({ x: v.x, z: v.z, node: true })));
@@ -1870,10 +1875,11 @@
   };
   const moveGrabAt = at => {
     if (!at || !selection.length) return null;
-    const r = reachFt(NODE_REACH);
+    const node = reachFt(NODE_REACH), tip = Math.max(node, SUITE_TIP_GRAB_PX / view.scale);
     let best = null;
     moveGrabPoints().forEach(p => {
       const d = Math.hypot(p.x - at.x, p.z - at.z);
+      const r = p.corner ? tip : node;
       // PLAIN NEAREST; a node beats a face corner only at the same distance.
       if (d <= r && (!best || d < best.d - 1e-9 || (Math.abs(d - best.d) < 1e-9 && p.node && !best.p.node))) best = { d, p };
     });
@@ -2172,7 +2178,7 @@
       [dim.start, dim.end].forEach(p => { if (p && inBox(box, p)) points.add(p); });
     });
     const valid = [...points].filter(pt => Number.isFinite(pt?.x) && Number.isFinite(pt?.z));
-    const holos = holograms().filter(holo => !holo.hidden && H()
+    const holos = holograms().filter(holo => !holoOut(holo) && H()
       && boxTouches(box, H().placed(holo, H().parts(holo).existing.walls || [])
         .filter(w => w?.start && w?.end && Number(w.levelId) === Number(activeLevelId()))
         .map(w => [w.start, w.end]), true));
@@ -2439,6 +2445,7 @@
       try { stackSet = selectionMoveSet(); } finally { stairStackAlone = false; }
       if (stackSet.column?.say) sayOnStrip(stackSet.column.say);
       moveState.drag = { kind: 'selection', at: grab ? { x: grab.x, z: grab.z } : at, grab: grab || null, press: at,
+        ...(grab?.corner ? { catchAt: grab.corner } : {}),
         set: stackSet, moved: false };
       canvas.setPointerCapture(event.pointerId);
       return;
@@ -2615,6 +2622,15 @@
         if (seek) { dx = seek.dx; dz = seek.dz; }
       }
       d.set.before.forEach(b => { b.vtx.x = b.x + dx; b.vtx.z = b.z + dz; });
+      // A SUITE'S COLOURED LINES CATCH UNDER MOVE TOO (jb, 26 Dec 2026), as
+      // they do when the line itself is dragged (model/13): the nearest of
+      // the suites in hand, and the whole set goes by its slide.
+      d.lineLock = suiteLinesUnderMove(d);
+      if (d.lineLock) {
+        dx += axis === 'z' ? 0 : d.lineLock.dx;
+        dz += axis === 'x' ? 0 : d.lineLock.dz;
+        d.set.before.forEach(b => { b.vtx.x = b.x + dx; b.vtx.z = b.z + dz; });
+      }
       if (d.set.fixtureCarry) fixtureCarryTo(d.set.fixtureCarry, dx, dz);
       d.dx = dx; d.dz = dz;
       if (d.set.run) reclipRun(d.set.run, d.set.runFree);
@@ -2825,6 +2841,11 @@
       const suite = !d.set.points.length && holos.find(holo => holo.mode === 'suite');
       if (suite && H()?.suiteSnap) {
         const slide = H().suiteSnap(drawing, suite, activeLevelId(), reachFt('suite'));
+        // Never back across what a line just lined up.
+        if (d.lineLock) {
+          const n = d.lineLock.mine.n, across = slide.x * n.x + slide.z * n.z;
+          slide.x -= n.x * across; slide.z -= n.z * across;
+        }
         if (slide.x || slide.z) {
           holos.forEach(holo => { holo.x += slide.x; holo.z += slide.z; });
           d.dx = (d.dx || 0) + slide.x; d.dz = (d.dz || 0) + slide.z;
@@ -2919,6 +2940,16 @@
           : 'Edge moved; its overhang kept. UNDO puts it back.');
     paint();
   }, true);
+  // The coloured line a suite under MOVE has caught, or null. Suites alone:
+  // with walls in hand too, the walls' own catches have the say.
+  const suiteLinesUnderMove = d => {
+    const held = d.set.holos || [];
+    if (!held.length || d.set.points.length || !snapLive() || !H()?.suiteLineSnap) return null;
+    const others = holograms().filter(o => !holoOut(o) && !held.includes(o));
+    if (!others.length) return null;
+    return held.map(holo => H().suiteLineSnap(holo, others, activeLevelId(), suiteLineReachFt())).filter(Boolean)
+      .reduce((best, lock) => (!best || Math.abs(lock.d) < Math.abs(best.d) ? lock : best), null);
+  };
   // THE TYPED LENGTH for a roof edge MOVEd: the edge slid `feet` from where
   // it stood, the way the drag went (a minus turns it round), into the
   // drag's own undo entry.

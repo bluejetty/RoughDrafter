@@ -3307,6 +3307,32 @@
     return true;
   };
 
+  // ONE PAINT A FRAME WHILE THE WHEEL TURNS (jb, 26 Dec 2026: "the zoom isn't
+  // very smooth anymore and goes out way too far or in too far"): notches
+  // queued behind a slow paint kept zooming after the hand had stopped. The
+  // first in a frame paints, the rest join the next one; the suites stretch,
+  // and are drawn sharp a few a frame once the wheel rests.
+  const WHEEL_REST_MS = 140;
+  const SHARPEN_MS = 20;
+  let wheelFrame = 0, wheelOwes = false, wheelRest = 0;
+  const wheelPaint = () => {
+    zoomSoft = { budgetMs: 0, spent: 0, pending: false };
+    window.clearTimeout(wheelRest);
+    wheelRest = window.setTimeout(sharpen, WHEEL_REST_MS);
+    if (wheelFrame) { wheelOwes = true; return; }
+    wheelFrame = requestAnimationFrame(() => {
+      wheelFrame = 0;
+      if (wheelOwes) { wheelOwes = false; paint(); }
+    });
+    paint();
+  };
+  const sharpen = () => {
+    if (!zoomSoft) return;
+    zoomSoft = { budgetMs: SHARPEN_MS, spent: 0, pending: false };
+    paint();
+    if (zoomSoft.pending) wheelRest = window.setTimeout(sharpen, 0);
+    else zoomSoft = null;
+  };
   canvas.addEventListener('wheel', e => {
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();
@@ -3341,7 +3367,7 @@
     const after = toWorld(sx, sy);
     view.cx += before.x - after.x;
     view.cz += before.z - after.z;
-    paint();
+    wheelPaint();
   }, { passive: false });
 
   window.addEventListener('keydown', e => {
@@ -3719,10 +3745,15 @@
   // UNDO after it steps back a version.
   const reshelveHolograms = async name => {
     const HS = window.DraftHologramShelves;
-    if (!HS || !holoShelves || !drawing || versions.muted) return false;
+    if (!HS || !drawing || versions.muted) return false;
+    // THE FIRST SUITE OF A PLAN GETS ITS SHELF TOO (jb, 26 Dec 2026, + ADD
+    // SHELF): a drawing opened with none had no shelves made, so its first
+    // one showed no square until the file was opened again. A drawing whose
+    // suites take no shelves (a site plan, a suite itself) is left alone.
+    if (!holoShelves && !HS.expand(serializeDrawing({ trim: false })).links) return false;
     const up = new Set(shelves().map(sh => Number(sh.id)));
     const fresh = new Set(HS.linksNamed(holoShelves, name));
-    const closed = new Set(holoShelves.list.filter(link => !up.has(link.shelfId) && !fresh.has(link)).map(link => link.path));
+    const closed = new Set((holoShelves?.list || []).filter(link => !up.has(link.shelfId) && !fresh.has(link)).map(link => link.path));
     historyTake();
     const json = JSON.stringify(serializeDrawing({ trim: false }));
     versions.muted = true;
