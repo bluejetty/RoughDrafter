@@ -4600,7 +4600,7 @@ if (!window.DraftRender2D) {
         ctx.lineWidth = 1;
         ctx.beginPath();
         for (let i = 0; i <= run.treads; i++) {
-          const t = (i * env.treadRunIn / 12) * pxPerFt;
+          const t = (i * (layout.treadRunIn || env.treadRunIn) / 12) * pxPerFt;
           const cx = a.x + ux * t, cy = a.y + uy * t;
           line(cx - px * half, cy - py * half, cx + px * half, cy + py * half);
         }
@@ -4680,7 +4680,7 @@ if (!window.DraftRender2D) {
           : (runs[0] && runs[0].start && runs[0].dir ? runs[0]
             : [parts.middle, runs[1]].find(r => r && r.lenFt > 0));
         if (!run || !run.start || !run.dir || (up && !(run.lenFt > 0))) return null;
-        const step = (env.treadRunIn || 10) / 12;
+        const step = (layout.treadRunIn || env.treadRunIn || 10) / 12;
         // Along the flight from its top, in feet: half a tread back up onto
         // the floor, or half a tread past the foot, out on the floor.
         const along = up ? run.lenFt + step / 2 : -step / 2;
@@ -4754,10 +4754,11 @@ if (!window.DraftRender2D) {
     const marks = [];
     const shown = (env.shown || []).filter(entry => entry && entry.stair && entry.role !== 'below');
     if (!shown.length) return marks;
-    const step = (Number(env.treadRunIn) || 10) / 12;
     const color = env.stairColor || '#5d4a8a';
     shown.forEach(({ stair, role }) => {
       const layout = env.layoutFor(stair);
+      // The stair's own run: PRIVATE and PUBLIC differ (jb, 26 Dec 2026).
+      const step = (Number(layout && layout.treadRunIn) || Number(env.treadRunIn) || 10) / 12;
       const parts = env.partsFor(stair, layout);
       const runs = (parts && parts.runs) || [];
       if (!runs.length) return;
@@ -6576,10 +6577,10 @@ if (!window.DraftRender2D) {
       const openDeg = opening.openAngle == null || opening.openAngle === '' || !Number.isFinite(openRaw)
         ? 90 : Math.min(175, Math.max(0, openRaw));
       const openRad = openDeg * Math.PI / 180;
-      const swing = (sHinge, len, dir) => {
+      const swing = (sHinge, len, dir, side = 1) => {
         const hinge = P(sHinge, 0);
-        const tip = openDeg === 90 ? P(sHinge, len)
-          : P(sHinge + dir * len * Math.cos(openRad), len * Math.sin(openRad));
+        const tip = openDeg === 90 ? P(sHinge, side * len)
+          : P(sHinge + dir * len * Math.cos(openRad), side * len * Math.sin(openRad));
         const latch = P(sHinge + dir * len, 0);
         ctx.lineWidth = 1.5;
         line(hinge, tip);
@@ -6606,8 +6607,11 @@ if (!window.DraftRender2D) {
         ctx.setLineDash([]);
       } else if (style === 'french') {
         // Two leaves, each hung at its own jamb, meeting in the middle.
+        // OPPOSITE SWING (jb, 26 Dec 2026): the far leaf goes the other
+        // way, so whichever side you come from, the leaf on your right
+        // swings away from you -- the way a corridor's pair has to.
         swing(0, W / 2, 1);
-        swing(W, W / 2, -1);
+        swing(W, W / 2, -1, opening.oppositeSwing === true ? -1 : 1);
       } else if (style === 'pocket') {
         // The pocket: a dashed cavity inside the wall, one door's width past
         // the hinge jamb. The slab is drawn half way out of it.
