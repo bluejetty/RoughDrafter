@@ -37,15 +37,34 @@ Variable name: `DB` (capitals, exactly). Database: `roughdrafter-accounts`. Save
 
 Never paste that key into a chat, an email or the repo.
 
-## 5. Try it
+## 5. Say who the owner is
+
+On the Worker: **Settings** → **Variables and secrets** → **Add variable**.
+Key: `ADMIN_EMAIL`. Value: the email you sign in with. Press **Add variable
+and deploy**. That email, and no other, can open `BONES.html` to hand out
+bones. (More than one: put commas between.)
+
+## 6. Try it
 
 1. Open `https://roughdrafter-accounts.bluejetty.workers.dev/me`. It should say
    `{"error":"This page cannot sign in here."}`. That means it is running.
 2. Open `https://draft.bluejetty.ca/ACCOUNT.html`, type your email, press
-   **SEND THE LINK**, and press the link in the email.
+   **SEND THE LINK**, and press the link in the email. Signed in as the owner,
+   the page has a **HAND OUT BONES** button.
 
 If the page says the email could not be sent, look at the Worker's **Logs**:
 the line starting "Resend said" gives the reason.
+
+## Putting in newer code
+
+When this file's code changes, only the code needs doing again. The database,
+the key and everyone's bones stay as they are.
+
+1. Open [`worker.mjs`](worker.mjs) on GitHub and press the copy button at the
+   top right of the code.
+2. In Cloudflare: **Compute** → **Workers & Pages** → `roughdrafter-accounts`
+   → **Edit code**.
+3. Click in the code, **Ctrl+A**, **Delete**, **Ctrl+V**, then **Deploy**.
 
 ## Later, if you want
 
@@ -54,12 +73,19 @@ the line starting "Resend said" gives the reason.
   under **Domains** in Resend (check first whether your plan allows a second
   one), then add a variable to the Worker: type **Text**, name `MAIL_FROM`,
   value `RoughDrafter <sign-in@roughdrafter.com>`.
+- **More or fewer welcome gifts.** The first 20 people to sign up get 25 bones.
+  To change the 20, add a **Text** variable `WELCOME_FIRST`, for example `50`.
+  `0` stops them. You get an email for each one, and those stop when the gifts
+  do.
 - **Another site address.** Add a **Text** variable `ALLOWED_ORIGINS`, for
   example `https://something.example`. Commas between more than one.
 
 ## What it keeps
 
-The email address, when the account was made, and when each browser last
-visited. Links and sessions are kept only as scrambled fingerprints, so a copy
+The email address, when the account was made, when each browser last visited,
+the bones, and a line for each time some were spent (how many, when, and from
+which page), and the message that went with a gift. `PRIVACY.html` tells
+people this, so change it there too if it changes. **DELETE** on `BONES.html`
+removes all of it for one person. Links and sessions are kept only as scrambled fingerprints, so a copy
 of the database could not sign anyone in. Used links are cleared after a day
 and sessions after 60 days without a visit.
