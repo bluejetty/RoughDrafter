@@ -1657,6 +1657,17 @@ suite('drawShape2D', 'a preview never labels itself', R => {
   expect('no label', count(ctx, 'fillText'), 0);
 });
 
+suite('drawDetailTitle2D', 'a library detail\'s title, in paper inches', R => {
+  const ctx = recordingCtx();
+  const box = R.drawDetailTitle2D(ctx, { x: 0, right: 500, bottom: 100, inchPx: 100, ink: '#112233',
+    number: 3, sheet: 7, name: 'EAVE', card: { kind: 'typ' }, scaleText: 'SCALE: X' });
+  expect('inked in the ink given', sets(ctx, 'strokeStyle').includes('#112233'), true);
+  expect('a TYP. detail is named as typed, no (TYP.) added', calls(ctx, 'fillText').some(c => c[0] === 'EAVE'), true);
+  expect('the bubble hangs left of the frame, the line ends at its right', [box.x0, box.x1].join(), '-48,500');
+  expect('the bubble\'s right edge is on the frame\'s left side', calls(ctx, 'arc').map(c => c[0] + c[2]).join(), '0');
+  expect('a bubble 0.48" across, 0.12" under the frame', [box.y0, box.y1].map(Math.round).join(), '112,160');
+});
+
 // ── THE SHAPE'S HATCH AND LINETYPE (jb, 6 Nov) ──
 //
 // toS here is 1 px per ft, so TRI is a 10 px triangle: too small for a
@@ -2392,7 +2403,14 @@ suite('drawDimension2D', 'preview and selected wear their own colours', R => {
   expect('plain', colourOf({}).includes('#233'), true);
   expect('preview', colourOf({ preview: true }).includes('#39f'), true);
   expect('selected', colourOf({ selected: true }).includes('#f60'), true);
-  expect('and selected draws a halo behind it', colourOf({ selected: true }).includes('#fd8'), true);
+  // jb, 27 Dec 2026: "maybe a blue line, but don't change thickness".
+  expect('and selected draws no halo behind it', colourOf({ selected: true }).includes('#fd8'), false);
+  const weightsOf = options => {
+    const ctx = recordingCtx();
+    R.drawDimension2D(ctx, toS, { start: { x: 0, z: 0 }, end: { x: 10, z: 0 } }, options, dimEnv);
+    return sets(ctx, 'lineWidth').join();
+  };
+  expect('nor any heavier line', weightsOf({ selected: true }), weightsOf({}));
 });
 
 // ── dimensionDividePoints2D ── (jb, 10 Nov: "place a 'midpoint snap' on
@@ -2424,6 +2442,23 @@ suite('dimensionTextAt2D', 'two finite numbers or nothing', R => {
   expect('junk', R.dimensionTextAt2D({ textAt: { along: 'x', off: 1 } }), null);
   expect('kept', JSON.stringify(R.dimensionTextAt2D({ textAt: { along: '2', off: -3 } })), '{"along":2,"off":-3}');
   expect('no record', R.dimensionTextAt2D(null), null);
+});
+suite('dimensionPart2D', 'the ticks and the pointing lines take their own size, the line stands', R => {
+  expect('none', R.dimensionPart2D({}, 'tickSize'), 1);
+  expect('kept', R.dimensionPart2D({ lineLen: 0.5 }, 'lineLen'), 0.5);
+  expect('out of range', R.dimensionPart2D({ tickSize: 9 }, 'tickSize'), 1);
+  const drawn = extra => {
+    const ctx = recordingCtx();
+    R.drawDimension2D(ctx, toS, { start: { x: 0, z: 0 }, end: { x: 10, z: 0 }, ...extra }, {}, { ...dimEnv, dimStyle: 'archicad' });
+    return { from: calls(ctx, 'moveTo'), to: calls(ctx, 'lineTo') };
+  };
+  const plain = drawn({}), half = drawn({ lineLen: 0.5, tickSize: 0.5 });
+  const len = (d, i) => Math.hypot(d.to[i][0] - d.from[i][0], d.to[i][1] - d.from[i][1]);
+  // moveTo/lineTo in order: two pointing lines, the line itself, two ticks.
+  expect('the pointing line loses half its 19 px', Math.abs(len(plain, 0) - len(half, 0) - 9.5) < 1e-6, true);
+  expect('its end on the line stands', String(half.to[0]), String(plain.to[0]));
+  expect('the line itself stands', String([half.from[2], half.to[2]]), String([plain.from[2], plain.to[2]]));
+  expect('the tick is half', Math.abs(len(half, 3) * 2 - len(plain, 3)) < 1e-6, true);
 });
 suite('dimensionTextSize2D', 'its own size, a quarter to four times, else 1', R => {
   expect('none', R.dimensionTextSize2D({}), 1);
@@ -5077,6 +5112,9 @@ function coverage() {
   const ticksNowhere = src => src.replace(
     'if (env && env.divideTicks === true) {', 'if (false) {');
   const BRANCH_MUTATIONS = [
+    ['a TYP. detail\'s title gets (TYP.) on its end again',
+      c => c.replace("    ctx.fillText(name, left, cy - 0.03 * inchPx);",
+        "    ctx.fillText(`${name}${card?.kind === 'typ' ? ' (TYP.)' : ''}`, left, cy - 0.03 * inchPx);")],
     ['drawDimension2D draws the divide marks on every page', ticksEverywhere],
     ['drawDimension2D never draws the divide marks', ticksNowhere],
     ['drawDimension2D never shrinks a figure too big for its run', neverShrinkTheFigure],

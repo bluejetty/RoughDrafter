@@ -439,7 +439,7 @@
   // clicks directly on the dimension text it would be cool to change it
   // directly there too"). A double-click on a dimension opens a box over the
   // figure; ENTER runs driveDimension -- the same as the LENGTH box and OBJ /
-  // PROP's SET TO -- and Esc or a click away leaves it. A double-click, not a
+  // PROP's SET TO -- as a click away does; Esc leaves it. A double-click, not a
   // click: one click picks the dimension, and a second on the same spot
   // steps down to what is under it, so the dimension is taken back first.
   // WORDS ON A DIMENSION, IN THE SAME BOX (jb, 13 Dec 2026: "double click
@@ -462,7 +462,7 @@
     box.id = 'dim-figure-edit';
     box.dataset.dimFigureEdit = '';
     box.value = shown;
-    box.title = 'Add words before or after the figure (1\'-0" HEEL), type a new figure, or clear it for the measured figure. ENTER keeps it, Esc leaves it.';
+    box.title = 'Add words before or after the figure (1\'-0" HEEL), type a new figure, or clear it for the measured figure. ENTER or a click away keeps it, Esc leaves it.';
     const w = Math.max(150, Math.min(360, shown.length * 9 + 60));
     box.style.cssText = `position:fixed;left:${clientX - w / 2}px;top:${clientY - 14}px;width:${w}px;z-index:60;`
       + 'font:inherit;text-align:center;padding:3px 4px;';
@@ -483,7 +483,10 @@
       if (ev.key === 'Enter') { ev.preventDefault(); settle(true); }
       if (ev.key === 'Escape') { ev.preventDefault(); settle(false); }
     });
-    box.addEventListener('blur', () => settle(false));
+    // A CLICK AWAY KEEPS WHAT WAS TYPED (jb, 28 Dec 2026: "if i change it
+    // directly on the plan, the text goes back to just what the dimension
+    // says"), as OBJ / PROP's WORDS box does. Only Esc leaves it.
+    box.addEventListener('blur', () => settle(true));
     document.body.appendChild(box);
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
@@ -759,6 +762,9 @@
     // edits something the view does not show.
     if (drawing && activeCut() && (activeTool === RESTING_TOOL || activeTool === 'assembly')) {
       if (selection.length) { setSelection([]); paint(); }
+      // ...UNLESS THERE IS SOMETHING DRAWN ON IT TO CATCH: then the drag is
+      // the plan's box (model/43) and the right button pans, as on the plan.
+      if (elevBoxStart(e)) { canvas.setPointerCapture(e.pointerId); return; }
       dragging = startPan(e.clientX, e.clientY);
       canvas.classList.add('dragging');
       canvas.setPointerCapture(e.pointerId);
@@ -1275,11 +1281,11 @@
         return;
       }
     }
-    const noteGrab = noteAt(at);
+    // The picked note answers before another lying over it.
+    const heldPart = pickedNotePartAt(at);
+    const noteGrab = heldPart ? pickedPointerNote() : noteAt(at);
     if (noteGrab && selection.some(entry => entry.item === noteGrab)) {
-      const tip = toS(noteGrab.anchor), here = toS(at);
-      const part = noteGrab.end === 'none' ? 'whole'
-        : Math.hypot(tip.x - here.x, tip.y - here.y) <= NOTE_TIP_GRAB_PX ? 'tip' : 'text';
+      const part = noteGrab.end === 'none' ? 'whole' : heldPart || 'text';
       moveDrag = {
         kind: 'note', note: noteGrab, before: { ...noteGrab }, part,
         grab: at, anchor: { ...noteGrab.anchor }, text: { ...noteGrab.text },
@@ -3420,7 +3426,8 @@
     }
     // CTRL+A SELECTS ALL (selectAll, above). A plain A is the SHAPE key.
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
-      if (!drawing || modalUp() || activeCut()) return;
+      if (!drawing || modalUp()) return;
+      if (activeCut()) { if (elevCtrlKey('a')) e.preventDefault(); return; }
       e.preventDefault();
       selectAll();
       return;
@@ -3432,8 +3439,10 @@
     // AND CTRL+X CUTS (Movie, 27 Oct: "COPY or CUT would be even better"):
     // the copy taken, then the DELETE, so one UNDO puts it back where it was.
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && ['c', 'v', 'x'].includes(e.key.toLowerCase())) {
-      if (!drawing || modalUp() || activeCut()) return;
+      if (!drawing || modalUp()) return;
       const k = e.key.toLowerCase();
+      // ON A VIEW, what is drawn over it (model/43).
+      if (activeCut()) { if (elevCtrlKey(k)) e.preventDefault(); return; }
       // NOTHING PICKED, the browser's own copy stands (text on the page).
       if (k !== 'v' && !selection.length) return;
       e.preventDefault();
@@ -3503,7 +3512,7 @@
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (activeCut() && elevDimNode) { e.preventDefault(); joinElevDims(); return; }
       if (activeCut() && elevHeadroomHeld != null) { e.preventDefault(); deleteElevHeadroom(); return; }
-      if (activeCut() && window.ModelRigid && window.ModelRigid.held()) { e.preventDefault(); window.ModelRigid.remove(); return; }
+      if (window.ModelRigid && window.ModelRigid.held() && window.ModelRigid.here()) { e.preventDefault(); window.ModelRigid.remove(); return; }
       if (activeCut() && elevSelected) { e.preventDefault(); deleteElevMark(); return; }
       if (!selection.length) return;
       e.preventDefault();

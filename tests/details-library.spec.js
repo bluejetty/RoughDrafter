@@ -73,7 +73,13 @@ const pressTile = async page => {
   await page.locator('[data-build-entry="details-library"]').click();
   await expect(page.locator('#drivethru'), 'the board goes down').toHaveAttribute('data-shut', '');
 };
-const card = page => page.locator('#levels-panel [data-detail-card]');
+// THE DETAIL'S CARD IS IN OBJ / PROP with nothing picked (jb, 28 Dec 2026).
+const card = page => page.locator('#objprop [data-detail-card]');
+const openCard = async page => {
+  const tab = page.locator('#objprop-tab');
+  if (await tab.getAttribute('aria-expanded') !== 'true') await tab.click();
+  await expect(card(page)).toBeVisible();
+};
 
 test('the tile is the lower half of the site-plan stack, under DRAW STANDALONE SITE PLAN', async ({ page }) => {
   // CLASSIC DRAFTING, which stood between them, moved to its own row under
@@ -99,6 +105,7 @@ test('the press builds nothing, marks the file details and stands in DETAIL 1 wi
   await h.openModelRail(page);
   await expect(page.locator('#levels-panel [data-detail]')).toHaveText([/DETAIL 1/]);
   // THE DEFAULTS HE ANSWERED: FOUNDATION first of his three, 4' x 4', 1" = 1'-0".
+  await openCard(page);
   await expect(card(page).locator('[data-detail-category]')).toHaveValue('FOUNDATION');
   await expect(card(page).locator('[data-detail-frame="frameW"]')).toHaveValue(`4'-0"`);
   await expect(card(page).locator('[data-detail-frame="frameH"]')).toHaveValue(`4'-0"`);
@@ -114,6 +121,8 @@ test('the press builds nothing, marks the file details and stands in DETAIL 1 wi
 test('nothing of a house is offered: no levels, no seats, house doors greyed, BUILD keys and CUT down', async ({ page }) => {
   await openModel(page, library());
   await h.openModelRail(page);
+  await openCard(page);
+  await expect(card(page), 'OBJ / PROP holds the detail\'s card').toHaveCount(1);
   await expect(page.locator('#levels-panel [data-level-row]'), 'no level rows').toHaveCount(0);
   await expect(page.locator('#levels-panel [data-view-row]'), 'no elevation or section rows').toHaveCount(0);
   await expect(page.locator('#levels-panel [data-add-level]')).toHaveCount(0);
@@ -143,6 +152,7 @@ test('nothing of a house is offered: no levels, no seats, house doors greyed, BU
 test('the card reaches the file, and each edit is one UNDO', async ({ page }) => {
   await openModel(page, library());
   await h.openModelRail(page);
+  await openCard(page);
   const c = card(page);
   await c.locator('[data-detail-category]').fill('window wells');
   await c.locator('[data-detail-category]').press('Enter');
@@ -171,6 +181,86 @@ test('the card reaches the file, and each edit is one UNDO', async ({ page }) =>
   expect(after.frameW, 'the frame stays').toBe(2.5);
 });
 
+// jb, 27 Dec 2026: "i need to allow the note under the detail line to be
+// edited and extra lines to be added below".
+test('the scale line can be typed over and lines added under the title; both are saved, painted, and reached by a double-click', async ({ page }) => {
+  await openModel(page, library());
+  await boardCard(page, 1).dblclick();
+  await expect(board(page)).toBeHidden();
+  await h.openModelRail(page);
+  await openCard(page);
+  const scaleLine = card(page).locator('[data-detail-scale-line]');
+  await expect(scaleLine).toHaveAttribute('placeholder', 'SCALE: 1" = 1\'-0"');
+  await scaleLine.fill('N.T.S.');
+  await scaleLine.press('Tab');
+  const lines = card(page).locator('[data-detail-title-lines]');
+  await lines.fill('NOTE: ADDITIONAL TO STANDARD WALL REINFORCING\nSECOND LINE');
+  await lines.press('Tab');
+  const painted = () => page.evaluate(() => {
+    const seen = [];
+    const was = ctx.fillText;
+    ctx.fillText = function (text, x, y) { seen.push([text, x, y]); return was.call(this, text, x, y); };
+    paintDetailFrame();
+    delete ctx.fillText;
+    return seen;
+  });
+  const words = await painted();
+  const at = text => words.find(w => w[0].startsWith(text));
+  expect(words.some(w => /^SCALE:/.test(w[0])), 'the scale line is the words typed').toBe(false);
+  expect(at('N.T.S.')).toBeTruthy();
+  expect(at('NOTE: ADDITIONAL')[2], 'under it').toBeGreaterThan(at('N.T.S.')[2]);
+  expect(at('SECOND LINE')[2]).toBeGreaterThan(at('NOTE: ADDITIONAL')[2]);
+  const d = await saved(page);
+  expect(d.boneyardShelves[0].detail).toMatchObject({ scaleLine: 'N.T.S.',
+    titleLines: 'NOTE: ADDITIONAL TO STANDARD WALL REINFORCING\nSECOND LINE' });
+  // A DOUBLE-CLICK ON THE TITLE goes to the box.
+  await page.evaluate(() => document.activeElement?.blur());
+  const spot = await page.evaluate(() => {
+    const r = canvas.getBoundingClientRect();
+    return { x: r.x + detailTitleBox.x0 + 60, y: r.y + detailTitleBox.y1 - 4 };
+  });
+  await page.mouse.dblclick(spot.x, spot.y);
+  await expect(card(page).locator('[data-detail-title-lines]')).toBeFocused();
+  // EMPTIED, it reads as it always has and the file carries neither.
+  await card(page).locator('[data-detail-title-lines]').fill('');
+  await card(page).locator('[data-detail-title-lines]').press('Tab');
+  await card(page).locator('[data-detail-scale-line]').fill('');
+  await card(page).locator('[data-detail-scale-line]').press('Tab');
+  expect((await painted()).map(w => w[0])).toContain('SCALE: 1" = 1\'-0"');
+  const bare = (await saved(page)).boneyardShelves[0].detail;
+  expect('scaleLine' in bare || 'titleLines' in bare).toBe(false);
+});
+
+// jb, 27 Dec 2026: "can we make it so the text on the bottom doesn't change
+// when i zoom in and out, make it so it shows the size that will be shown on
+// the layout".
+test('the title under the frame is the sheet\'s size: it keeps its size against the drawing at every zoom', async ({ page }) => {
+  await openModel(page, library());
+  await boardCard(page, 2).dblclick(); // 3' x 2' at 1 1/2" = 1'-0"
+  await expect(board(page)).toBeHidden();
+  const read = () => page.evaluate(() => {
+    const fonts = [];
+    const was = ctx.fillText;
+    ctx.fillText = function (text, x, y) { fonts.push([text, parseFloat(/([\d.]+)px/.exec(this.font)[1])]); return was.call(this, text, x, y); };
+    paintDetailFrame();
+    delete ctx.fillText;
+    const pxPerFt = toS({ x: 1, z: 0 }).x - toS({ x: 0, z: 0 }).x;
+    return { pxPerFt, name: fonts.find(f => f[0] === 'TYP. EAVE')[1], scale: fonts.find(f => f[0].startsWith('SCALE'))[1] };
+  });
+  const near = await read();
+  const box = await page.locator('#plan').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 600);
+  await page.waitForTimeout(150);
+  const far = await read();
+  expect(far.pxPerFt, 'zoomed out').toBeLessThan(near.pxPerFt * 0.7);
+  for (const at of [near, far]) {
+    // LAYOUT's name is 0.14" on paper and the line under it 0.112".
+    expect(at.name / (at.pxPerFt / 1.5)).toBeCloseTo(0.14, 3);
+    expect(at.scale / (at.pxPerFt / 1.5)).toBeCloseTo(0.112, 3);
+  }
+});
+
 test('+ DETAIL makes another framed detail, and a line belongs to the detail it was drawn in', async ({ page }) => {
   await openModel(page, library());
   await h.openModelRail(page);
@@ -190,8 +280,9 @@ test('+ DETAIL makes another framed detail, and a line belongs to the detail it 
 test('SAVE DETAIL saves the drawing and keeps a copy of the library in this browser', async ({ page }) => {
   await openModel(page, library());
   await h.openModelRail(page);
+  await openCard(page);
   await card(page).locator('[data-save-detail]').click();
-  await expect(page.locator('#levels-panel [data-detail-status]')).toContainText('LIBRARY COPY');
+  await expect(page.locator('#objprop [data-detail-status]')).toContainText('LIBRARY COPY');
   const stored = await page.evaluate(async () => {
     const file = await window.SharedFileStore.loadNamedFile('DETAILS-LIBRARY.draft', 'details-libraries');
     return file ? JSON.parse(await file.text()) : null;
@@ -304,7 +395,7 @@ test('double-click opens the detail; BOARD comes back to the same category and s
   expect(await page.evaluate(() => ({ onShelf: boneyardActive, shelf: activeShelfId() })))
     .toEqual({ onShelf: true, shelf: 3 });
   await h.openModelRail(page);
-  await page.locator('#levels-panel [data-open-board]').click();
+  await page.locator('#details-way [data-open-board]').click();
   await expect(board(page)).toBeVisible();
   await expect(board(page).locator('[data-board-category="FOUNDATION"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(board(page).locator('[data-board-search]')).toHaveValue('well');
@@ -329,6 +420,26 @@ test('a card dragged onto another takes its place, the order is saved, and one U
   await expect(boardNames(page)).toHaveText(['TYP. EAVE', 'TYP. STRIP FOOTING', 'WINDOW WELL']);
   await boardCard(page, 3).dragTo(boardCard(page, 2), { targetPosition: { x: 8, y: target.height / 2 } });
   expect(await page.evaluate(() => drawing.boneyardShelves.map(s => s.id))).toEqual([1, 2, 3]);
+});
+
+// jb, 28 Dec 2026: "can we put little X in corner of details so i can delete
+// the ones i don't need".
+test('the X in a card\'s corner deletes it on the second press, and leaving the card takes the first back', async ({ page }) => {
+  await openModel(page, threeDetails());
+  const x = n => boardCard(page, n).locator('[data-board-delete]');
+  await x(2).click();
+  await expect(x(2)).toHaveText('DELETE?');
+  await expect(boardNames(page), 'one press deletes nothing').toHaveCount(3);
+  await boardCard(page, 3).hover();
+  await expect(x(2)).toHaveText('×');
+  // Two quick presses are the delete, never the double-click that opens it.
+  await x(2).dblclick();
+  await expect(boardNames(page)).toHaveText(['TYP. STRIP FOOTING', 'WINDOW WELL']);
+  await expect(board(page)).toBeVisible();
+  const d = await saved(page);
+  expect(d.boneyardShelves.map(s => s.id)).toEqual([1, 3]);
+  expect(d.lines.filter(l => l.levelId === -2), 'its drawing went with it').toHaveLength(0);
+  expect(d.lines.some(l => l.levelId === -1), 'the others keep theirs').toBe(true);
 });
 
 test('right-click: MOVE TO, FAVOURITE, RENAME and DELETE (twice); + CATEGORY is kept even empty', async ({ page }) => {
@@ -389,4 +500,26 @@ test('SAVE LIBRARY on the board saves the drawing and keeps the library copy', a
     const file = await window.SharedFileStore.loadNamedFile('DETAILS-LIBRARY.draft', 'details-libraries');
     return file ? JSON.parse(await file.text()).boneyardShelves.map(s => s.name) : null;
   })).toEqual(['TYP. STRIP FOOTING', 'TYP. EAVE', 'WINDOW WELL']);
+});
+
+// jb, 27 Dec 2026: "make it so it shows the size that will be shown on the
+// layout". A detail's words and dimensions are sized at its card's scale.
+test('a detail is lettered at the scale on its card, and follows it', async ({ page }) => {
+  const drawn = library();
+  drawn.dimensions = [{ id: 41, start: { x: -1, y: 0, z: 1 }, end: { x: 1, y: 0, z: 1 }, levelId: -1, view: 'plan', layer: 'A-DIMS-HAND', auto: false }];
+  await h.openEditor(page, { drawing: drawn, bucket: BUCKET, url: '/MODEL.html?left=1&lpane=drafting', webgl: false });
+  await expect.poll(() => page.evaluate(() => activeDetail()?.card.scale)).toBe(1);
+  await boardCard(page, 1).dblclick();
+  const ink = () => page.evaluate(() => textInk() * 72 / view.scale);
+  expect(await ink(), 'a paper inch is a foot at 1" = 1\'-0"').toBeCloseTo(1, 6);
+  await page.evaluate(() => writeCard({ scale: 0.5 }));
+  expect(await ink(), 'two feet at 1/2"').toBeCloseTo(2, 6);
+  await expect(page.locator('[data-dim-scale]').first().locator('option').first()).toHaveText('SCALE: DETAIL 1/2"');
+  // 3/8" is on the card too (jb's 14' window detail on an 11 x 17).
+  await page.evaluate(() => writeCard({ scale: 0.375 }));
+  expect(await page.evaluate(() => activeDetail().card.scale)).toBe(0.375);
+  await expect(page.locator('[data-dim-scale]').first().locator('option').first()).toHaveText('SCALE: DETAIL 3/8"');
+  // His own SCALE pick on the bottom bar still wins.
+  await page.locator('[data-dim-scale]').first().selectOption('1');
+  expect(await ink()).toBeCloseTo(1, 6);
 });

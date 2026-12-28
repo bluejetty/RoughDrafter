@@ -1,16 +1,17 @@
-// THE DETAILS TAB ON A HOUSE — a details library loaded into the house file.
+// THE DETAILS PANEL ON A HOUSE — a details library loaded into the house file.
 //
 // jb, 20 Nov 2026: "i need a little area in ther main model house area like
 // the SHELFS to load all the details into" -- "to load a DETAILS.draft file
 // within a house drawing" -- "a little area where you can search through
 // them too". The plan he passed ("lets try it sir"): a DETAILS tab right of
-// the bone; LOAD DETAILS FILE; search and category chips over squares; a
+// the bone (since 28 Dec 2026 the ⋯ on the DETAILS LIBRARY card); LOAD DETAILS FILE; search and category chips over squares; a
 // press is a bigger look with PUT ON SHEET and EDIT; snapshots wait there
 // and ADD TO DETAILS files one into the library; the house keeps a copy.
 //
 // WHAT IS CHECKED, each where it would quietly go wrong:
 //
-//   1. THE TAB sits right of the bone, and LOAD -> USE puts a COPY of the
+//   1. THE ⋯ ON THE CARD opens the panel beside it, no tab is left on the
+//      foot lane, and LOAD -> USE puts a COPY of the
 //      library into the house's own file (it survives a save).
 //   2. SEARCH and the CATEGORY chips narrow the squares.
 //   3. ADD TO DETAILS makes a new detail in the stored library AND the
@@ -20,7 +21,7 @@
 //      copy.
 //   5. PUT ON SHEET lands on LAYOUT with that detail held and the library
 //      linked; a click on the sheet places it.
-//   6. A library has no DETAILS tab of its own (its pane is its details).
+//   6. A library has no such panel of its own.
 const { test, expect } = require('@playwright/test');
 const h = require('./helpers');
 
@@ -76,25 +77,37 @@ async function openHouse(page, { file = house(), snapshot = false } = {}) {
           layers: [{ name: 'SNAPSHOT', color: 7 }] }) };
       await S.saveNamedFile(new File([JSON.stringify(rec)], 'snap1.json', { type: 'application/json' }), 'detail-snapshots');
     });
-    await expect(page.locator('#details-tab')).toHaveAttribute('data-waiting', '');
+    await expect(page.locator('[data-seat="DETAILS"] [data-seat-more]')).toHaveAttribute('data-waiting', '');
   }
 }
 const loadLibrary = async page => {
-  await page.locator('#details-tab').click();
+  await h.openModelRail(page);
+  await page.locator('[data-seat="DETAILS"] [data-seat-more]').click();
   await page.locator('[data-details-use="DETAILS-LIBRARY.draft"]').click();
   await expect(page.locator('[data-details-linked]')).toHaveAttribute('data-details-linked', 'DETAILS-LIBRARY.draft');
 };
 const storedLibrary = page => page.evaluate(async () => JSON.parse(await (await window.SharedFileStore
   .loadNamedFile('DETAILS-LIBRARY.draft', 'details-libraries')).text()));
 
-test('the DETAILS tab sits right of the bone, and LOAD puts a copy of the library in the house', async ({ page }) => {
+// jb, 28 Dec 2026: "maybe i don't need that bottom rung DETAILS thing beside
+// the shelves, i think that LAYERS/LVL one is nicer and might suffice".
+test('the ⋯ on the DETAILS LIBRARY card opens the panel beside it, and LOAD puts a copy of the library in the house', async ({ page }) => {
   await openHouse(page);
-  const tab = await page.locator('#details-tab').boundingBox();
-  const bone = await page.locator('#dt-bone').boundingBox();
-  expect(tab.x, 'right of the bone').toBeGreaterThan(bone.x + bone.width);
+  await expect(page.locator('#details-tab'), 'nothing on the foot lane').toHaveCount(0);
   await loadLibrary(page);
+  const panel = await page.locator('#details-panel').boundingBox();
+  const rail = await page.locator('#right-rail').boundingBox();
+  expect(panel.x + panel.width, 'clear of the pane').toBeLessThanOrEqual(rail.x + 1);
+  expect(panel.x).toBeGreaterThan(0);
+  expect(await page.evaluate(() => drawing.standalone ?? null), 'the ⋯ is not the card: the house is still up').toBeNull();
   await expect(page.locator('[data-details-square]')).toHaveCount(3);
-  await expect(page.locator('#details-tab')).toContainText('DETAILS (3)');
+  const more = page.locator('[data-seat="DETAILS"] [data-seat-more]');
+  await expect(more).toHaveAttribute('data-lit', '');
+  await page.locator('[data-details-close]').click();
+  await expect(page.locator('#details-panel')).toBeHidden();
+  await expect(more).not.toHaveAttribute('data-lit', '');
+  await more.click();
+  await expect(page.locator('#details-panel')).toBeVisible();
   await page.locator('#save').click();
   await h.waitForSaved(page);
   const d = await h.savedDrawing(page);
@@ -153,6 +166,7 @@ test('EDIT opens the library at the detail, and BACK TO HOUSE brings the house b
   expect(await page.evaluate(() => [activeShelfId(), boneyardActive])).toEqual([2, true]);
   await expect(page.locator('#details-strip'), 'no house tab on a library').toBeHidden();
   await h.openModelRail(page);
+  await expect(page.locator('#view-rail .seat[data-seat="3:plan"]'), 'the cards, from a sheet too').toBeVisible();
   await expect(page.locator('[data-back-to-house]')).toBeVisible();
   // AN EDIT IN THE LIBRARY.
   await page.evaluate(() => {
@@ -194,29 +208,37 @@ test('CONSTRUCTION LAYOUT from inside the library opens the house\'s sheets, the
   expect((await storedLibrary(page)).lines.some(l => l.id === 'new'), 'and is kept in the library').toBe(true);
 });
 
-test('BACK TO HOUSE stays on screen with the pane scrolled to the detail\'s card', async ({ page }) => {
-  await page.setViewportSize({ width: 1366, height: 520 });
+// jb, 27 Dec 2026: "how do i go back to the model area?" -- 28 Dec: the way out
+// out of the pane, at the drawing's top left, on the board and in a detail.
+test('BACK TO HOUSE is at the top left of the board and of a detail, one of it, with the pane shut', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 620 });
   await openHouse(page);
   await loadLibrary(page);
   await page.locator('[data-details-square="2"]').click();
   await page.locator('[data-details-edit="2"]').click();
   await expect.poll(() => page.evaluate(() => drawing.standalone)).toBe('details');
-  await h.openModelRail(page);
   const back = page.locator('[data-back-to-house]');
-  await expect(back).toBeVisible();
-  const scrolled = await back.evaluate(b => {
-    let box = b.parentElement;
-    while (box && !(box.scrollHeight > box.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
-    if (!box) return 0;
-    box.scrollTop = 9999;
-    return box.scrollTop;
-  });
-  expect(scrolled, 'the pane does scroll').toBeGreaterThan(40);
-  const hit = await back.evaluate(b => {
+  const pressable = () => back.evaluate(b => {
     const r = b.getBoundingClientRect();
-    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b;
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b && r.x < window.innerWidth / 2;
   });
-  expect(hit, 'and the button is still there to press').toBe(true);
+  await expect(back).toHaveCount(1);
+  await expect.poll(pressable, 'by the detail, once it has settled').toBe(true);
+  await page.locator('#details-way [data-open-board]').click();
+  await expect(page.locator('#details-board')).toBeVisible();
+  await expect(back).toHaveCount(1);
+  expect(await pressable(), 'on the board').toBe(true);
+  await page.locator('#right-tab').click();
+  await expect(page.locator('#right-rail')).toHaveAttribute('data-collapsed', '');
+  expect(await pressable(), 'the pane shut').toBe(true);
+  // THE DETAIL'S SETTINGS ARE IN OBJ / PROP, and go with the library.
+  await page.locator('#objprop-tab').click();
+  await expect(page.locator('#objprop [data-detail-card="2"]')).toBeVisible();
+  await expect(page.locator('#levels-panel [data-detail-card]')).toHaveCount(0);
+  await back.click();
+  await expect.poll(() => page.evaluate(() => drawing.standalone ?? null)).toBeNull();
+  await expect(page.locator('#objprop [data-detail-card]')).toHaveCount(0);
+  await expect(page.locator('#details-way')).toBeHidden();
 });
 
 test('PUT ON SHEET goes to LAYOUT holding the detail, and a click places it', async ({ page }) => {
@@ -265,11 +287,90 @@ test('the DETAILS LIBRARY seat sits after the sections and opens the library on 
   await seat.click();
   await expect.poll(() => page.evaluate(() => drawing.standalone)).toBe('details');
   await expect(page.locator('#details-board')).toBeVisible();
-  await expect(page.locator('#view-rail .seat'), 'a library seats nothing').toHaveCount(0);
+  // THE HOUSE'S CARDS STAY PUT, this one lit.
+  await expect.poll(() => page.locator('#view-rail .seat').evaluateAll(els => els.map(el => el.dataset.seat))).toEqual(ids);
+  await expect(page.locator('#view-rail .seat.active')).toHaveCount(1);
+  await expect(seat).toHaveClass(/active/);
   await expect(page.locator('[data-back-to-house]')).toBeVisible();
   await page.locator('[data-back-to-house]').click();
   await expect.poll(() => page.evaluate(() => drawing.standalone ?? null)).toBeNull();
   await expect(page.locator('#view-rail .seat[data-seat="DETAILS"] .seat-label')).toHaveText('DETAILS LIBRARY (3)');
+  await expect(page.locator('#details-panel'), 'the panel was up, and is again').toBeVisible();
+  // PUT AWAY, IT STAYS AWAY on the next way back.
+  await page.locator('[data-details-close]').click();
+  await seat.click();
+  await expect(page.locator('#details-board')).toBeVisible();
+  await page.locator('[data-back-to-house]').click();
+  await expect.poll(() => page.evaluate(() => drawing.standalone ?? null)).toBeNull();
+  await expect(page.locator('#details-panel')).toBeHidden();
+});
+
+// jb, 28 Dec 2026: LEVELS / LAYERS keeps the house's cards while its details
+// library is open, and a press on one goes back to the house and straight there.
+const inkOf = (page, id) => page.locator(`#view-rail .seat[data-seat="${id}"] canvas`).evaluate(c => {
+  const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 3; i < px.length; i += 4) if (px[i] > 0) n += 1;
+  return n;
+});
+test('the house\'s cards stay on the pane over the library, drawn, and one press goes back to that view', async ({ page }) => {
+  await openHouse(page);
+  await loadLibrary(page);
+  const main = page.locator('#view-rail .seat[data-seat="3:plan"]');
+  await expect.poll(() => inkOf(page, '3:plan')).toBeGreaterThan(0);
+  const ink = await inkOf(page, '3:plan');
+  await page.locator('[data-details-square="2"]').click();
+  await page.locator('[data-details-edit="2"]').click();
+  await expect.poll(() => page.evaluate(() => drawing.standalone)).toBe('details');
+  await expect(main).toBeVisible();
+  await expect.poll(() => inkOf(page, '3:plan'), 'the picture it had').toBe(ink);
+  await expect(page.locator('#levels-panel [data-detail]'), 'no list under them').toHaveCount(0);
+  // DETAILS LIBRARY IS THE LIT ONE, and opens the board from a detail.
+  const details = page.locator('#view-rail .seat[data-seat="DETAILS"]');
+  await expect(details).toHaveClass(/active/);
+  await expect(details.locator('[data-seat-more]')).toBeHidden();
+  await expect(page.locator('#details-board')).toBeHidden();
+  await details.click();
+  await expect(page.locator('#details-board')).toBeVisible();
+  // A RELOAD KEEPS THEM.
+  await page.evaluate(() => save());
+  await page.reload();
+  await expect(main).toBeVisible({ timeout: 10000 });
+  await expect.poll(() => inkOf(page, '3:plan')).toBe(ink);
+  await page.evaluate(() => {
+    drawing.lines.push({ id: 'new', levelId: -2, view: 'plan', start: { x: 0, y: 0, z: 0 }, end: { x: 0.5, y: 0, z: 0.5 }, layer: 'draft' });
+    markDirty();
+  });
+  await page.locator('#view-rail .seat[data-seat="5:floor"]').click();
+  await expect.poll(() => page.evaluate(() => drawing.standalone ?? null)).toBeNull();
+  await expect.poll(() => page.evaluate(() => [activeLevelId(), activeViewId()])).toEqual([5, 'floor']);
+  expect(await page.evaluate(() => drawing.lines.map(l => l.id))).toEqual(['h1']);
+  expect((await storedLibrary(page)).lines.some(l => l.id === 'new'), 'the detail is kept').toBe(true);
+  await expect(details.locator('[data-seat-more]'), 'its own cards again').toBeVisible();
+});
+
+test('come from a sheet, a card still goes to its own view and not back to the sheet', async ({ page }) => {
+  await openHouse(page);
+  await loadLibrary(page);
+  await page.evaluate(() => editLinkedDetail(2, { ...linkedDetails(), returnTo: 'layout' }));
+  await page.locator('#view-rail .seat[data-seat="1:foundation"]').click();
+  await expect.poll(() => page.evaluate(() => drawing.standalone ?? null)).toBeNull();
+  await expect.poll(() => page.evaluate(() => [activeLevelId(), activeViewId()])).toEqual([1, 'foundation']);
+  expect(page.url()).toContain('MODEL.html');
+});
+
+test('the snapshots waiting are on the board while the pane is the house\'s', async ({ page }) => {
+  await openHouse(page, { snapshot: true });
+  await loadLibrary(page);
+  await page.locator('#view-rail .seat[data-seat="DETAILS"]').click();
+  await expect(page.locator('#details-board')).toBeVisible();
+  const key = page.locator('[data-open-snapshots]');
+  await expect(key).toHaveCount(1);
+  await expect(key).toHaveText('SNAPSHOTS (1)');
+  await key.click();
+  await page.locator('#details-board [data-snapshot-use="snap1"]').click();
+  await expect.poll(() => page.evaluate(() => shelves().map(s => s.name))).toContain('E1 SNAPSHOT');
+  await expect(page.locator('#details-board'), 'and the new detail is the one up').toBeHidden();
 });
 
 // A DETAIL ON A SHEET OPENS THE LIBRARY ON IT (jb, 22 Nov 2026: "when i
@@ -298,6 +399,7 @@ test('a double-click on a detail on LAYOUT edits it in the library, and BACK TO 
   expect(await page.evaluate(() => activeShelfId())).toBe(2);
   expect(page.url(), 'the ask is spent').not.toContain('editDetail');
   await h.openModelRail(page);
+  await expect(page.locator('#view-rail .seat[data-seat="3:plan"]'), 'the cards, from a sheet too').toBeVisible();
   await expect(page.locator('[data-back-to-house]')).toBeVisible();
   await page.evaluate(() => {
     drawing.lines.push({ id: 'new', levelId: -2, view: 'plan', start: { x: 0, y: 0, z: 0 }, end: { x: 0.5, y: 0, z: 0.5 }, layer: 'draft' });

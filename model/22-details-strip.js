@@ -7,8 +7,9 @@
 // within a house drawing" -- "a little area where you can search through
 // them too". The plan he passed the same evening ("lets try it sir"):
 //
-//   - a DETAILS tab on the foot lane, RIGHT of the bone, after SAVE SHELF;
-//     a press opens a panel above it;
+//   - a panel, opened by the ⋯ on the DETAILS LIBRARY card in LEVELS /
+//     LAYERS (jb, 28 Dec 2026: "maybe i don't need that bottom rung DETAILS
+//     thing beside the shelves"; until then a DETAILS tab on the foot lane);
 //   - LOAD DETAILS FILE links one library to the house (one at a time, his
 //     19 Nov ruling), from this browser's libraries or off the computer;
 //   - a search box (name, tags, note) and category chips over a grid of
@@ -248,8 +249,11 @@
   // With nothing linked yet the seat says + LOAD and opens the DETAILS
   // panel on its LOAD list.
   const DETAILS_SEAT_SHOWS = 4;
+  // The library itself while it is the drawing, so the card follows the work.
+  const detailsSeatLibrary = () => (isDetailsFile()
+    ? { name: libraryName(), drawing } : linkedDetails());
   const detailsSeatInfo = () => {
-    const lib = linkedDetails();
+    const lib = detailsSeatLibrary();
     return lib ? { name: lib.name.replace(/\.draft$/i, ''), count: libraryDetails(lib).length } : null;
   };
   // Up to four details, two across, in the seat's 2x canvas.
@@ -257,7 +261,7 @@
     const g = screen.getContext('2d');
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, screen.width, screen.height);
-    const lib = linkedDetails();
+    const lib = detailsSeatLibrary();
     const shown = lib ? libraryDetails(lib).slice(0, DETAILS_SEAT_SHOWS) : [];
     screen.dataset.detailsSeatShows = String(shown.length);
     if (!shown.length) return 0;
@@ -287,6 +291,63 @@
     return false;
   };
 
+  // ── THE HOUSE'S CARDS, WHILE THE LIBRARY IS OPEN ──────────────────────────
+  //
+  // jb, 28 Dec 2026: LEVELS / LAYERS stays put when the DETAILS LIBRARY card
+  // is pressed. The house is out of the page by then, so its cards are
+  // PICTURES of themselves, taken as it is put aside and kept with it: DETAILS
+  // LIBRARY is the lit one and opens the board, and any other card goes back
+  // to the house and on to that view. A house put aside without them (an
+  // older one, or a picture that failed) has none, and the pane lists the
+  // details as a library opened on its own does.
+  const takeHouseCards = () => {
+    try {
+      syncRail();
+      const env = cutEnv();
+      return seatingChart().map((entry, i) => {
+        const spec = seatSpec(entry);
+        // A CARD THAT CANNOT DRAW IS STILL A CARD (stepSeats' rule).
+        try { paintSeat(spec, i, env); } catch (error) { console.warn('draft: house card not drawn', spec.key, error); }
+        return { seatId: spec.seatId, label: spec.label, title: spec.title,
+          overlay: spec.addCut ? '+ CUT' : spec.overlay || null, shut: !spec.press, mode,
+          picture: spec.details ? null : rail.children[i].firstChild.toDataURL('image/png') };
+      });
+    } catch (error) {
+      console.warn('draft: the house cards were not kept', error);
+      return [];
+    }
+  };
+  // The kept cards with their pictures loading; the rail paints as each lands.
+  const readyHouseCards = cards => (Array.isArray(cards) ? cards : []).map(card => {
+    if (!card.picture) return card;
+    const image = new Image();
+    image.onload = () => { railEpoch = -1; if (houseCards().length) syncRail(); };
+    image.src = card.picture;
+    return { ...card, image };
+  });
+  const houseCards = () => (isDetailsFile() && houseWaiting?.cards) || [];
+  const houseCardSpec = card => {
+    if (card.seatId === 'DETAILS') {
+      const { name, count } = detailsSeatInfo();
+      return { cut: null, houseCard: card, key: 'house:DETAILS', seatId: 'DETAILS', label: `DETAILS LIBRARY (${count})`,
+        title: `${name} — open now; tap for the DETAILS BOARD`, active: true, press: () => openDetailsBoard() };
+    }
+    return { cut: null, houseCard: card, key: `house:${card.seatId}`, seatId: card.seatId, label: card.label,
+      title: `Back to the house: ${card.title}`, overlay: card.overlay, active: false,
+      press: card.shut ? null : () => backToHouse(null, card.seatId) };
+  };
+  const paintHouseCard = (screen, card) => {
+    if (card.seatId === 'DETAILS') { paintDetailsSeat(screen); return; }
+    const g = screen.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, screen.width, screen.height);
+    if (!card.image?.complete || !card.image.naturalWidth) return;
+    // TAKEN BY DAY AND SHOWN BY NIGHT (or the other way), its inks turn over.
+    g.filter = card.mode && card.mode !== mode ? 'invert(1) hue-rotate(180deg)' : 'none';
+    g.drawImage(card.image, 0, 0);
+    g.filter = 'none';
+  };
+
   // ── PUT ON SHEET, EDIT ────────────────────────────────────────────────────
   //
   // PUT ON SHEET: saved first (free), then LAYOUT, which brings the house's
@@ -313,16 +374,17 @@
     if (!now || !drawing) return false;
     const lib = (await storedLibrary(now.name)) || now.drawing;
     const houseText = JSON.stringify(serializeDrawing({ trim: false }));
+    const cards = takeHouseCards();
     try {
       await window.SharedFileStore.saveNamedFile(new File([JSON.stringify({
         libraryName: now.name, at: new Date().toISOString(), house: JSON.parse(houseText),
-        returnTo: from?.returnTo || null,
+        returnTo: from?.returnTo || null, panelOpen: detailsStripOpen, cards,
       })], HOUSE_WAITING_FILE, { type: 'application/json' }), HOUSE_WAITING_BUCKET);
     } catch (error) {
       sayOnStrip(`The house could not be put aside: ${error?.message || error}. Nothing was opened.`);
       return false;
     }
-    houseWaiting = { libraryName: now.name };
+    houseWaiting = { libraryName: now.name, cards: readyHouseCards(cards) };
     detailsStripOpen = false;
     keepLight('detailsStrip', false);
     const libFile = new File([JSON.stringify(lib)], now.name, { type: 'application/json' });
@@ -334,7 +396,7 @@
     // drawing; BACK TO HOUSE puts the house back there.
     await save();
     buildChrome();
-    sayOnStrip(`${now.name} is open — edit the detail, then BACK TO HOUSE (top of the DETAILS pane) keeps it and brings the house back.`);
+    sayOnStrip(`${now.name} is open — edit the detail, then BACK TO HOUSE (top left) keeps it and brings the house back. Its scale, frame and notes are in OBJ / PROP.`);
     return true;
   };
 
@@ -374,7 +436,7 @@
       || (linked && linked.name === name ? linked.drawing : null)
       || layoutLibraryCopy(name);
     if (!lib) {
-      sayOnStrip(`${name || 'That details library'} is not in this house or this browser. Load it with the DETAILS tab, then try again from the sheet.`);
+      sayOnStrip(`${name || 'That details library'} is not in this house or this browser. Load it with the DETAILS LIBRARY card in LEVELS / LAYERS, then try again from the sheet.`);
       return false;
     }
     return editLinkedDetail(ask.shelfId, { name, drawing: lib, returnTo: 'layout' });
@@ -383,8 +445,16 @@
   // BACK TO HOUSE: the library kept in this browser's libraries (as SAVE
   // DETAIL keeps it), the house adopted again, and its copy of the library
   // brought up to date from what was just kept. `goTo`: the page the drafter
-  // pressed from inside the library, opened on the house.
-  const backToHouse = async (goTo = null) => {
+  // pressed from inside the library, opened on the house. `seatId`: the card
+  // pressed on LEVELS / LAYERS, gone to once the house is up.
+  let goingHome = false;
+  const backToHouse = async (goTo = null, seatId = null) => {
+    // A SECOND PRESS WHILE THE HOUSE IS ON ITS WAY would keep it twice.
+    if (goingHome) return false;
+    goingHome = true;
+    try { return await bringHouseBack(goTo, seatId); } finally { goingHome = false; }
+  };
+  const bringHouseBack = async (goTo, seatId) => {
     let waiting = null;
     try {
       const file = await window.SharedFileStore.loadNamedFile(HOUSE_WAITING_FILE, HOUSE_WAITING_BUCKET);
@@ -422,16 +492,19 @@
         if (src && names.has(String(src.name || ''))) Object.assign(src, { drawing: libAfter, copiedAt });
       });
     }
-    if (goTo || waiting.returnTo === 'layout') {
+    if (goTo || (waiting.returnTo === 'layout' && !seatId)) {
       await save();
       window.location.href = goTo || './LAYOUT.html';
       return true;
     }
-    detailsStripOpen = true;
-    keepLight('detailsStrip', true);
+    // THE PANEL AS IT WAS LEFT: back on screen only if it was up.
+    detailsStripOpen = waiting.panelOpen === true;
+    keepLight('detailsStrip', detailsStripOpen);
     await save();
     buildChrome();
     paint();
+    const seat = seatId && seatingChart().map(seatSpec).find(spec => spec.seatId === seatId);
+    if (seat?.press) seat.press();
     sayOnStrip(`Back in the house. ${keptName || 'The library'} is kept in this browser and this house's copy is up to date.`);
     return true;
   };
@@ -439,16 +512,17 @@
     try {
       const file = await window.SharedFileStore.loadNamedFile(HOUSE_WAITING_FILE, HOUSE_WAITING_BUCKET);
       const rec = file ? JSON.parse(await file.text()) : null;
-      houseWaiting = rec?.house ? { libraryName: rec.libraryName || '' } : null;
+      houseWaiting = rec?.house ? { libraryName: rec.libraryName || '', cards: readyHouseCards(rec.cards) } : null;
     } catch { houseWaiting = null; }
     buildChrome();
   };
-  // THE BUTTON THE LIBRARY'S PANE WEARS while a house waits (model/21).
+  // THE BUTTON ON THE BOARD, AND BY THE DETAIL BEING DRAWN, while a house
+  // waits (model/21).
   const backToHouseButton = () => {
     if (!houseWaiting) return null;
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'lv-add dl-back-house';
+    b.className = 'dl-back-house';
     b.textContent = '◂ BACK TO HOUSE';
     b.title = 'Keep this library in this browser and go back to the house you were drawing';
     b.dataset.backToHouse = '';
@@ -690,10 +764,31 @@
     onclick: event => { event.stopPropagation(); run(); },
   });
 
+  // THE ⋯ ON THE DETAILS LIBRARY CARD (model/05 builds it): lit while the panel
+  // is up, a dot on it while snapshots wait.
+  const markDetailsMore = () => {
+    const more = document.querySelector('#view-rail [data-seat="DETAILS"] [data-seat-more]');
+    if (!more) return;
+    more.toggleAttribute('data-lit', detailsStripOpen);
+    more.toggleAttribute('data-waiting', stripSnapshots.length > 0);
+  };
+  const toggleDetailsPanel = (on = !detailsStripOpen) => {
+    detailsStripOpen = on;
+    keepLight('detailsStrip', detailsStripOpen);
+    buildDetailsStrip();
+  };
+  // BESIDE THE CARD THAT OPENS IT: at the drawing's right, down by the foot.
+  const placeDetailsStrip = () => {
+    const strip = document.getElementById('details-strip');
+    if (!strip || strip.hidden || typeof detailsArea !== 'function') return;
+    const { right, bottom } = detailsArea();
+    strip.style.right = `${Math.max(0, window.innerWidth - right)}px`;
+    strip.style.bottom = `${Math.max(0, window.innerHeight - bottom)}px`;
+  };
+
   const buildDetailsStrip = () => {
-    const bar = document.getElementById('dt-bar');
-    if (!bar) return;
     watchStripSnapshots();
+    if (typeof syncDetailsWay === 'function') syncDetailsWay();
     let strip = document.getElementById('details-strip');
     if (!strip) {
       strip = stripEl('div', { id: 'details-strip', data: { detailsStrip: '' } });
@@ -702,29 +797,22 @@
       ['pointerdown', 'mousedown', 'wheel', 'dblclick'].forEach(kind =>
         panel.addEventListener(kind, event => event.stopPropagation()));
       panel.addEventListener('keydown', event => event.stopPropagation());
-      const tab = stripEl('button', { type: 'button', id: 'details-tab', data: { detailsTab: '' } });
-      tab.addEventListener('click', () => {
-        detailsStripOpen = !detailsStripOpen;
-        keepLight('detailsStrip', detailsStripOpen);
-        buildDetailsStrip();
-      });
-      strip.append(panel, tab);
-      bar.append(strip);
+      strip.append(panel);
+      document.body.append(strip);
+      window.addEventListener('resize', placeDetailsStrip);
     }
     // A HOUSE'S STRIP: not on a details library (its pane is its details)
     // and not before there is a drawing.
     const isLibrary = drawing?.standalone === 'details';
     strip.hidden = !drawing || isLibrary;
     const lib = linkedDetails();
-    const tab = strip.querySelector('#details-tab');
     const waiting = stripSnapshots.length;
-    tab.textContent = `DETAILS${lib ? ` (${libraryDetails(lib).length})` : ''} ${detailsStripOpen ? '▾' : '▴'}`;
-    tab.title = detailsStripOpen ? 'Put the details away' : 'The details library loaded into this house';
-    tab.toggleAttribute('data-waiting', waiting > 0);
     strip.dataset.open = String(detailsStripOpen);
     const panel = strip.querySelector('#details-panel');
     panel.hidden = !detailsStripOpen || strip.hidden;
+    markDetailsMore();
     if (panel.hidden) return;
+    placeDetailsStrip();
     const keepFocus = document.activeElement?.dataset?.detailsSearch !== undefined;
     // A NAME OR ADDRESS BEING TYPED keeps its place across a rebuild too.
     const typing = ['detailsFileName', 'detailsFileTo'].find(key => document.activeElement?.dataset?.[key] !== undefined);
@@ -740,7 +828,8 @@
       stripButton(lib ? 'CHANGE' : 'LOAD DETAILS FILE', 'Load a DETAILS.draft into this house',
         { detailsLoad: '' }, () => { stripPicking = !stripPicking; stripLibraries = undefined; buildDetailsStrip(); }),
       lib ? stripButton('RELOAD', `Bring ${lib.name} up to date from this browser's copy`,
-        { detailsReload: '' }, () => reloadLinkedDetails()) : null));
+        { detailsReload: '' }, () => reloadLinkedDetails()) : null,
+      stripButton('×', 'Put this panel away', { detailsClose: '' }, () => toggleDetailsPanel(false))));
     if (lib?.copiedAt) {
       panel.append(stripEl('div', { className: 'ds-sub' },
         `Copy kept in this house ${String(lib.copiedAt).slice(0, 16).replace('T', ' ')}`));

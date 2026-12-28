@@ -1899,8 +1899,8 @@
       // Only if it is still on screen's level: a selection kept across a level
       // change would paint a highlight over nothing.
       if (!(onScreen[type] || []).includes(item)) return;
-      // A DIMENSION IS DRAWN SELECTED BY ITS OWN PAINTER (paintDimensions),
-      // halo and all, so it reads as the same mark lit up.
+      // A DIMENSION IS DRAWN SELECTED BY ITS OWN PAINTER (paintDimensions):
+      // the same mark, in the selection's blue.
       if (type === 'dimension') return;
       // A ROOF WHOSE NODES ARE PICKED STAYS DARK (Movie, 18 Oct: "i'd like to
       // select just the NODE so it lights up and the rest of the roof
@@ -1959,6 +1959,8 @@
         // A picked note's size handles (noteSizeHandles): hollow squares on
         // its box's right side, bottom and bottom-right corner.
         if (type === 'note' && selection.length === 1) paintNoteSizeHandles(ctx, noteSizeHandles(item), selectInk(), skin['surface-page']);
+        // And the round one on its pointer's end.
+        if (type === 'note' && pickedPointerNote()) paintNoteTipHandle(ctx, toS(item.anchor), selectInk(), skin['surface-page']);
         if (pts) {
           // THE SHAPE, and its handles: a square on each corner (filled
           // where the corner is a wall's node, hollow where it is free) and

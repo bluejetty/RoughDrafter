@@ -3738,7 +3738,9 @@ if (!window.DraftCutView) {
     const notePx = viewNotePx(pxPerFt);
     ctx.save();
     all.forEach(m => {
-      const hot = selected && m.id && m.id === selected;
+      // ONE HELD, OR SEVERAL (MODEL model/43): a list of ids is several.
+      const several = Array.isArray(selected);
+      const hot = selected && m.id && (several ? selected.includes(m.id) : m.id === selected);
       ctx.strokeStyle = hot ? ((opts && opts.selectColor) || '#2f6fd6') : ink;
       ctx.fillStyle = ctx.strokeStyle;
       ctx.lineWidth = hot ? 2 : 1.25;
@@ -3794,7 +3796,7 @@ if (!window.DraftCutView) {
         ctx.stroke();
         // ITS ENDS, HELD: a node at each, the grip that moves that end alone
         // (model/13 elevLineEndAt).
-        if (hot && !isLive) {
+        if (hot && !several && !isLive) {
           ctx.save();
           ctx.setLineDash([]);
           ctx.lineWidth = 1.5;
@@ -3989,7 +3991,11 @@ if (!window.DraftCutView) {
     const R2 = typeof window !== 'undefined' ? window.DraftRender2D : null;
     const arch = Boolean(env && env.dimStyle === 'archicad' && R2 && R2.archicadDim2D);
     const AD = arch ? R2.archicadDim2D() : null;
-    const ext = (f, d) => {
+    // Its own TICKS size and pointing lines' LENGTH, as a plan dimension's.
+    const part = key => (R2 && R2.dimensionPart2D ? R2.dimensionPart2D(m, key) : 1);
+    const tickK = part('tickSize'), lineK = part('lineLen');
+    const ext = (foot, d) => {
+      const f = lineK === 1 ? foot : { x: d.x + (foot.x - d.x) * lineK, y: d.y + (foot.y - d.y) * lineK };
       const l = Math.hypot(d.x - f.x, d.y - f.y);
       if (l <= gap) return;
       const ux = (d.x - f.x) / l, uy = (d.y - f.y) / l;
@@ -4006,7 +4012,7 @@ if (!window.DraftCutView) {
     ctx.globalAlpha = baseAlpha;
     const ang = Math.atan2(db.y - da.y, db.x - da.x);
     const arrow = (p, a) => {
-      const size = 5 * TEXT_SCALE;
+      const size = 5 * TEXT_SCALE * tickK;
       ctx.beginPath();
       ctx.moveTo(p.x, p.y);
       ctx.lineTo(p.x + size * Math.cos(a + 2.65), p.y + size * Math.sin(a + 2.65));
@@ -4015,9 +4021,9 @@ if (!window.DraftCutView) {
     };
     ctx.setLineDash([]);
     if (arch) {
-      ctx.lineWidth = AD.tickWidth * TEXT_SCALE;
-      R2.drawDimTick2D(ctx, da, ang, AD.tickHalf * TEXT_SCALE);
-      R2.drawDimTick2D(ctx, db, ang, AD.tickHalf * TEXT_SCALE);
+      ctx.lineWidth = AD.tickWidth * TEXT_SCALE * tickK;
+      R2.drawDimTick2D(ctx, da, ang, AD.tickHalf * TEXT_SCALE * tickK);
+      R2.drawDimTick2D(ctx, db, ang, AD.tickHalf * TEXT_SCALE * tickK);
       ctx.lineWidth = lineW;
     } else {
       arrow(da, ang + Math.PI);
@@ -4276,7 +4282,10 @@ if (!window.DraftCutView) {
   // plan shows the under-slab gap. Stored on the drawing as
   // `rigidInsulation: [{ id, kind, layers, layerIn, ... }]`:
   //   underslab  under the basement slab, wall face to wall face; gapFt > 0
-  //              leaves that much bare inside the walls all the way round
+  //              leaves that much bare inside the walls all the way round;
+  //              stripFt > 0 is the other way about (jb, 28 Dec 2026: "4ft
+  //              from the int perimeter wall and just the crushed stone in
+  //              the middle"), and the section then draws the stone
   //   footing    the wing laid out from the footing's outside edge, reachFt
   //              long, its top falling slopeInPerFt every foot away
   //   wall       up the outside face of the concrete, footing to top of pour
@@ -4290,6 +4299,8 @@ if (!window.DraftCutView) {
     wall: Object.freeze({ layers: 1, layerIn: 2 }),
   });
   const RIGID_GAP_FT = 4;
+  // The spec's bed under a basement slab: MIN 4" CRUSHED STONE.
+  const RIGID_STONE_IN = 4;
   const rigidNum = (v, lo, hi, d) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
@@ -4304,7 +4315,12 @@ if (!window.DraftCutView) {
       const out = { id: String(r.id || `rigid-${kind}`), kind,
         layers: Math.round(rigidNum(r.layers, 1, 6, d.layers)),
         layerIn: rigidNum(r.layerIn, 0.25, 6, d.layerIn) };
-      if (kind === 'underslab') out.gapFt = rigidNum(r.gapFt, 0, 20, d.gapFt);
+      if (kind === 'underslab') {
+        out.gapFt = rigidNum(r.gapFt, 0, 20, d.gapFt);
+        const strip = rigidNum(r.stripFt, 0, 20, 0);
+        // ONE OR THE OTHER: a strip at the walls has no gap at the walls.
+        if (strip > 0) { out.stripFt = strip; out.gapFt = 0; }
+      }
       if (kind === 'footing') {
         out.reachFt = rigidNum(r.reachFt, 0.5, 12, d.reachFt);
         out.slopeInPerFt = rigidNum(r.slopeInPerFt, 0, 3, d.slopeInPerFt);
@@ -4347,6 +4363,39 @@ if (!window.DraftCutView) {
     ctx.strokeStyle = hot ? selectColor : ink;
     ctx.lineWidth = hot ? 2 : 1;
     ctx.stroke();
+    ctx.restore();
+  };
+
+  // CRUSHED STONE under the slab: small open stones, packed in rows, set by
+  // the drawing's feet so they stay put while the page zooms and pans.
+  const paintSlabStone = (ctx, q, X, Y, pxPerFt, ink, ground) => {
+    const us = q.map(p => p.u), es = q.map(p => p.e);
+    const u0 = Math.min(...us), u1 = Math.max(...us), e0 = Math.min(...es), e1 = Math.max(...es);
+    const x = X(u0), y = Y(e1), wid = (u1 - u0) * pxPerFt, hgt = (e1 - e0) * pxPerFt;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.fillStyle = ground;
+    ctx.fillRect(x, y, wid, hgt);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(x, y, wid, hgt); ctx.clip();
+    ctx.strokeStyle = ink; ctx.lineWidth = 0.6; ctx.globalAlpha = 0.7;
+    const step = 2 / 12;
+    if (step * pxPerFt >= 2) {
+      ctx.beginPath();
+      for (let row = 0; row * step < e1 - e0; row += 1) {
+        for (let i = Math.floor(u0 / step) - 1; i * step <= u1 + step; i += 1) {
+          const j = (((i * 7 + row * 3) % 5) + 5) % 5;
+          const r = (0.055 + j * 0.006) * pxPerFt;
+          const cx = X((i + (row % 2 ? 0.5 : 0) + (j - 2) * 0.05) * step), cy = Y(e1 - (row + 0.5) * step);
+          ctx.moveTo(cx + r, cy);
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+    ctx.strokeStyle = ink; ctx.lineWidth = 0.8;
+    ctx.strokeRect(x, y, wid, hgt);
     ctx.restore();
   };
 
@@ -4724,6 +4773,7 @@ if (!window.DraftCutView) {
     };
     const sectionTileSays = [];
     const sectionStepPonies = [];
+    const sectionLadders = [];
     // Each house foundation wall the cut crosses, standing on its footing:
     // where the RIGID INSULATION on its outside goes (paintRigidAtFoundation).
     const rigidSites = [];
@@ -4743,6 +4793,10 @@ if (!window.DraftCutView) {
       const plateTop = c.garage ? garageBearing(env, fdn, c.garage) : fdn.wallTop;
       const plateFt = buck == null ? plateTop - top : 0;
       const sill = plateFt > SAME_POINT_FT && plateFt < 0.5;
+      // A PT LADDER IS CAST IN: the pour comes up between its two members to
+      // the top of them (jb, 28 Dec 2026, on S2: "there is a little blank
+      // spot that should fill in with concrete"). A sill plate sits on it.
+      const pourTop = sill && foundationHoldDownFt(env, c.wall, c.garage) > plateFt ? plateTop : top;
       const base = fdn.wallBottom + c.wall.baseHeight;
       if (!c.garage && bearsOnFooting(c.wall)) rigidSites.push({ c, base, top });
       ctx.fillStyle = weight(C.concrete, 0.5);
@@ -4769,7 +4823,7 @@ if (!window.DraftCutView) {
         const lineTop = sill ? plateTop : top;
         ctx.fillRect(x, Y(lineTop), cx - x, (lineTop - slabTop) * pxPerFt);
         ctx.fillRect(cx + cwid, Y(lineTop), x + wid - cx - cwid, (lineTop - slabTop) * pxPerFt);
-        ctx.fillRect(cx, Y(top), cwid, (top - slabTop) * pxPerFt);
+        ctx.fillRect(cx, Y(pourTop), cwid, (pourTop - slabTop) * pxPerFt);
         // The lining's slices only; the pour's are laid below in one go.
         ctx.save();
         ctx.beginPath();
@@ -4783,8 +4837,8 @@ if (!window.DraftCutView) {
         ctx.save();
         // The pour's hatch is laid top to footing in one go, so no seam
         // shows in it at the slab (jb, 22 Nov 2026).
-        ctx.beginPath(); ctx.rect(cx, Y(top), cwid, (top - base) * pxPerFt); ctx.clip();
-        sectionSlices(ctx, X, Y, pxPerFt, c, top, base, C);
+        ctx.beginPath(); ctx.rect(cx, Y(pourTop), cwid, (pourTop - base) * pxPerFt); ctx.clip();
+        sectionSlices(ctx, X, Y, pxPerFt, c, pourTop, base, C);
         ctx.restore();
         // ── ONE POUR, NO LINE ACROSS IT AT THE SLAB ─────────────────────
         //
@@ -4805,11 +4859,11 @@ if (!window.DraftCutView) {
         const wLo = c.u - c.width / 2, wHi = c.u + c.width / 2;
         box(wLo, span.lo, lineTop, slabTop);
         box(span.hi, wHi, lineTop, slabTop);
-        box(span.lo, span.hi, top, base);
+        box(span.lo, span.hi, pourTop, base);
       } else {
-        ctx.fillRect(x, Y(top), wid, (top - base) * pxPerFt);
-        sectionSlices(ctx, X, Y, pxPerFt, c, top, base, C);
-        ctx.strokeRect(x, Y(top), wid, (top - base) * pxPerFt);
+        ctx.fillRect(x, Y(pourTop), wid, (pourTop - base) * pxPerFt);
+        sectionSlices(ctx, X, Y, pxPerFt, c, pourTop, base, C);
+        ctx.strokeRect(x, Y(pourTop), wid, (pourTop - base) * pxPerFt);
       }
       // ── THE SILL PLATE ON THE CONCRETE (jb, 26 Nov 2026) ─────────────
       //
@@ -4841,6 +4895,9 @@ if (!window.DraftCutView) {
           ctx.beginPath();
           ctx.moveTo(pLo, Y(plateTop)); ctx.lineTo(pLo + pWid, Y(plateTop));
           ctx.stroke();
+          // The band between the members, over the old top of concrete.
+          sectionLadders.push({ id: c.wall.id, px: [X(span.lo + memberFt), Y(plateTop),
+            (span.hi - span.lo - 2 * memberFt) * pxPerFt, plateFt * pxPerFt] });
         } else {
           ctx.fillRect(pLo, Y(plateTop), pWid, plateFt * pxPerFt);
           ctx.strokeRect(pLo, Y(plateTop), pWid, plateFt * pxPerFt);
@@ -4940,6 +4997,7 @@ if (!window.DraftCutView) {
       }
     });
     if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-step-ponies', JSON.stringify(sectionStepPonies));
+    if (ctx.canvas && ctx.canvas.setAttribute) ctx.canvas.setAttribute('data-section-ladders', JSON.stringify(sectionLadders));
     // ── A WINDOW IN THE CONCRETE (jb, 2 Dec 2026) ─────────────────────────
     //
     // The section cut every foundation wall solid, window or no. Where the
@@ -5127,7 +5185,7 @@ if (!window.DraftCutView) {
       const ground = C.ground;
       recs.forEach(r => {
         const t = r.layerIn / 12, hot = held === r.kind;
-        const pieces = [];
+        const pieces = [], stones = [];
         if (r.kind === 'underslab') {
           const topE = fdn.slabTop - fdn.slabIn / 12;
           fdnSpans.forEach(span0 => {
@@ -5153,10 +5211,25 @@ if (!window.DraftCutView) {
             const gap = r.gapFt > 0 ? r.gapFt : 0;
             const lo = Math.max(edgeLo, face.lo + gap), hi = Math.min(edgeHi, face.hi - gap);
             if (hi - lo <= 0.05) return;
-            for (let i = 0; i < r.layers; i += 1) {
-              const a = topE - i * t, b = topE - (i + 1) * t;
-              pieces.push([{ u: lo, e: a }, { u: hi, e: a }, { u: hi, e: b }, { u: lo, e: b }]);
+            const box = (u0, u1, a, b) => [{ u: u0, e: a }, { u: u1, e: a }, { u: u1, e: b }, { u: u0, e: b }];
+            // THE STRIP, measured as the gap is: 4 ft in from the inside face
+            // of each wall the cut crosses, wherever along the house it is
+            // taken. A cut near an end wall is over board the whole way in
+            // fact, but drawn so it reads as a slab insulated right across --
+            // the section says what is typical, the plan's dotted line where.
+            let runs = [[lo, hi]];
+            if (r.stripFt > 0) {
+              const inLo = face.lo + r.stripFt, inHi = face.hi - r.stripFt;
+              if (inHi - inLo > 0.05) runs = [[lo, inLo], [inHi, hi]].filter(([p, q]) => q - p > 0.05);
+              // ONE BED OF STONE from the slab down to 4" under the boards,
+              // which are drawn over it: no line where the strip stops (jb,
+              // 28 Dec 2026: "the crushed stone hatch should be clean
+              // without that line").
+              stones.push(box(lo, hi, topE, topE - r.layers * t - RIGID_STONE_IN / 12));
             }
+            runs.forEach(([u0, u1]) => {
+              for (let i = 0; i < r.layers; i += 1) pieces.push(box(u0, u1, topE - i * t, topE - (i + 1) * t));
+            });
           });
         } else {
           rigidSites.forEach(site => {
@@ -5183,6 +5256,10 @@ if (!window.DraftCutView) {
             }
           });
         }
+        stones.forEach(q => {
+          paintSlabStone(ctx, q, X, Y, pxPerFt, INK, ground);
+          said.push({ kind: 'stone', q: q.map(p => ({ u: Number(p.u.toFixed(4)), e: Number(p.e.toFixed(4)) })) });
+        });
         pieces.forEach(q => {
           paintRigidPiece(ctx, q, X, Y, INK, ground, hot, (opts && opts.selectColor) || '#2f6fd6');
           const xs = q.map(p => X(p.u)), ys = q.map(p => Y(p.e));

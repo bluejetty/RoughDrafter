@@ -194,13 +194,20 @@
     const pif = Number(drawing?.dimScales?.[levelId]);
     return pif > 0 ? pif : null;
   };
+  // A DETAIL READS THE SCALE ON ITS OWN CARD (jb, 27 Dec 2026: the size "that
+  // will be shown on the layout"): that is the scale it lands on a sheet at,
+  // so at 1/4" its dimensions and notes stood twice too big on a 1/2" detail.
+  const detailPif = levelId => {
+    if (isCutScaleKey(levelId) || typeof isDetailsFile !== 'function' || !isDetailsFile()) return null;
+    return Number(levelId) === Number(activeLevelId()) ? activeDetail()?.card.scale || null : null;
+  };
   // THE SITE READS 1" = 30' WHEN NOTHING SAYS OTHERWISE, the sheet set's own
   // site scale: at 1/4" = 1' its rows would stand a foot and a half off the
   // lot. It is also the scale the site's dimension ROWS are laid out at here
   // (Movie, 26 Oct: "locked in the position and size that they will be
   // displayed on paper"): DIM SCALE, else the site sheet's viewport.
   const dimScalePif = (levelId = activeLevelId()) =>
-    dimOwnPif(levelId) || dimLayoutPif(levelId)
+    dimOwnPif(levelId) || detailPif(levelId) || dimLayoutPif(levelId)
     || (!isCutScaleKey(levelId) && Number(levelId) === SITE_LEVEL_ID ? (window.DraftLayoutPlan?.SITE_DIM_DEFAULT_PIF || 1 / 30) : DIM_TEXT_DEFAULT_PIF);
   // The key the SCALE pick works on: the elevation or section on screen, else the level.
   const scaleKeyHere = () => {
@@ -1994,8 +2001,8 @@
     if (pick) {
       const id = scaleKeyHere();
       const own = dimOwnPif(id);
-      const sheet = dimLayoutPif(id);
-      pick.options[0].textContent = `SCALE: ${sheet ? 'LAYOUT' : 'DEFAULT'} ${dimScaleLabel(sheet || DIM_TEXT_DEFAULT_PIF)}`;
+      const detail = detailPif(id), sheet = detail || dimLayoutPif(id);
+      pick.options[0].textContent = `SCALE: ${detail ? 'DETAIL' : sheet ? 'LAYOUT' : 'DEFAULT'} ${dimScaleLabel(sheet || DIM_TEXT_DEFAULT_PIF)}`;
       const match = own && DIM_SCALE_CHOICES.find(([, pif]) => Math.abs(pif - own) < 1e-9);
       pick.value = match ? String(match[1]) : '';
     }
@@ -2692,7 +2699,7 @@
     if (syncDragLength) syncDragLength();
     // REGISTRATION's box, outside the timed paint body: it is DOM, not ink.
     paintRegistration();
-    // THE RIGID KEY is up on a SECTION only (model/40).
+    // THE RIGID KEY is up on a SECTION and on FOUNDATION (model/40).
     if (window.ModelRigid) window.ModelRigid.sync();
     sealDrawnChain();
     // THE RAILS' FOOTPRINT, read outside the timed paint body too. Reading it
@@ -2796,7 +2803,8 @@
             // DRAFTING TOOLS open, the left rail. Handed the corner that is
             // actually open instead; the drawing's own fit is not moved.
             titleAt: elevTitleAt(rails),
-            selectedMark: elevSelected,
+            // One held, or several picked (model/43, loaded after the first paint).
+            selectedMark: typeof elevPickIds === 'function' ? elevPickIds() : elevSelected,
             // PHOTOS UNDER (OR OVER) THIS VIEW (jb, 7 Dec 2026), and the one
             // in hand for MOVE drawn boxed.
             elevationPhotos: elevationPhotos(),
@@ -2838,8 +2846,11 @@
         // line neon), over everything the view drew.
         if (typeof paintElevSnap === 'function') paintElevSnap();
         if (typeof paintElevDimNode === 'function') paintElevDimNode();
+        // THE BOX in hand on the view (model/43).
+        if (typeof paintElevBox === 'function') paintElevBox();
         // The held note's size handles (model/13), over the view.
         if (typeof elevNoteSizeHandles === 'function') paintNoteSizeHandles(ctx, elevNoteSizeHandles(), skin['draw-selected'], skin['surface-page']);
+        if (typeof elevHeldNoteTip === 'function') paintNoteTipHandle(ctx, elevHeldNoteTip(), skin['draw-selected'], skin['surface-page']);
         // A PICKED SIGN's box on the elevation (model/36).
         window.ModelSigns?.paintElevation(ctx);
 
@@ -3409,7 +3420,7 @@
       button.disabled = !levelStepTarget(direction);
     });
     if (copyButton) {
-      copyButton.hidden = !selection.length || !!activeCut() || modalUp();
+      copyButton.hidden = !(activeCut() ? (typeof elevPicks === 'function' ? elevPicks() : []) : selection).length || modalUp();
     }
     if (pasteButton) {
       // PASTE ASKS WHAT IS HELD, NOT WHAT IS SELECTED -- the two are different
@@ -3418,8 +3429,8 @@
       // selection, because a selection is a fact about one workspace) and
       // pastes. If PASTE read the selection it would be dead exactly when it
       // is wanted.
-      pasteButton.hidden = !held.length || !!activeCut() || modalUp();
-      const stack = !pasteButton.hidden && heldHasStack();
+      pasteButton.hidden = !(activeCut() ? (typeof elevClip === 'object' ? elevClip.marks : []) : held).length || modalUp();
+      const stack = !pasteButton.hidden && !activeCut() && heldHasStack();
       pasteButton.textContent = stack ? 'PASTE ALL LEVELS' : 'PASTE';
       if (pasteLevelButton) pasteLevelButton.hidden = !stack;
     }

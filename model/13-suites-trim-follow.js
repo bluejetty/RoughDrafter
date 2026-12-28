@@ -508,8 +508,9 @@
     const one = far(pair[0]), two = far(pair[1]);
     const joined = { id: newMarkId(), cut: pair[0].cut, kind: 'dim',
       a: { ...one.p }, b: { ...two.p }, la: { ...one.l }, lb: { ...two.l },
-      // Both at one TEXT size: the joined one keeps it.
-      ...(pair[0].textSize && pair[0].textSize === pair[1].textSize ? { textSize: pair[0].textSize } : {}),
+      // Both at one TEXT, TICKS or LINES size: the joined one keeps it.
+      ...Object.fromEntries(['textSize', 'tickSize', 'lineLen']
+        .filter(key => pair[0][key] && pair[0][key] === pair[1][key]).map(key => [key, pair[0][key]])),
       ...(pair[0].textFlip && pair[1].textFlip ? { textFlip: true } : {}) };
     const removed = pair.map(item => ({ item, index: list.indexOf(item) }));
     removed.slice().sort((p, q) => q.index - p.index).forEach(({ index }) => list.splice(index, 1));
@@ -962,6 +963,8 @@
     // wall and up and down (jb, 17 Dec 2026: "allow it to be selected and
     // moved on the plan and elevation views both").
     if (activeTool === RESTING_TOOL && !e.shiftKey && window.ModelSigns?.elevPress(e, raw, cut)) return true;
+    // SEVERAL AT ONCE (jb, 28 Dec 2026), model/43: SHIFT or ASSEMBLY adds.
+    if (elevAddPress(cx, cy, e)) return true;
     if (activeTool === 'snapshot') {
       if (!elevSnapStart) {
         elevSnapStart = raw;
@@ -1091,6 +1094,8 @@
         }
       }
       if (elevTagSelected) { elevTagSelected = null; showElevMarkProps(); paint(); }
+      // A JOINED LOT, or one of several picked, goes as one (model/43).
+      if (elevPackPress(cx, cy, e)) { elevDimNode = null; return true; }
       // THE POINT WHERE TWO DIMENSIONS MEET, right on its tick (jb, 13 Dec
       // 2026): held for DELETE to take out.
       const node = elevDimNodeAt(cx, cy);
@@ -1119,6 +1124,12 @@
       // THE HELD NOTE'S SIZE HANDLES (jb, 21 Dec 2026), as on a plan note.
       const sizing = elevNoteSizeStart(cx, cy, e);
       if (sizing) return true;
+      // ITS POINTER'S END, a little way round it as on a plan note.
+      const heldTip = elevHeldNoteTip();
+      if (heldTip && Math.hypot(heldTip.x - cx, heldTip.y - cy) <= NOTE_TIP_GRAB_PX) {
+        elevNoteDragStart(elevHeldNotePlate().m, e);
+        return true;
+      }
       const hit = elevMarkAt(cx, cy);
       // A STAIR ON A SECTION (jb, 13 Dec 2026: "can we select the stairs in
       // the elevation/sections and then press the OBJ PROP and change
@@ -1173,7 +1184,7 @@
   // THE PANEL FOR A HELD SHAPE: its HATCH and LINETYPE (model/15).
   const showElevMarkProps = () => {
     // HELD RIGID INSULATION: layers, each, total, gap / reach / slope (model/40).
-    if (window.ModelRigid && window.ModelRigid.held() && activeCut() && window.ModelProps) {
+    if (window.ModelRigid && window.ModelRigid.held() && window.ModelRigid.here() && window.ModelProps) {
       window.ModelProps.set('RIGID INSULATION', window.ModelRigid.panel());
       selectionPanelUp = true;
       if (typeof renderObjProp === 'function') renderObjProp();
@@ -1190,6 +1201,13 @@
     // A HELD HEADROOM DIMENSION: what it reads, and DELETE (model/15).
     if (elevHeadroomHeld != null && activeCut() && typeof elevHeadroomPropsNode === 'function' && window.ModelProps) {
       window.ModelProps.set('HEADROOM DIMENSION', elevHeadroomPropsNode(String(elevHeadroomHeld)));
+      selectionPanelUp = true;
+      if (typeof renderObjProp === 'function') renderObjProp();
+      return;
+    }
+    const several = activeCut() ? elevPicksPanel() : null;
+    if (several && window.ModelProps) {
+      window.ModelProps.set(several.title, several.node);
       selectionPanelUp = true;
       if (typeof renderObjProp === 'function') renderObjProp();
       return;
@@ -1381,10 +1399,15 @@
   // A HELD VIEW NOTE'S BOX SIZED BY ITS HANDLES (jb, 21 Dec 2026): the plan
   // note's handles and rule (model/01 noteSizeTo), the text point in u/e.
   const elevHeldNotePlate = () => {
-    if (!elevSelected) return null;
+    if (!elevSelected || (typeof elevPicks === 'function' && elevPicks().length > 1)) return null;
     const m = (drawing?.elevationMarks || []).find(x => x.id === elevSelected);
     const plate = m && m.kind === 'note' ? elevNotePlates.find(p => p.id === m.id) : null;
     return plate && plate.box ? { m, plate } : null;
+  };
+  // Its pointer's end on the glass, for the handle there and its grab.
+  const elevHeldNoteTip = () => {
+    const held = elevHeldNotePlate();
+    return held && held.m.tip ? elevPx(held.m.tip) : null;
   };
   const elevNoteSizeHandles = () => {
     const held = elevHeldNotePlate();
@@ -1419,7 +1442,7 @@
     const grab = elevAt(cx, cy);
     if (!grab) return;
     const tip = m.tip ? elevPx(m.tip) : null;
-    const part = tip && Math.hypot(tip.x - cx, tip.y - cy) <= 8 ? 'tip' : 'text';
+    const part = tip && Math.hypot(tip.x - cx, tip.y - cy) <= NOTE_TIP_GRAB_PX ? 'tip' : 'text';
     elevNoteDrag = { m, part, grab, at: { ...m.at }, tip: m.tip ? { ...m.tip } : null, before: elevNoteBefore(m),
       sx: e.clientX, sy: e.clientY, moved: false };
   };
@@ -1749,6 +1772,7 @@
     paint();
   };
   const deleteElevMark = () => {
+    if (elevDeletePicks()) return;
     const list = elevMarks();
     const index = list.findIndex(m => m.id === elevSelected);
     elevSelected = null;
@@ -5257,7 +5281,9 @@
     // A SELECTED FLIGHT'S CORNER rings cyan the same way (stairCornerAt).
     const g = armed ? suiteGrabAt(traceMoving.underlay, at)
       : holograms().filter(h => !holoOut(h)).map(h => suiteGrabAt(h, at)).find(Boolean)
-        || selection.filter(e => e.type === 'stair').map(e => stairCornerAt(e.item, at)).find(Boolean);
+        || selection.filter(e => e.type === 'stair').map(e => stairCornerAt(e.item, at)).find(Boolean)
+        // A picked note's pointer end the same.
+        || (pickedNotePartAt(at) === 'tip' ? pickedPointerNote().anchor : null);
     const key = g ? `${g.x},${g.z}` : '';
     if (key !== suiteHoverKey) { suiteHoverKey = key; requestAnimationFrame(() => paint()); }
   });

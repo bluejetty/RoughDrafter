@@ -320,6 +320,16 @@ if (!window.DraftDrawingFormat) {
     'A-DIMS-OVR', 'A-DIMS-EXT', 'A-DIMS-INT', 'A-DIMS-FENS', 'A-DIMS-COLS', 'A-DIMS-HAND',
   ]);
 
+  // A DIMENSION'S OWN TICKS SIZE AND POINTING LINES' LENGTH (jb, 27 Dec
+  // 2026), a plan's or a view's: a quarter to four times, kept when not 1.
+  const dimensionParts = dimension => {
+    const out = {};
+    ['tickSize', 'lineLen'].forEach(key => {
+      const n = Number(dimension?.[key]);
+      if (Number.isFinite(n) && n >= 0.25 && n <= 4 && n !== 1) out[key] = n;
+    });
+    return out;
+  };
   const dimensions = (rawDimensions, levelIds, env = {}) => {
     const seen = new Set();
     const raw = Array.isArray(rawDimensions) ? rawDimensions : [];
@@ -423,6 +433,7 @@ if (!window.DraftDrawingFormat) {
         ...(endRef ? { endRef } : {}),
         ...(textAt ? { textAt } : {}),
         ...(textSize ? { textSize } : {}),
+        ...dimensionParts(dimension),
         ...(words ? { text: words } : {}),
         // A FLOOR LAYOUT'S OWN BEAM ROW (jb, 15 Dec 2026): the string it lays
         // for the beam holding it up, filed on its own sheet.
@@ -1655,6 +1666,9 @@ if (!window.DraftDrawingFormat) {
         id: String(shape?.id || '').trim(),
         points,
         levelId: shapeLevelId,
+        // THE PLAN IT WAS DRAWN ON (jb, 28 Dec 2026). Absent on an area saved
+        // before areas were filed, and on a level with one drawing.
+        ...(['plan', 'floor', 'foundation'].includes(shape?.view) ? { view: shape.view } : {}),
         sourceLevelId: levelId(shape?.sourceLevelId, levelIds),
         flooring: shapeFlooring,
         // A SECONDARY SUITE'S OUTLINE (Movie, 1 Oct: "the user will need to
@@ -2636,6 +2650,9 @@ if (!window.DraftDrawingFormat) {
       return Number.isFinite(u) && Number.isFinite(e) ? { u, e } : null;
     };
     const seen = new Set();
+    // JOINED WITH OTHERS ON ITS VIEW (jb, 28 Dec 2026, MODEL model/43): the
+    // lot's name, kept only on a mark that has one.
+    const joined = m => (/^[\w-]{1,40}$/.test(String(m?.group ?? '')) ? { group: String(m.group) } : {});
     return (Array.isArray(raw) ? raw : []).map(m => {
       const id = String(m?.id ?? '').trim();
       const cut = String(m?.cut ?? '').trim();
@@ -2647,7 +2664,7 @@ if (!window.DraftDrawingFormat) {
         // ITS WEIGHT, STYLE, ARROWS AND COLOUR (jb, 19 Nov: "can we show the
         // LINE OBJ / PROP in the elevations too"): the plan line's own four
         // fields, kept by the plan line's own rule.
-        return { id, cut, kind: 'line', a, b, ...lineStyleFields(m) };
+        return { id, cut, ...joined(m), kind: 'line', a, b, ...lineStyleFields(m) };
       }
       if (m?.kind === 'note') {
         const at = pt(m.at);
@@ -2665,7 +2682,7 @@ if (!window.DraftDrawingFormat) {
         // CAPS, the leader's line, Ctrl+B / I / U. A note without `body` is
         // one from before, and keeps its one plain line.
         const box = typeof m.body === 'string' && m.body.trim() ? noteBoxFields(m) : {};
-        return { id, cut, kind: 'note', at, text, ...(tip ? { tip } : {}), ...end, ...box };
+        return { id, cut, ...joined(m), kind: 'note', at, text, ...(tip ? { tip } : {}), ...end, ...box };
       }
       // A SHAPE AND A DIMENSION drawn over the view (jb, 14 Nov 2026: "allow
       // the AREA / SHAPE and dimension commands to work on those pages too so
@@ -2677,7 +2694,7 @@ if (!window.DraftDrawingFormat) {
         const points = (Array.isArray(m.points) ? m.points : []).map(pt).filter(Boolean);
         if (points.length < 3) return null;
         seen.add(id);
-        return { id, cut, kind: 'shape', points,
+        return { id, cut, ...joined(m), kind: 'shape', points,
           ...(SHAPE_HATCH_IDS.includes(String(m.hatch ?? '')) ? { hatch: String(m.hatch) } : {}),
           ...shapeHatchColor(m.hatchColor),
           ...shapeHatchScale(m.hatchScale),
@@ -2700,7 +2717,7 @@ if (!window.DraftDrawingFormat) {
         const ts = Number(m.textSize);
         const textSize = Number.isFinite(ts) && ts >= 0.25 && ts <= 4 && Math.abs(ts - 1) > 1e-6
           ? { textSize: ts } : {};
-        return { id, cut, kind: 'dim', a, b, la, lb, ...textAt, ...textSize,
+        return { id, cut, ...joined(m), kind: 'dim', a, b, la, lb, ...textAt, ...textSize, ...dimensionParts(m),
           ...(m.textFlip === true ? { textFlip: true } : {}), ...(words ? { text: words } : {}) };
       }
       return null;
@@ -3393,7 +3410,7 @@ if (!window.DraftDrawingFormat) {
   // A CATEGORY the drafter made with + CATEGORY is kept as he typed it
   // (upper case), so the three are a starting list, not a fence.
   const DETAIL_CATEGORIES = Object.freeze(['FOUNDATION', 'FRAMING', 'SITE']);
-  const DETAIL_SCALES = Object.freeze([3, 1.5, 1, 0.75, 0.5]);
+  const DETAIL_SCALES = Object.freeze([3, 1.5, 1, 0.75, 0.5, 0.375, 0.25]);
   const DETAIL_FRAME_MIN_FT = 0.5;
   const DETAIL_FRAME_MAX_FT = 40;
   const DETAIL_DEFAULTS = Object.freeze({
@@ -3420,6 +3437,12 @@ if (!window.DraftDrawingFormat) {
       frameW: detailFrameFt(card.frameW, DETAIL_DEFAULTS.frameW),
       frameH: detailFrameFt(card.frameH, DETAIL_DEFAULTS.frameH),
       scale: DETAIL_SCALES.includes(Number(card.scale)) ? Number(card.scale) : DETAIL_DEFAULTS.scale,
+      // THE WORDS UNDER ITS TITLE (jb, 27 Dec 2026: "i need to allow the note
+      // under the detail line to be edited and extra lines to be added
+      // below"): `scaleLine` stands in for the SCALE line, `titleLines` go
+      // under it. Absent, the title reads as it always has.
+      ...(String(card.scaleLine || '').trim() ? { scaleLine: String(card.scaleLine).replace(/\s+/g, ' ').trim().slice(0, 200) } : {}),
+      ...(String(card.titleLines || '').trim() ? { titleLines: String(card.titleLines).replace(/\r\n?/g, '\n').replace(/\s+$/, '').slice(0, 2000) } : {}),
       ...(card.favourite === true ? { favourite: true } : {}),
       // CROPPED TO THE FRAME (jb, 21 Nov 2026: "just hide the outside part
       // ... and can still adjust it later"): what lies outside the frame is
@@ -3428,6 +3451,24 @@ if (!window.DraftDrawingFormat) {
       ...(card.crop === true ? { crop: true } : {}),
       ...(typeof card.changed === 'string' && card.changed ? { changed: card.changed.slice(0, 40) } : {}),
     };
+  };
+
+  // WHAT IS WRITTEN UNDER A DETAIL'S TITLE, line by line, for MODEL and the
+  // sheet both: the scale line (or the words typed for it), then the extra
+  // lines, each broken at a space to fit `width` as `measure` reads it.
+  const detailTitleRows = (card, scaleText, measure, width) => {
+    const rows = [];
+    const put = text => {
+      let row = '';
+      text.split(' ').forEach(word => {
+        const next = row ? `${row} ${word}` : word;
+        if (row && measure(next) > width) { rows.push(row); row = word; } else row = next;
+      });
+      rows.push(row);
+    };
+    put(card?.scaleLine || scaleText);
+    if (card?.titleLines) card.titleLines.split('\n').forEach(line => put(line.trim()));
+    return rows;
   };
 
   // THE FIRST AUTO-DIMENSION OFFSET — the gap between the plan and the closest
@@ -3855,6 +3896,20 @@ if (!window.DraftDrawingFormat) {
       ? boneyardShelves(drawing.boneyardShelves).filter(shelf => shelf.detail).map(shelf => shelf.id) : []);
     return { levelIds, cutIds, detailShelfIds };
   };
+  // THE LINE ROUND A LIBRARY DETAIL ON A SHEET (jb, 27 Dec 2026: "if we could
+  // put it BLACK DOTTED, i probably would just leave it like that or maybe
+  // [edit] it a bit"). Only what differs from the plain one -- fine, dashed,
+  // black, on -- is written, so an untouched detail carries no key.
+  const cleanFrameLine = raw => {
+    if (!raw || typeof raw !== 'object') return null;
+    const style = oneOf(raw.style, ['solid', 'dotdash', 'dotted'], null);
+    const weight = [1, 3, 4, 5, 6].includes(Number(raw.weight)) ? Number(raw.weight) : null;
+    const hex = String(raw.color ?? '').trim().toLowerCase();
+    const color = /^#[0-9a-f]{6}$/.test(hex) && hex !== '#000000' ? hex : null;
+    const out = { ...(raw.off === true ? { off: true } : {}), ...(style ? { style } : {}),
+      ...(weight ? { weight } : {}), ...(color ? { color } : {}) };
+    return Object.keys(out).length ? out : null;
+  };
   const layout = (raw, hostLevelIds, hostCutIds = new Set()) => {
     const seen = new Set();
     const sources = layoutSources(raw?.sources);
@@ -3974,7 +4029,8 @@ if (!window.DraftDrawingFormat) {
         const shelfId = Number(viewport?.shelfId);
         if (!refs || !Number.isInteger(shelfId) || !refs.detailShelfIds.has(shelfId)) return null;
         seen.add(id);
-        return { ...base, shelfId };
+        const frameLine = cleanFrameLine(viewport?.frameLine);
+        return { ...base, shelfId, ...(frameLine ? { frameLine } : {}) };
       }
       // A 3D VIEW (jb, 27 Nov 2026: "the user can put them in Construction
       // plans too"): the house as the 3D viewer draws it from the camera
@@ -4330,6 +4386,7 @@ if (!window.DraftDrawingFormat) {
     projectFolderName,
     checkEnvelope,
     cleanTextSize,
+    cleanFrameLine,
     point,
     levelId,
     levels,
@@ -4417,6 +4474,7 @@ if (!window.DraftDrawingFormat) {
     DETAIL_SCALES,
     DETAIL_DEFAULTS,
     detailCard,
+    detailTitleRows,
     BUILD_TYPES,
     CASEMENT_TYPES,
     OPENING_MATERIALS,

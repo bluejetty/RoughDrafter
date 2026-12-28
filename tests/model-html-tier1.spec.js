@@ -746,7 +746,7 @@ test.describe('MODEL.html tier 1', () => {
       // The DETAILS LIBRARY (jb, 19 Nov): a file of small 2D details, each
       // shelf one detail with its card and frame.
       './model/21-details-library.js',
-      // The DETAILS tab on a house (jb, 20 Nov): a library loaded into the
+      // The DETAILS panel on a house (jb, 20 Nov): a library loaded into the
       // house's own file, searched, put on sheets, edited and fed snapshots.
       './model/22-details-strip.js',
       // SAVE ONLINE / OPEN ONLINE (jb, 28 Nov): the drawing to the house's
@@ -788,6 +788,8 @@ test.describe('MODEL.html tier 1', () => {
       './model/41-leave-copy.js',
       // WHERE A COPIED ELEVATOR, SIGN, WELL, DECK STAIR OR HOLE LANDS (jb, 25 Dec 2026).
       './model/42-paste-hosted.js',
+      // SEVERAL MARKS ON A VIEW: PICK, JOIN, COPY (jb, 28 Dec 2026).
+      './model/43-view-picks.js',
       // traffic-counter.js is the app's one deliberate off-site voice, and it
       // has been on every other page since it was written -- index, PROJECT,
       // SETTINGS, STANDARDS, SPECS, both DC pages. This page carried the SLOT

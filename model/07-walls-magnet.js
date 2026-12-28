@@ -1599,9 +1599,16 @@
   // line, and the nearest meeting within the inch is where the end goes: on
   // the line, at the run's own angle, which is what keeps the angle he
   // likes locked. A corner two runs share has no one angle, so none.
+  // A SNAP LIKE THE REST (jb, 28 Dec 2026, on a detail: "i turned off the
+  // snap, but seems like snaps are partially still on, i'm trying to move this
+  // point to halfway into the sheathing, but its pulling over to one side or
+  // the other"): SNAP off or Ctrl held it lets go, and zoomed in it reaches no
+  // further on the screen than any other catch.
   const INCH_JOIN_FT = 1 / 12;
   const runsAtVertex = vtx => [...walls(), ...lines()].filter(r => r.start === vtx || r.end === vtx);
   const inchJoin = (vtx, pt, segs) => {
+    if (!snapLive()) return null;
+    const reach = Math.min(INCH_JOIN_FT, SNAP_CEILING_PX / view.scale);
     const owners = runsAtVertex(vtx);
     if (owners.length !== 1 || !segs?.length) return null;
     const run = owners[0];
@@ -1620,7 +1627,7 @@
       if (s < -1e-6 || s > 1 + 1e-6) return;
       const X = { x: P.x + ex * s, z: P.z + ez * s };
       const d = Math.hypot(X.x - pt.x, X.z - pt.z);
-      if (d <= INCH_JOIN_FT && (!best || d < best.d)) best = { d, pt: X, seg };
+      if (d <= reach && (!best || d < best.d)) best = { d, pt: X, seg };
     });
     return best;
   };
@@ -2778,6 +2785,12 @@
   // with no views. Borrowing the wall rule sent every line drawn on a
   // layout to the walls plan, where the layout never shows it.
   const lineHomeView = viewId => viewId || 'plan';
+  // AN AREA IS FILED ON THE PLAN IT WAS DRAWN ON (jb, 28 Dec 2026: "the hatch
+  // isn't showing on the PDF but was there"). It carried no view, so one drawn
+  // on FOUNDATION printed on the BASEMENT sheet. ELECTRIC and STAIR carry no
+  // areas on paper, so one drawn there stays unfiled, as before.
+  const shapeViewField = (levelId, viewId) => (['plan', 'floor', 'foundation'].includes(viewId)
+    && window.DraftLayerViews.layerViewsForLevelId(levelId).some(v => v.id === viewId) ? { view: viewId } : {});
 
   // MODEL.dc.html:3224 `_newDrawingItemId`, and :5982 is why the counter must
   // be BUMPED rather than left to heal itself. The old page's load takes

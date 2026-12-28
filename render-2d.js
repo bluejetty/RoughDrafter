@@ -1291,6 +1291,56 @@ if (!window.DraftRender2D) {
     ctx.restore();
   };
 
+  // A LIBRARY DETAIL'S TITLE under its frame: the bubble, the name on its
+  // line, the scale and the lines typed under it. Every size is paper inches
+  // times `inchPx`, so LAYOUT and MODEL letter it alike (jb, 27 Dec 2026:
+  // "make it so the text on the bottom doesn't change when i zoom in and out
+  // ... it shows the size that will be shown on the layout"). `sheet` splits
+  // the bubble; MODEL, which has no sheet, leaves it out. `x` and `right` are
+  // the frame's dashed sides: the bubble hangs outside the left one, its right
+  // edge on it, and the line runs from there to the right one (jb, 28 Dec
+  // 2026). Gives back the box it filled.
+  const DETAIL_TITLE_IN = Object.freeze({ bubble: 0.24, gap: 0.12, name: 0.14, small: 0.112 });
+  function drawDetailTitle2D(ctx, { x, right, bottom, inchPx, ink, number, sheet, name, card, scaleText }) {
+    const T = DETAIL_TITLE_IN;
+    const r = T.bubble * inchPx, cx = x - r, cy = bottom + T.gap * inchPx + r;
+    const left = cx + r + 0.06 * inchPx;
+    const end = Math.max(right, cx + r + 1.6 * inchPx);
+    const split = sheet !== undefined && sheet !== null;
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.fillStyle = ink;
+    ctx.lineWidth = Math.max(0.75, inchPx / 96 * 1.2);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(split ? cx - r : cx + r, cy);
+    ctx.lineTo(end, cy);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 ${r * 0.8}px 'Barlow Condensed', sans-serif`;
+    ctx.fillText(String(number), cx, split ? cy - r * 0.45 : cy);
+    if (split) ctx.fillText(String(sheet), cx, cy + r * 0.48);
+    // THE NAME ON THE LINE, the scale and its lines under it.
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.font = `600 ${T.name * inchPx}px 'Barlow Condensed', sans-serif`;
+    // Only what is typed: no (TYP.) of our own on the end (jb, 28 Dec 2026:
+    // "i will add it in if i need the word 'TYP'").
+    ctx.fillText(name, left, cy - 0.03 * inchPx);
+    ctx.textBaseline = 'top';
+    ctx.font = `400 ${T.small * inchPx}px 'Barlow Condensed', sans-serif`;
+    const F = window.DraftDrawingFormat;
+    const rows = F && F.detailTitleRows
+      ? F.detailTitleRows(card, scaleText, text => ctx.measureText(text).width, end - left) : [scaleText];
+    rows.forEach((row, i) => ctx.fillText(row, left, cy + (0.03 + i * T.name) * inchPx));
+    ctx.restore();
+    return { x0: x - 2 * r, x1: end, y0: cy - r, y1: Math.max(cy + r, cy + (0.03 + rows.length * T.name) * inchPx) };
+  }
+
   // A SHAPE HATCH FOR ANY PAINTER that fills a ring of its own with one (jb,
   // 20 Dec 2026: the deck stair's concrete pad wears CONC, "transparent with
   // the hatch marks light grey", and "i can also adjust that hatch myself").
@@ -5223,8 +5273,11 @@ if (!window.DraftRender2D) {
     const color = options.preview ? env.colors.preview : options.selected ? env.colors.selected : env.colors.stroke;
     // ARCHICAD draws in the sheet's black (`colors.ink`), its lines grey.
     const ink = arch && !options.preview && !options.selected && env.colors.ink ? env.colors.ink : color;
+    // Its own TICKS size, and its pointing lines' LENGTH: each line keeps the
+    // end on the dimension line, and the end toward the work moves.
+    const tickK = dimensionPart2D(dimension, 'tickSize'), lineK = dimensionPart2D(dimension, 'lineLen');
     const arrow = (point, angle) => {
-      const size = 5 * k;
+      const size = 5 * k * tickK;
       ctx.beginPath();
       ctx.moveTo(point.x, point.y);
       ctx.lineTo(point.x + size * Math.cos(angle + 2.65), point.y + size * Math.sin(angle + 2.65));
@@ -5233,18 +5286,12 @@ if (!window.DraftRender2D) {
       ctx.fill();
     };
     ctx.save();
-    if (options.selected) {
-      ctx.strokeStyle = env.colors.selectedHalo;
-      ctx.lineWidth = 7 * k;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(da.x, da.y); ctx.lineTo(db.x, db.y);
-      ctx.stroke();
-      ctx.lineCap = 'butt';
-    }
+    // A PICKED DIMENSION IS THE SAME LINES IN BLUE (jb, 27 Dec 2026: "when it
+    // is selected it doens't make that thick blue line, make it maybe a blue
+    // line, but don't change thickness"): no halo, no weight of its own.
     ctx.strokeStyle = ink;
     ctx.fillStyle = ink;
-    ctx.lineWidth = (options.selected ? 2 : arch ? ARCHICAD_DIM.lineWidth : 1) * k;
+    ctx.lineWidth = (arch ? ARCHICAD_DIM.lineWidth : 1) * k;
     const baseAlpha = ctx.globalAlpha;
     if (arch && !options.selected) ctx.globalAlpha = baseAlpha * ARCHICAD_DIM.lineAlpha;
     // THE EXTENSION LINES STAND OFF WHAT THEY MEASURE (Movie, 17-18 Oct:
@@ -5258,7 +5305,8 @@ if (!window.DraftRender2D) {
       if (len <= gap) return null;
       return { x: from.x + (to.x - from.x) / len * gap, y: from.y + (to.y - from.y) / len * gap };
     };
-    const ea = startOff(a, da), eb = startOff(b, db);
+    const footOf = (foot, d) => (lineK === 1 ? foot : { x: d.x + (foot.x - d.x) * lineK, y: d.y + (foot.y - d.y) * lineK });
+    const ea = startOff(footOf(a, da), da), eb = startOff(footOf(b, db), db);
     // ARCHICAD's extension lines run a little past the dimension line.
     const pastOf = (e, d) => {
       if (!arch || !e) return d;
@@ -5276,10 +5324,10 @@ if (!window.DraftRender2D) {
     ctx.globalAlpha = baseAlpha;
     const angle = Math.atan2(db.y - da.y, db.x - da.x);
     if (arch) {
-      ctx.lineWidth = (options.selected ? 2.4 : ARCHICAD_DIM.tickWidth) * k;
-      drawDimTick2D(ctx, da, angle, ARCHICAD_DIM.tickHalf * k);
-      drawDimTick2D(ctx, db, angle, ARCHICAD_DIM.tickHalf * k);
-      ctx.lineWidth = (options.selected ? 2 : ARCHICAD_DIM.lineWidth) * k;
+      ctx.lineWidth = ARCHICAD_DIM.tickWidth * k * tickK;
+      drawDimTick2D(ctx, da, angle, ARCHICAD_DIM.tickHalf * k * tickK);
+      drawDimTick2D(ctx, db, angle, ARCHICAD_DIM.tickHalf * k * tickK);
+      ctx.lineWidth = ARCHICAD_DIM.lineWidth * k;
     } else {
       arrow(da, angle);
       arrow(db, angle + Math.PI);
@@ -5293,7 +5341,7 @@ if (!window.DraftRender2D) {
     if (env && env.divideTicks === true) {
       const marks = dimensionDividePoints2D(dimension);
       if (marks.length) {
-        const tick = 4 * k, ring = 2.5 * k;
+        const tick = 4 * k * tickK, ring = 2.5 * k * tickK;
         ctx.lineWidth = 1 * k;
         marks.forEach(m => {
           const s = toS(m);
@@ -5306,7 +5354,7 @@ if (!window.DraftRender2D) {
           ctx.arc(s.x, s.y, ring, 0, Math.PI * 2);
           ctx.stroke();
         });
-        ctx.lineWidth = (options.selected ? 2 : arch ? ARCHICAD_DIM.lineWidth : 1) * k;
+        ctx.lineWidth = (arch ? ARCHICAD_DIM.lineWidth : 1) * k;
       }
     }
     // Aligned text: the label runs along the dimension line, normalized so it
@@ -5538,6 +5586,14 @@ if (!window.DraftRender2D) {
   // ITS OWN TEXT SIZE, 1 when it has none. Kept to a quarter .. four times.
   function dimensionTextSize2D(dimension) {
     const n = Number(dimension && dimension.textSize);
+    return Number.isFinite(n) && n >= 0.25 && n <= 4 ? n : 1;
+  }
+  // ITS TICKS' SIZE AND ITS POINTING LINES' LENGTH (jb, 27 Dec 2026: "change
+  // the little 'tick' marks and the length of the lines ... like how i can
+  // change the text from 75% to 50%"): `tickSize` and `lineLen`, on a plan
+  // dimension and a view's alike, 1 when absent.
+  function dimensionPart2D(dimension, key) {
+    const n = Number(dimension && dimension[key]);
     return Number.isFinite(n) && n >= 0.25 && n <= 4 ? n : 1;
   }
   // THE TWO PLAN DIRECTIONS textAt is measured in, and what one foot of each
@@ -6903,6 +6959,7 @@ if (!window.DraftRender2D) {
     shapeHatchScaleOf,
     hatchSpacingIn,
     shapeHatchFill2D,
+    drawDetailTitle2D,
     shapeDashOf,
     drawFixture2D,
     drawWetFloors2D,
@@ -6933,6 +6990,7 @@ if (!window.DraftRender2D) {
     dimensionDividePoints2D,
     dimensionTextAt2D,
     dimensionTextSize2D,
+    dimensionPart2D,
     dimensionTextFrame2D,
     drawOutlines2D,
     strokeSegPath2D,
