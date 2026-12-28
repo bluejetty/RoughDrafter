@@ -507,6 +507,10 @@
     if (document.fonts?.load && !document.fonts.check("500 10px 'Barlow Condensed'")) {
       document.fonts.load("500 10px 'Barlow Condensed'").then(() => paint()).catch(() => {});
     }
+    // And a note or tag lettered in DIMS, where no dimension has fetched it.
+    if (document.fonts?.load && !document.fonts.check("400 10px 'Barlow'")) {
+      document.fonts.load("400 10px 'Barlow'").then(() => paint()).catch(() => {});
+    }
     // The shell comes up with the drawing, for the same reason the switchers
     // do: a tab that opens an empty panel is furniture.
     syncShell();
@@ -1512,6 +1516,11 @@
     event.preventDefault();
     const where = (link.textContent || 'another page').trim();
     const href = link.href;
+    // A DETAILS LIBRARY WITH A HOUSE WAITING (jb, 27 Dec 2026: CONSTRUCTION
+    // LAYOUT showed the library's own blank sheet, "how come?"): the sheets he
+    // is after are the house's, so the library is kept, the house comes back
+    // and the page opens on it (model/22 backToHouse).
+    if (drawing?.standalone === 'details' && houseWaiting) { backToHouse(href); return; }
     leaveSaving(`leaving for ${where}`, () => { window.location.href = href; });
   }, true);
 

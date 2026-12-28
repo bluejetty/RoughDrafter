@@ -1671,7 +1671,8 @@ suite('shapeHatches', 'the five fills jb named, the dot screen, and the eight fi
   expect('then the eight exterior finishes, stucco left out because it draws nothing',
     ids.slice(6, 14).join(','), 'siding_h,siding_v_bb,shake,ledgestone,ashlar,roundstone,fieldstone,brick');
   expect('then CONC and GRASS, scattered marks (jb, 20 Dec 2026)',
-    ids.slice(14).join(','), 'conc,grass');
+    ids.slice(14, 16).join(','), 'conc,grass');
+  expect('then DIAGONAL lines (jb, 27 Dec 2026)', ids.slice(16).join(','), 'diagonal');
   expect('BLACK is black ink, not a skin role', H[0].fill, '#000000');
   expect('WHITE is opaque paper', H.find(h => h.id === 'white').fill, '#ffffff');
   expect('TRANSPARENT fills nothing', H.find(h => h.id === 'transparent').fill, null);
@@ -1707,6 +1708,11 @@ suite('shapeHatchScaleOf', 'a HATCH SCALE as typed, held to 0.1 - 20, or 1', R =
   expect('nothing or less is 1', R.shapeHatchScaleOf(0), 1);
   expect('too big is held to 20', R.shapeHatchScaleOf(99), 20);
   expect('too small is held to 0.1', R.shapeHatchScaleOf(0.01), 0.1);
+});
+
+suite('hatchSpacingIn', 'DIAGONAL\'s spacing in inches, off the hatch\'s scale', R => {
+  expect('6" when none is typed', R.hatchSpacingIn(undefined), 6);
+  expect('twice the scale, twice the gap', R.hatchSpacingIn(2), 12);
 });
 
 suite('shapeHatchInk', 'a shape\'s HATCH COLOUR, or black', R => {
@@ -1949,12 +1955,15 @@ suite('drawNoteScreen2D', 'a preview is drawn faint and dashed', R => {
 
 // THE NOTE'S LOOK (jb, 10 Nov, the NOTE properties panel): the tables the
 // panel reads, and what each field does to the box and the paint.
-suite('noteFonts', 'four faces, HAND first, each with a family and a weight', R => {
-  expect('four', R.noteFonts().length, 4);
+suite('noteFonts', 'five faces, HAND first, each with a family and a weight', R => {
+  expect('five', R.noteFonts().length, 5);
   expect('HAND is the first and the fallback', R.noteFonts()[0].id, 'hand');
   expect('every face has a family', R.noteFonts().every(f => typeof f.family === 'string' && f.family.length > 0), true);
   expect('and a weight', R.noteFonts().every(f => Number.isFinite(f.weight)), true);
-  expect('the ids the format keeps', R.noteFonts().map(f => f.id).join(','), 'hand,plain,serif,mono');
+  expect('the ids the format keeps', R.noteFonts().map(f => f.id).join(','), 'hand,dims,plain,serif,mono');
+  const dims = R.archicadDim2D();
+  expect('DIMS is the dimensions own weight', R.noteFontOf('dims').weight, dims.weight);
+  expect('and family', R.noteFontOf('dims').family.split(',')[0], dims.font.split(',')[0]);
 });
 suite('noteRuns', 'a note\'s lines as runs of bold / italic / underline (jb, 14 Dec 2026, Ctrl+B / I / U)', R => {
   const runs = R.noteRuns({ body: 'AB\nCD', fmt: [[1, 4, 'bu']] });
@@ -5231,7 +5240,7 @@ function coverage() {
     ['drawRoof2D wash left on the old brown while the outline moves', unDeriveRoofWash],
     ['drawShape2D preview back on the hardcoded night green', unDeriveShapePreview],
     ['drawShape2D the outline strokes the dots instead of the shape', src => {
-      const out = src.replace("      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink); trace(); }\n", "      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink); }\n");
+      const out = src.replace("      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink, shape.hatchScale); trace(); }\n", "      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink, shape.hatchScale); }\n");
       if (out === src) throw new Error('the dot pass moved');
       return out;
     }],

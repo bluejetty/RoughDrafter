@@ -2986,12 +2986,27 @@
     return frag;
   };
   // HATCH SCALE (jb, 20 Dec 2026: "lock the hatch scale (and allow that
-  // scale to be changed in the OBJ PROP please)"): CONC and GRASS are drawn
-  // to the drawing's feet, and this sizes them -- 1 the plain size, 2 twice
-  // as big, 0.5 half. 0.1 to 20.
+  // scale to be changed in the OBJ PROP please)"): sizes every patterned
+  // hatch -- 1 the plain size, 2 twice as big, 0.5 half. 0.1 to 20.
   const hatchScaleRow = (items, write) => {
     const R = window.DraftRender2D;
     if (!window.ModelGroundNumberField || !R?.shapeHatchScaleOf) return document.createDocumentFragment();
+    // DIAGONAL is set by its lines' spacing, a length (jb, 27 Dec 2026).
+    if (items.length && R.hatchSpacingIn && items.every(it => it.hatch === 'diagonal')) {
+      const gap = R.hatchSpacingIn(items[0].hatchScale);
+      const gapNow = items.every(it => R.hatchSpacingIn(it.hatchScale) === gap) ? gap : '';
+      const box = window.ModelGroundNumberField('HATCH SPACING (IN)', gapNow, 0.6, 120, 0.5, v => {
+        if (v === null) {
+          sayOnStrip('HATCH SPACING runs from 5/8" to 10\'. Type inches, like 2 or 1 1/2, or feet, like 1\'-6".');
+          return gapNow;
+        }
+        const scale = v / R.hatchSpacingIn(1);
+        write({ hatchScale: scale === 1 ? null : scale });
+        return v;
+      }, { fractions: true });
+      box.dataset.shapeHatchSpacing = '';
+      return box;
+    }
     const first = R.shapeHatchScaleOf(items[0]?.hatchScale);
     const now = items.every(it => R.shapeHatchScaleOf(it.hatchScale) === first) ? first : '';
     const field = window.ModelGroundNumberField('HATCH SCALE', now, 0.1, 20, 0.1, v => {
@@ -9378,7 +9393,7 @@
       input.min = String(min); input.max = String(max); input.step = String(step);
     }
     const shown = v => {
-      if (!fractions) return String(v);
+      if (!fractions || v === '') return String(v);
       const n = Number(v);
       return Number.isFinite(n) ? FMT.formatInchesOnly(n).replace(/"$/, '') : String(v);
     };
@@ -10336,7 +10351,7 @@
   //   end       'arrow' | 'line' | 'dot' | 'none'   -- 'none' is POINTER off
   //   weight    1..6, style 'solid' | 'dashed' | ... -- the leader's ink
   //   heightFt  lettering height on the plan; none is the 12px screen note
-  //   font      'hand' | 'plain' | 'serif' | 'mono'
+  //   font      'hand' | 'dims' | 'plain' | 'serif' | 'mono'
   //   node      which point of the block the leader meets; 'auto' is the
   //             near side's middle, as every note before today
   //   align     'left' | 'center' | 'right'  -- the lines in the block

@@ -1024,6 +1024,9 @@ if (!window.DraftRender2D) {
     // No grass hatch was in his PDFs, so GRASS is clumps of three blades.
     Object.freeze({ id: 'conc',        label: 'CONC',        fill: null, scatter: 'conc' }),
     Object.freeze({ id: 'grass',       label: 'GRASS',       fill: null, scatter: 'grass' }),
+    // DIAGONAL LINES (jb, 27 Dec 2026: "a 'hatch' type with diagonal lines
+    // spaced and allow one of the obj prop to change the spaceing").
+    Object.freeze({ id: 'diagonal',    label: 'DIAGONAL',    fill: null, lines: true }),
   ]);
   function shapeHatchOf(id) {
     return SHAPE_HATCHES.find(h => h.id === String(id ?? '')) || null;
@@ -1033,12 +1036,14 @@ if (!window.DraftRender2D) {
   // the "wall face", clipped to the shape, at the plan's own scale, in black
   // ink. Both modules are read at draw time, so a page that loads neither
   // (the Real Estate plan) draws the wash and nothing throws.
-  const finishScreen = (ctx, toS, screenPoints, finishId, ink = DOT_INK) => {
+  const finishScreen = (ctx, toS, screenPoints, finishId, ink = DOT_INK, scale = 1) => {
     const FP = window.DraftFinishPatterns, WT = window.DraftWallTypes;
     const finish = FP && WT && WT.finishById ? WT.finishById(finishId) : null;
     if (!finish || finish.id !== finishId) return;
     const o = toS({ x: 0, y: 0, z: 0 }), u = toS({ x: 1, y: 0, z: 0 });
-    const pxPerFt = Math.hypot(u.x - o.x, u.y - o.y);
+    // HATCH SCALE (jb, 27 Dec 2026: "i need to be able to change the hatch
+    // scales"): the finish is laid as if the drawing were that much bigger.
+    const pxPerFt = Math.hypot(u.x - o.x, u.y - o.y) * shapeHatchScaleOf(scale);
     if (!(pxPerFt > 0)) return;
     const xs = screenPoints.map(p => p.x), ys = screenPoints.map(p => p.y);
     const box = { x0: Math.min(...xs), x1: Math.max(...xs), yTop: Math.min(...ys), yBottom: Math.max(...ys), pxPerFt };
@@ -1200,6 +1205,48 @@ if (!window.DraftRender2D) {
     SCATTER_SCREENS[id](ctx, screenPoints, ink, cell);
   };
   const SCATTER_SCREENS = Object.freeze({ conc: concScreen, grass: grassScreen });
+  // DIAGONAL: 45 degree lines, HATCH SPACING apart square across, in the
+  // drawing's own feet and inches. The spacing is kept as the hatch's scale
+  // over 6", so it rides wherever `hatchScale` does. Hung off the drawing's
+  // origin, so two shapes side by side hatch as one. Each line is CUT at the
+  // shape's edge rather than clipped, so a DXF, whose clip is a box, gets
+  // the shape's own lines too.
+  const DIAGONAL_SPACING_IN = 6;
+  function hatchSpacingIn(scale) {
+    return shapeHatchScaleOf(scale) * DIAGONAL_SPACING_IN;
+  }
+  const lineScreen = (ctx, toS, screenPoints, ink, scale) => {
+    const gap = cellPxOf(DIAGONAL_SPACING_IN / 12, pxPerFtOf(toS), scale);
+    if (!(gap > 0)) return;
+    const step = gap * Math.SQRT2;
+    const o = toS({ x: 0, y: 0, z: 0 });
+    // Along a line x + y holds still (`sum`); `at` is the place along it.
+    const ring = screenPoints.map(p => ({ sum: p.x + p.y - o.x - o.y, at: p.x - p.y }));
+    const glass = ctx.canvas ? [-o.x - o.y, ctx.canvas.width + ctx.canvas.height - o.x - o.y] : [-Infinity, Infinity];
+    const first = Math.ceil(Math.max(Math.min(...ring.map(p => p.sum)), glass[0]) / step);
+    const last = Math.floor(Math.min(Math.max(...ring.map(p => p.sum)), glass[1]) / step);
+    ctx.save();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    for (let n = first; n <= last; n += 1) {
+      const sum = n * step;
+      const cuts = [];
+      ring.forEach((a, i) => {
+        const b = ring[(i + 1) % ring.length];
+        if ((a.sum <= sum) !== (b.sum <= sum)) cuts.push(a.at + (b.at - a.at) * (sum - a.sum) / (b.sum - a.sum));
+      });
+      cuts.sort((p, q) => p - q);
+      const whole = sum + o.x + o.y;
+      for (let k = 0; k + 1 < cuts.length; k += 2) {
+        ctx.moveTo((whole + cuts[k]) / 2, (whole - cuts[k]) / 2);
+        ctx.lineTo((whole + cuts[k + 1]) / 2, (whole - cuts[k + 1]) / 2);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
   // THE NEWSPAPER SCREEN: black dots on a staggered grid, 6 px apart on the
   // SCREEN whatever the zoom, so the tone reads as a tone at every scale
   // rather than closing to a wash when zoomed out or opening to polka dots
@@ -1207,33 +1254,37 @@ if (!window.DraftRender2D) {
   // pi r^2 = 0.25 * 6^2, r = 1.69 (tests/shape-hatch.spec.js reads the mean
   // tone off the glass to hold it there). The grid hangs off the shape's
   // first corner so a pan carries the dots with the shape instead of
-  // sliding the shape under a screen fixed to the glass.
+  // sliding the shape under a screen fixed to the glass. HATCH SCALE sizes
+  // dot and pitch together, so the tone stays a quarter; never under half,
+  // where the dots would close to a wash.
   const DOT_PITCH_PX = 6;
   const DOT_RADIUS_PX = Math.sqrt(0.25 * DOT_PITCH_PX * DOT_PITCH_PX / Math.PI);
   const DOT_INK = '#000000';
-  const dotScreen = (ctx, screenPoints, ink = DOT_INK) => {
+  const dotScreen = (ctx, screenPoints, ink = DOT_INK, scale = 1) => {
+    const grow = Math.max(0.5, shapeHatchScaleOf(scale));
+    const pitch = DOT_PITCH_PX * grow, radius = DOT_RADIUS_PX * grow;
     const xs = screenPoints.map(p => p.x), ys = screenPoints.map(p => p.y);
     // Clipped to the glass as well as the shape: a shape zoomed far in is
     // acres of off-screen dots nobody sees.
     const glassW = ctx.canvas ? ctx.canvas.width : Infinity;
     const glassH = ctx.canvas ? ctx.canvas.height : Infinity;
-    const x0 = Math.max(Math.min(...xs), -DOT_PITCH_PX), x1 = Math.min(Math.max(...xs), glassW + DOT_PITCH_PX);
-    const y0 = Math.max(Math.min(...ys), -DOT_PITCH_PX), y1 = Math.min(Math.max(...ys), glassH + DOT_PITCH_PX);
+    const x0 = Math.max(Math.min(...xs), -pitch), x1 = Math.min(Math.max(...xs), glassW + pitch);
+    const y0 = Math.max(Math.min(...ys), -pitch), y1 = Math.min(Math.max(...ys), glassH + pitch);
     if (x1 <= x0 || y1 <= y0) return;
     const ax = screenPoints[0].x, ay = screenPoints[0].y;
-    const startRow = Math.floor((y0 - ay) / DOT_PITCH_PX);
+    const startRow = Math.floor((y0 - ay) / pitch);
     ctx.save();
     ctx.clip();
     ctx.fillStyle = ink;
     ctx.beginPath();
-    for (let row = startRow; ay + row * DOT_PITCH_PX <= y1; row += 1) {
-      const y = ay + row * DOT_PITCH_PX;
-      const shift = (row % 2) ? DOT_PITCH_PX / 2 : 0;
-      const startCol = Math.floor((x0 - ax - shift) / DOT_PITCH_PX);
-      for (let col = startCol; ax + shift + col * DOT_PITCH_PX <= x1; col += 1) {
-        const x = ax + shift + col * DOT_PITCH_PX;
-        ctx.moveTo(x + DOT_RADIUS_PX, y);
-        ctx.arc(x, y, DOT_RADIUS_PX, 0, Math.PI * 2);
+    for (let row = startRow; ay + row * pitch <= y1; row += 1) {
+      const y = ay + row * pitch;
+      const shift = (row % 2) ? pitch / 2 : 0;
+      const startCol = Math.floor((x0 - ax - shift) / pitch);
+      for (let col = startCol; ax + shift + col * pitch <= x1; col += 1) {
+        const x = ax + shift + col * pitch;
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
       }
     }
     ctx.fill();
@@ -1251,9 +1302,10 @@ if (!window.DraftRender2D) {
     if (!hatch || !Array.isArray(screenPoints) || screenPoints.length < 3) return false;
     const mark = shapeHatchInk(ink);
     if (hatch.fill) { ctx.fillStyle = hatch.fill; ctx.fill(); }
-    if (hatch.dots) dotScreen(ctx, screenPoints, mark);
-    if (hatch.finish) finishScreen(ctx, toS, screenPoints, hatch.finish, mark);
+    if (hatch.dots) dotScreen(ctx, screenPoints, mark, scale);
+    if (hatch.finish) finishScreen(ctx, toS, screenPoints, hatch.finish, mark, scale);
     if (hatch.scatter) scatterIn(ctx, toS, screenPoints, hatch.scatter, mark, scale);
+    if (hatch.lines) lineScreen(ctx, toS, screenPoints, mark, scale);
     return true;
   }
 
@@ -1320,9 +1372,10 @@ if (!window.DraftRender2D) {
         ctx.fill();
       }
       const ink = shapeHatchInk(shape.hatchColor);
-      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink); trace(); }
-      if (hatch && hatch.finish) { finishScreen(ctx, toS, flatPoints, hatch.finish, ink); trace(); }
+      if (hatch && hatch.dots) { dotScreen(ctx, flatPoints, ink, shape.hatchScale); trace(); }
+      if (hatch && hatch.finish) { finishScreen(ctx, toS, flatPoints, hatch.finish, ink, shape.hatchScale); trace(); }
       if (hatch && hatch.scatter) { scatterIn(ctx, toS, flatPoints, hatch.scatter, ink, shape.hatchScale); trace(); }
+      if (hatch && hatch.lines) { lineScreen(ctx, toS, flatPoints, ink, shape.hatchScale); trace(); }
     }
     // ITS OUTLINE'S OWN WEIGHT AND COLOUR (jb, 21 Dec 2026), when picked:
     // a weight from line-styles.js's six, the dash grown with it so a BOLD
@@ -5751,6 +5804,9 @@ if (!window.DraftRender2D) {
   // no padding, hung from its point as the file said.
   const NOTE_FONTS = Object.freeze([
     Object.freeze({ id: 'hand', name: 'HAND', weight: 600, family: "'Barlow Condensed', system-ui, sans-serif" }),
+    // THE DIMENSIONS' OWN LETTERING (jb, 27 Dec 2026: "the thinner kind of text
+    // like the dims"), FINE-SLASH's (ARCHICAD_DIM), whichever style is on.
+    Object.freeze({ id: 'dims', name: 'DIMS', weight: 400, family: "'Barlow', system-ui, sans-serif" }),
     Object.freeze({ id: 'plain', name: 'PLAIN', weight: 400, family: "Arial, Helvetica, system-ui, sans-serif" }),
     Object.freeze({ id: 'serif', name: 'SERIF', weight: 400, family: "Georgia, 'Times New Roman', serif" }),
     Object.freeze({ id: 'mono', name: 'MONO', weight: 400, family: "'Courier New', Courier, monospace" }),
@@ -6845,6 +6901,7 @@ if (!window.DraftRender2D) {
     shapeHatchOf,
     shapeHatchInk,
     shapeHatchScaleOf,
+    hatchSpacingIn,
     shapeHatchFill2D,
     shapeDashOf,
     drawFixture2D,

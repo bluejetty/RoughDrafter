@@ -35,6 +35,16 @@ Guard:  the test (or harness check) that stops it coming back.
 ## Drafting
 
 ```
+2026-12-27  HATCH SCALE ONLY SIZED CONC AND GRASS (TIMBERHOUSE)
+Seen:   "in the details or maybe in general ... i need to be able to change
+        the hatch scales".
+Cause:  the box stood under all sixteen hatches; the dots and the eight
+        exterior finishes never read it.
+Fix:    render-2d.js passes the shape's scale to both.
+Guard:  tests/shape-hatch.spec.js.
+```
+
+```
 2026-12-27  A HEEL FIGURE TYPED INTO THE FASCIA BOX (OBJ / PROP)
 Seen:   "the spacing in the menus makes it seem like the boxes are the wrong
         thing, can we fix that spaceing so the word is tighter to its text
@@ -55,6 +65,17 @@ Cause:  each re-lay made a new list of dimensions, and the step before still
 Fix:    the list is thinned where it stands (model/12 keepDims). Branch:
         claude/auto-dims-suite-walls.
 Guard:  tests/auto-dims-suite-walls.spec.js "two moves of a wall".
+```
+
+```
+2026-12-27  R DID NOT OPEN THE LENGTH BOX ON A SECTION (TIMBERHOUSE)
+Seen:   "i'm trying to draw a line in the section but it isn't brining up
+        the length box when i click R".
+Cause:  the LENGTH box only knew the runs drawn on a plan. A LINE or SHAPE
+        on a section or elevation is kept apart, and was never offered.
+Fix:    with one in hand on a view the box opens to R or a digit; ENTER
+        puts the end that far along the way the hand points.
+Guard:  tests/section-typed-length.spec.js.
 ```
 
 ```
@@ -87,6 +108,18 @@ Guard:  tests/hologram-below.spec.js.
 ```
 
 ```
+2026-12-27  TO FRONT LEFT A LINE BEHIND THE WALL (TIMBERHOUSE)
+Seen:   "i drew a line but it is hiding behind, can i have somewhere to
+        'object to top'".
+Cause:  ORDER sorted a thing among its own kind only, and walls paint after
+        every line.
+Fix:    TO FRONT puts a line or a hatched shape over the walls, under the
+        dimensions; TO BACK under everything; NORMAL undoes it. MODEL and
+        the sheets alike (drawOrder on the record).
+Guard:  tests/order-front-back.spec.js.
+```
+
+```
 2026-12-24  REFRESH LEFT THE SUITE'S SHELF ON THE OLD DRAWING (NORTH POINT)
 Seen:   "when i REFRESH it should replace the wider previous 1BDphase2
         hologram with the new one ... it looks like the update happened on
@@ -98,6 +131,18 @@ Fix:    REFRESH makes the shelves again from the plan (model/16
         reshelveHolograms). A shelf changed and not saved is kept beside the
         new one. Branch: claude/refresh-updates-shelf.
 Guard:  tests/hologram-shelves.spec.js
+```
+
+```
+2026-12-27  THE SHEETS WERE GONE FROM INSIDE A DETAIL (TIMBERHOUSE)
+Seen:   "when i went to the construction layout the model pages aren't here
+        how come?" -- and "how do i go back to the model area?".
+Cause:  a detail is drawn in the library's own file while the house waits, so
+        CONSTRUCTION LAYOUT opened the library's blank sheet; and BACK TO HOUSE
+        scrolled away with the pane.
+Fix:    leaving the library for another page keeps it, brings the house back
+        and opens the page on the house; the button stays on screen.
+Guard:  tests/details-strip.spec.js.
 ```
 
 ```
@@ -163,6 +208,16 @@ Cause:  a wall with doors or windows on it writes the drag to UNDO as a
 Fix:    it watches the step on the stack, and settles the doors and windows
         again for where the typed distance leaves the end.
 Guard:  tests/typed-drag.spec.js, an end node with windows on its wall.
+```
+
+```
+2026-12-27  THE SAME SPEND SENT TWICE AT ONCE COULD BE TAKEN TWICE (FOUND BY A TEST)
+Seen:   accounts-worker-harness failed about one run in fifteen: 130 paid bones
+        left, not 135.
+Cause:  the Worker looked for the spend's ref, then read the purse; the same
+        spend landing between the two was not seen.
+Fix:    the purse only changes if that ref is still not in the ledger.
+Guard:  proto/accounts-worker-harness.js, the in-between case made every run.
 ```
 
 ```

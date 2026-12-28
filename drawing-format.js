@@ -1320,6 +1320,7 @@ if (!window.DraftDrawingFormat) {
         // drawn before today carries none of the three and reads exactly as
         // it always drew.
         ...lineStyleFields(line),
+        ...drawOrderField(line),
         // A JOIST CALLOUT picked up off a floor (jb, 25 Nov 2026): where it
         // came from, its words, the floor's own words for RESET, and which
         // side of the arrow they sit. Written only on one.
@@ -1347,6 +1348,9 @@ if (!window.DraftDrawingFormat) {
       ...(raw.warn ? { warn: text(raw.warn) } : {}),
     } };
   };
+  // BROUGHT TO THE FRONT OR SENT TO THE BACK of the whole drawing (jb, 27 Dec
+  // 2026): a line or a shape, by ORDER. Absent, it paints in its kind's slot.
+  const drawOrderField = item => (['top', 'bottom'].includes(item?.drawOrder) ? { drawOrder: item.drawOrder } : {});
   const lineStyleFields = line => {
     const LS = (typeof window !== 'undefined' && window.DraftLineStyles) || null;
     const out = {};
@@ -1550,12 +1554,13 @@ if (!window.DraftDrawingFormat) {
       };
     }), env.drops).filter(Boolean))(Array.isArray(rawFloors) ? rawFloors : []));
 
-  // The sixteen hatches render-2d.js draws and the four linetypes line-styles.js
+  // The seventeen hatches render-2d.js draws and the four linetypes line-styles.js
   // names, spelled here because this module loads before both and a reader
   // that reached across would throw on the Real Estate page, which has no
   // painter.
   const SHAPE_HATCH_IDS = Object.freeze(['black', 'grey', 'lightgrey', 'white', 'transparent', 'dots',
-    'siding_h', 'siding_v_bb', 'shake', 'ledgestone', 'ashlar', 'roundstone', 'fieldstone', 'brick', 'conc', 'grass']);
+    'siding_h', 'siding_v_bb', 'shake', 'ledgestone', 'ashlar', 'roundstone', 'fieldstone', 'brick', 'conc', 'grass',
+    'diagonal']);
   // THE HATCH'S OWN COLOUR (jb, 20 Dec 2026), a #rrggbb or nothing.
   const shapeHatchColor = raw => {
     const hex = String(raw ?? '').trim();
@@ -1673,6 +1678,7 @@ if (!window.DraftDrawingFormat) {
         ...shapeHatchScale(shape?.hatchScale),
         ...(SHAPE_STYLE_IDS.includes(String(shape?.style ?? '')) ? { style: String(shape.style) } : {}),
         ...shapeLineProps(shape),
+        ...drawOrderField(shape),
         // NO DRAFT (jb, 6 Nov: "DRAFT or NO DRAFT ... maybe can use the
         // existing layers"): a shape put on the line tool's never-printing
         // layer stays there; every other shape sits on the layer its
@@ -2441,7 +2447,7 @@ if (!window.DraftDrawingFormat) {
       // drawn before today saves exactly as it did.
       const rot = number(note?.rot, 0);
       const look = {
-        ...(['hand', 'plain', 'serif', 'mono'].includes(note?.font) ? { font: note.font } : {}),
+        ...(['hand', 'dims', 'plain', 'serif', 'mono'].includes(note?.font) ? { font: note.font } : {}),
         ...(['auto', 'tl', 't', 'tr', 'l', 'c', 'r', 'bl', 'b', 'br'].includes(note?.node) ? { node: note.node } : {}),
         // POINTER JOINS (jb, 13 Dec 2026): where the leader meets the block,
         // apart from the NODE that places it. Absent = at the node, as before.
@@ -2610,7 +2616,7 @@ if (!window.DraftDrawingFormat) {
     return {
       body,
       ...(h > 0 ? { heightFt: Math.min(50, h) } : {}),
-      ...(['hand', 'plain', 'serif', 'mono'].includes(m.font) ? { font: m.font } : {}),
+      ...(['hand', 'dims', 'plain', 'serif', 'mono'].includes(m.font) ? { font: m.font } : {}),
       ...(NOTE_NODE_IDS.includes(m.node) ? { node: m.node } : {}),
       ...(NOTE_NODE_IDS.includes(m.tie) ? { tie: m.tie } : {}),
       ...(['left', 'center', 'right'].includes(m.align) ? { align: m.align } : {}),
@@ -2811,7 +2817,7 @@ if (!window.DraftDrawingFormat) {
         ...(['dot', 'arrow', 'line', 'none'].includes(tag?.end) ? { end: tag.end } : {}),
         ...lineStyleFields({ weight: tag?.weight, style: tag?.style }),
         ...(number(tag?.heightFt, 0) > 0 ? { heightFt: number(tag.heightFt, 0) } : {}),
-        ...(['hand', 'plain', 'serif', 'mono'].includes(tag?.font) ? { font: tag.font } : {}),
+        ...(['hand', 'dims', 'plain', 'serif', 'mono'].includes(tag?.font) ? { font: tag.font } : {}),
         // JUSTIFY (jb, 3 Dec 2026): which of nine points of the block sits
         // on the tag's point, so a sheet at another scale grows the block
         // away from it. Absent = the name centred on its point, as always.
